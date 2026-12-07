@@ -46,4 +46,4 @@ with FloatLib and the FloatLib interfaces TorchLean relies on. The guide's
 [Executable Floating Point](../../../docs/TRUST_BOUNDARIES.md#executable-floating-point) records
 what native execution is trusted for.
 
-[floats]: https://lean-dojo.github.io/TorchLean/blueprint/Floating-Point-and-Native-Boundaries/Floating-Point-Semantics/
+[floats]: https://lean-dojo.github.io/TorchLean/blueprint/Floating-Point-Arithmetic-and-Numerical-Analysis/Floating-Point-Semantics/

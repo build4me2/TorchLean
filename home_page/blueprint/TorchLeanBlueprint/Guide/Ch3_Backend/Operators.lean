@@ -29,31 +29,33 @@ open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 #doc (Manual) "Registered Operators" =>
 %%%
 tag := "registered-operators"
-file := "The-Operator-Table"
+file := "Registered-Operators"
 %%%
 
-The value of `sqrt(-1)` distinguishes two graph meanings. IEEE square root returns a NaN;
-`sqrt(max x 0)` returns zero at that input. A checker that clamps while the model executes the raw
-operation would verify a different function. `Op.sqrt .unclamped` therefore names the IEEE square
-root, and the program must request the clamped form explicitly.
+TorchLean's operator registry is one inductive type, `TorchLean.Op`, with a constructor per
+registered operator. A constructor carries the operator's attributes, and its type lists the ports
+of the operator's inputs and outputs, which fixes their shapes and element sorts. Except for
+`custom`, `Op.rule?` gives each operator a rule at a chosen scalar type: its forward values, its
+pullback and, where one is registered, its forward-mode map. A custom node instead carries a
+checked program that supplies its local meaning. The tapes, the graph IR, the verifier recorder and
+the artifact format all record operators of this type. The CPU tape and the graph evaluator run an
+operator through its rule, so a checker and a CPU run use the same Lean definitions, while the CUDA
+backend uses the operator to select a kernel under a recorded contract.
 
-`TorchLean.Op` names the operations. Except for `custom`, `Op.rule?` gives each operation a rule
-for its forward values and pullbacks at a chosen scalar type. A custom node instead carries a
-checked program that supplies its local meaning. The tape and graph record those same operator
-names, so the checker can work with the same Lean rules. The CUDA backend uses the names to
-select its implementations.
+An operator fixes one function, including its exceptional values. IEEE square root returns NaN at
+$`-1`, while $`\sqrt{\max(x,0)}` returns zero there, and a checker that clamped while the model
+executed the raw operation would verify a different function. `Op.sqrt .unclamped` is the IEEE
+square root, and a program requests the clamped form explicitly.
 
 The table lives in {src "TorchLean/Tensor/Op/Table.lean"}[`TorchLean/Tensor/Op/Table.lean`], its
 rules in {src "TorchLean/Tensor/Op/Table/Rule.lean"}[`TorchLean/Tensor/Op/Table/Rule.lean`] and the
 equation lemmas of each operator family beside them. Lean elaborates every Lean block and computes
 the operator counts and vocabulary tables from those definitions in the same build.
 
-# One Constructor Per Operator
+# Constructors And Ports
 
-Sorting needs to give us both the sorted values and the positions they came from. ReLU only
-returns its values. We want Lean to see that difference at the operator itself, because a
-parent node needs to know what it can read. Each constructor in `TorchLean.Op` gives its
-attributes and lists the ports for its inputs and outputs.
+The ports of a constructor say what a parent node can read. A sort returns the sorted values and
+the positions they came from, while ReLU returns values only, and their types differ accordingly:
 
 ```lean (name := regPorts)
 -- An elementwise operator, a sort with an index output, a
@@ -95,7 +97,7 @@ values, as two PyTorch calls with different sizes are different nodes of an expo
 the ascending `sort` along axis `0` returns the sorted values and, at its second output, an index
 tensor whose entries are indices below the extent of that axis. `select` is PyTorch's
 `torch.where`, with its condition at a Boolean port, and the ports of its data are those of its
-element argument (described in `Ports And Element Sorts`). At its defaults `clamp` takes both
+element argument (see Ports And Element Sorts below). At its defaults `clamp` takes both
 bounds as frozen scalars, so the ports after its input reduce to `[Port.frozen [], Port.frozen []]`;
 `Op.clamp .both .tensor` takes them as values of the input's shape, which receive gradients as in
 `torch.clamp`. An operator value doesn't know the scalar type, so a scalar attribute such as an
@@ -176,13 +178,10 @@ there. Elementwise operators take equal shapes, and broadcasting is the separate
 `broadcast`: where PyTorch broadcasts the operands of `add` implicitly, the capture writes the
 broadcast as its own node.
 
-# The Rule Of An Operator
+# Operator Rules
 
-
-Once an operator's ports line up, the run still needs to compute the output and, in
-training, turn incoming sensitivities into input gradients. Those calculations live
-together in the rule selected by `Op.rule? op` for the scalar type. A rule supplies the
-following pieces.
+The rule `Op.rule? op` at a scalar type holds the operator's forward semantics and its derivative
+rules together. It supplies:
 
 - `forward`, from the values of the input ports to the values of the output ports
 - `backward`, the dense pullback, a gradient for every value input
@@ -239,12 +238,12 @@ A rule is an ordinary Lean value, and running its forward map is evaluation:
 some [0.000000, 0.000000, 2.000000]
 ```
 
-## The Same Operator at Two Precisions
+## One Operator At Two Precisions
 
-An operator can have the same shape and still give different results when we change its scalar.
-At $`2^{25}`, the next larger binary32 value is four units away. Adding one rounds back
-to $`2^{25}`. Binary64 can keep the one. The two calls request the same `Op.add` at both scalar
-types and run each rule on the same one-entry tensors.
+The same operator at the same shape can return different values at different scalar types. At
+$`2^{25}` the next larger binary32 value is four units away, so adding one rounds back to
+$`2^{25}`, while binary64 keeps the one. The two calls request the same `Op.add` at both scalar
+types and run each rule on the same one-entry tensors:
 
 ```lean (name := regPrecision)
 #eval
@@ -268,8 +267,8 @@ some [33554432.000000]
 some [33554433.000000]
 ```
 
-When you read a numerical claim about a graph, check the scalar type and where conversions happen.
-The shapes alone can't tell you which of these values to expect.
+A numerical claim about a graph therefore depends on its scalar type and on where conversions
+happen; the shapes alone don't determine which of these values to expect.
 
 ## Prepared Nodes And Runtime Flags
 
@@ -444,13 +443,18 @@ others are held fixed. The kinds keep apart what the theorems state:
 - `roundoff`: a floating-point error bound of a route.
 - `enclosure`: the interval transfer of the graph numerical certificate encloses the operator's real
   forward value.
+- `forward`: an equation whose left side applies the operator and whose right side is a source
+  operation, which the autograd frontend's recorder rewrites with.
 
 On registration, the attribute checks that the declaration is a theorem whose statement mentions
-the operator's arm of `Op.rule?`, and, when the operator's input list reduces to a literal list,
-that every listed position is an input. For `derivative` it checks the statement against one
-proposition, `DerivCert f x δ v`: the operator's forward `f` in the listed inputs is
-differentiable at the point `x`, and the stored backward `v` of `δ` is the adjoint of its
-derivative. For the other kinds it doesn't check that the statement says what its kind says.
+the operator's arm of `Op.rule?`, or for `forward` an equation whose left side applies the
+operator, and, when the operator's input list reduces to a literal list, that every listed
+position is an input. For `derivative` it checks the statement against one proposition,
+`DerivCert f x δ v`: the operator's forward `f` in the listed inputs is differentiable at the
+point `x`, and the stored backward `v` of `δ` is the adjoint of its derivative. For `enclosure` it
+checks the statement against `TensorEnclosed I y`, with `y` the operator's real forward value at
+its inputs. For `algebraic`, `convention`, `prepared` and `roundoff` it doesn't check that the
+statement says what its kind says, so those registrations are annotations.
 `#op_certs` prints the registrations of one operator:
 
 ```lean (name := regCerts)
@@ -477,12 +481,14 @@ Of these, the linear derivative certificate concerns inputs `0`, `1` and `2` (th
 and the layer's input) together, on their L2 product. The concatenation certificate and the
 algebraic ones list no positions: they concern all the value inputs together. Across the table,
 {opCertKinds}[] certificates are registered. The gradient certificates are in
-{srcDir "TorchLean/NN/Op"}[`TorchLean/NN/Op`] and the enclosures in
+{srcDir "TorchLean/NN/Op"}[`TorchLean/NN/Op`], the enclosures in
 {src "TorchLean/Verify/NumericalCertificate/Enclosure.lean"}[the graph
-numerical certificate]. {ref "autograd-proofs"}[Autograd Proofs] explains the adjoint laws and
-Fréchet derivatives the gradient kinds name.
+numerical certificate] and the forward equations in
+{src "TorchLean/NN/Autograd/Frontend.lean"}[the autograd frontend].
+{ref "autograd-proofs"}[Autograd Proofs] explains the adjoint laws and Fréchet derivatives the
+gradient kinds name.
 
-# The Wire Codec
+# Serialization
 
 An operator value carries shapes, axes as `Fin` values and proofs, which a file cannot hold.
 `Op.encode` writes an erased operator, `Σ ins outs, Op ins outs`, as a wire record `Op.Wire`: the
@@ -534,7 +540,7 @@ operator value, which a recorder rejects before reading its input. A record name
 its attributes, not what it computes at a scalar type, so an artifact whose results must be
 reproduced also names the TorchLean revision that evaluates it.
 
-# One Table For Every Frontend
+# Consumers Of The Table
 
 Each part of TorchLean that runs, records or plans an operation takes the operator itself:
 
@@ -597,7 +603,7 @@ graph of registered operators of a typed graph returns the typed values at its o
 input. No theorem relates the recorded graph to the source program.
 
 {ref "runtime-autograd"}[Runtime and Autograd] builds a CPU tape with `Tape.apply` by hand,
-{ref "gpu-and-cuda"}[GPU and CUDA] follows the CUDA entries, and {ref "graphs-and-ir"}[Graph IR]
+{ref "gpu-and-cuda"}[GPU Execution] follows the CUDA entries, and {ref "graphs-and-ir"}[Graph IR]
 imports a graph into operators and runs it.
 
 The tables of the two tapes need not agree on which operators they cover:
@@ -621,9 +627,9 @@ a CPU rule (`Op.isSome_rule?_iff`), but an eager CUDA session refuses an operato
 either CUDA table, LibTorch's or the generated one (`Session.cudaEntry`), and says why. A CUDA
 entry implements its operator under a recorded contract, whose evidence doesn't make the foreign
 implementation a proved refinement. So an entry need not return the rule's values at every
-input: {ref "gpu-and-cuda"}[GPU and CUDA] describes the contracts and their evidence.
+input: {ref "gpu-and-cuda"}[GPU Execution] describes the contracts and their evidence.
 
-# Operator Specifications And Coverage
+# Operator Families And Coverage
 
 The following fourteen groups cover all {opCount}[] registered operators, exactly once. They are
 documentation groups rather than separate implementations: constructors and attributes live in
@@ -674,9 +680,9 @@ The scalar formulas come from {src "TorchLean/Tensor/Elementwise.lean"}[`Tensor.
 PyTorch's `rounding_mode`; `nextafter`, `frexp`, `fma` and the rounding operators retain their
 standard scalar meanings.
 
-Several distinctions here came from numerical failures rather than API taste. Raw square root
-returns NaN below zero, whereas the clamped mode computes $`\sqrt{\max(x,0)}` and has zero stored
-gradient when $`x \le 0`. The logarithm pullback evaluates $`g/x` directly, and reciprocal uses
+Several of these distinctions concern exceptional values and overflow. Raw square root returns
+NaN below zero, whereas the clamped mode computes $`\sqrt{\max(x,0)}` and has zero stored gradient
+when $`x \le 0`. The logarithm pullback evaluates $`g/x` directly, and reciprocal uses
 $`(-g/x)/x`; forming $`1/x` or $`x^2` first can overflow before the final result is representable.
 `smoothAbs` scales before squaring, so large finite terms do not overflow merely because their
 unscaled squares do. IEEE `maximum` and `minimum` propagate NaNs and order signed zeros; `fmax` and
@@ -898,20 +904,21 @@ detach straightThrough custom
 
 Together the generated tables list all {opListed}[] constructors. The `operators` expander rejects
 unknown or repeated names, and the final count fails the documentation build if a constructor is
-missing. Rule, CUDA, gradient and bound cells therefore come from current source rather than a
-manually maintained support claim.
+missing. The rule, LibTorch, kernel, gradient, bound and roundoff cells therefore come from the
+current source rather than a manually maintained support claim.
 
 # Import Coverage
 
-The vocabulary tables cover every TorchLean operator. PyTorch and JAX each have a larger vocabulary,
-so import coverage also depends on the frontend, dtype, and attributes.
+The vocabulary tables cover every TorchLean operator. PyTorch and JAX have larger vocabularies, so
+what imports also depends on the frontend, the dtype and the attributes.
 
-## Where a Cast Goes
+## Cast Placement
 
-Consider two versions of a PyTorch square. Both return a float16 tensor of the same shape, and both
-pass a type check. In the first, the cast rounds the input to one before we square it. In the
-second, the input survives the multiplication in float32 and rounds up when converted at the end.
-After [setting up the checker](https://lean-dojo.github.io/TorchLean/examples/verify/), try both.
+Two PyTorch versions of a square both return a float16 tensor of the same shape and both pass a
+type check, but they round at different points. In `round_first` the cast rounds the input to one
+before the multiplication. In `round_last` the product, about `1.0006`, is formed in float32 and
+rounds up to `1.0009765625`, the next float16 value above one, when it is converted. With
+[the checker](https://lean-dojo.github.io/TorchLean/examples/verify/) installed, both pass:
 
 ```
 # Python / PyTorch
@@ -938,12 +945,12 @@ for square in (round_first, round_last):
 ```
 
 Each `True` says the Lean reference matched PyTorch for that function and input. The imported
-graphs keep the cast in different places, so we can see why the results differ and state an error
-bound for either calculation. The
+graphs keep the cast in different places, which explains the different results and lets us state
+an error bound for either calculation. The
 [JAX walkthrough](https://lean-dojo.github.io/TorchLean/examples/jaxpr/) follows the same idea
 from a sum of squares to a trained classifier.
 
-## Which Operations Import
+## Supported Operations
 
 Both the PyTorch capture and the JAX importer translate a framework's operators onto this table. An
 operator becomes an IR node whose kind projects onto the registered operator or, where an operand

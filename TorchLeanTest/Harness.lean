@@ -9,7 +9,7 @@ module
 public import Std
 
 /-!
-# Shared Test Support
+# Shared test support
 
 The interop dependency policy, the labeled assertions of a condition (`expect`) and of a successful
 result (`expectOk`, with `errorOf` for a failed one), the comparison of a value with a reference
@@ -198,7 +198,7 @@ def runChecks (cuda : Bool) (checks : List Check) : IO Unit := do
     for (comparison, k) in comparisons.zipIdx do
       let number := if comparisons.length == 1 then "" else s!" {k + 1} of {comparisons.length}"
       discard <| attempt index s!"{name} on CUDA{number}" comparison
-  -- Run the CUDA checks of the host checks `pending` as each ends.
+  -- Run the CUDA comparisons of each host check in `pending` as soon as its task finishes.
   let drain (pending : Array (Nat × String × Task (List (IO Unit)))) : IO Unit := do
     let mut pending := pending
     while !pending.isEmpty do

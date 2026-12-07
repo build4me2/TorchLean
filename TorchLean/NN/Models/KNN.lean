@@ -45,8 +45,8 @@ PyTorch / sklearn analogies:
 
 - The closest Python counterparts are `sklearn.neighbors.KNeighborsClassifier` and
   `sklearn.neighbors.KNeighborsRegressor`.
-- PyTorch code rarely wraps kNN in an `nn.Module`, and kNN serves as a common baseline for
-  "classic ML" comparisons and reference checks.
+- PyTorch code rarely wraps kNN in an `nn.Module`; kNN is a common baseline for classical ML
+  comparisons and reference checks.
 
 ## Implementation status
 

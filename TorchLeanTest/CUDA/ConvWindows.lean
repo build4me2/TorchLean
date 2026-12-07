@@ -161,7 +161,6 @@ def check (α : Type) [NativeScalar α] [Inhabited α] (c : Case) : IO ℕ := do
   let wBuf ← upload width dtype wordsW
   let bBuf ← upload width dtype wordsB
   let gBuf ← upload width dtype wordsG
-  -- The windows.
   let windows : Array α := (Array.range (g * n * l * k)).map fun q =>
     let (t, row) := (q % k, q / k)
     let (position, element, group) := (row % l, row / l % n, row / l / n)
@@ -170,7 +169,6 @@ def check (α : Type) [NativeScalar α] [Inhabited α] (c : Case) : IO ℕ := do
     | none => zero
   let windowsBuf ← c.geometry (Buffer.convWindows xBuf)
   same c "windows" (← wordsOf width windowsBuf) windows
-  -- The value.
   let value : Array α := (Array.range (n * c.outputs * l)).map fun q =>
     let (position, feature, element) := (q % l, q / l % c.outputs, q / l / c.outputs)
     NativeScalar.add

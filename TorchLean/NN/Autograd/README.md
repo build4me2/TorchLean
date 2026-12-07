@@ -59,7 +59,8 @@ certificates.
 and `complex_regression` trains complex weights. [docs/AUTOGRAD.md](../../../docs/AUTOGRAD.md)
 describes each transform and the theorems about it. The
 [autograd deep dive](../../../TorchLeanExamples/DeepDives/AutogradTransforms.lean) proves the
-derivatives of small custom operations, and the guide's page [Autograd Proofs][proofs] walks
-through the proofs.
+derivatives of small custom operations. The guide's pages [Differentiation][diff] and
+[Autograd Proofs][proofs] cover the transforms and their proofs.
 
-[proofs]: https://lean-dojo.github.io/TorchLean/blueprint/Verification-and-Certificates/Autograd-Proofs/
+[diff]: https://lean-dojo.github.io/TorchLean/blueprint/Automatic-Differentiation/Differentiation/
+[proofs]: https://lean-dojo.github.io/TorchLean/blueprint/Automatic-Differentiation/Autograd-Proofs/

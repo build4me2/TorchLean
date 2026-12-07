@@ -62,7 +62,7 @@ inductive Provider where
   deriving DecidableEq, Repr
 
 /--
-How much TorchLean knows about an implementation.
+The evidence TorchLean has for an implementation.
 
 `checked` records maintained runtime guards and regression evidence, wrappers around LibTorch
 included, which test an implementation without proving it. `trustedExternal` records a boundary

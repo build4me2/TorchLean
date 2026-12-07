@@ -1,7 +1,7 @@
 # Quickstart
 
-This is the route I use to explain the public API without downloads or CUDA: shaped tensors,
-differentiation, then a trained MLP.
+These files introduce the public API without downloads or a GPU: shaped tensors, differentiation,
+then a trained MLP.
 
 | File | Role |
 | --- | --- |
@@ -12,8 +12,7 @@ differentiation, then a trained MLP.
 | `TypedTraining.lean` | SGD in binary128 on one typed graph kept across steps. |
 | `TorchLeanExamples/Quickstart.lean` | Shape guarantees, small lemmas about the API, and derivative formulas proved with the `autograd` tactic. |
 
-If you are reading the source, I would follow the table from top to bottom once. After that, each
-file stands on its own.
+The table is in reading order. After one pass from top to bottom, each file stands on its own.
 
 ## An example
 

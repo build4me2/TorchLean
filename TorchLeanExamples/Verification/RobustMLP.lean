@@ -14,7 +14,7 @@ public import TorchLean.Verify.Certificate.CROWNQuery
 We build a two-layer ReLU network with one input and two output scores. Its hidden values are
 `relu(x)` and `relu(-x)`, and its scores are `1 + relu(x)` and `relu(-x)`.
 
-We ask CROWN to prove that the first score exceeds the second by at least `3/4` whenever
+We use CROWN to prove that the first score exceeds the second by at least `3/4` whenever
 `|x| ≤ 1/4`. Both ReLUs change branch inside this interval. The theorem covers every real input
 in the interval, which no finite set of sampled inputs can do.
 

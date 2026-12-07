@@ -1200,7 +1200,6 @@ then passed through `foldA` (`foldB`), which for a shared operand sums its `batc
   let σ₁ : Shape := .dim (if sharedA then 1 else batch) (.dim m (.dim n .scalar))
   let σ₂ : Shape := .dim (if sharedB then 1 else batch) (.dim n (.dim p .scalar))
   let τ : Shape := .dim batch (.dim m (.dim p .scalar))
-  -- The product of `x` and `y` with the given sharing and transpose flags.
   let product (x y : Buffer) (m n p : UInt32) (sharedX sharedY : Bool) (tX tY : UInt32) :=
     if sharedX || sharedY then Buffer.bmmShared reproducible x y b32 m n p sharedX sharedY tX tY
     else Buffer.bmm reproducible x y b32 m n p tX tY
@@ -2048,7 +2047,6 @@ private def cat {s : Shape} (dim : Fin s.rank) (n m : Nat) :
         if (Buffer.format? stored.buffer).isSome then
           throw "autograd: configured GPU arithmetic does not support `cat` along an axis other \
             than the first; use CPU"
-      -- The matrix `r × c` transposed.
       let transpose (x : Buffer) (r c : Nat) : Buffer := Buffer.swapAdjacentAtDepth x #[r, c] 0
       Tape.binary t name a b (s.set dim n) (s.set dim m) (s.set dim [n, m].sum)
         (fun a b =>

@@ -14,7 +14,7 @@ public import TorchLean.NN.Widget.Tensor
 import ProofWidgets.Component.HtmlDisplay
 
 /-!
-# Float32
+# Float32 views
 
 HTML views of a configured binary value `x : ExecFloat (Configured.Family format code plan)` with a
 `ModelCodec plan (Model format) code` instance, such as any `ExecFloat.Binary` value.

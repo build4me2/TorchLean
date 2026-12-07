@@ -10,7 +10,7 @@ public import TorchLean.NN.Layer
 public import TorchLean.Tensor.Layers.GRU
 
 /-!
-# TorchLean NN: Linear and Recurrent Layers
+# Linear and recurrent layers
 
 `linear` is the affine layer of every width and leading shape, one `Op.linear` with the weight and
 bias drawn by its `Linear.Config` under two seeds; `nn.linear` builds it with seeds from the

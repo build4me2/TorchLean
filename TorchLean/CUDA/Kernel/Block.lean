@@ -70,7 +70,7 @@ structure Stage (α : Type) where
   address : Fin writes → Expr α [.index, .index] .index
 
 /-- A block program. Each lane starts with `state` scalars computed by `init` from its thread
-index; each of `rounds` rounds stages `stage` and then advances the state with `step`, which sees
+index; each of `rounds` rounds stages `stage` and then advances the state with `step`, which takes
 the state, the round and the thread index and reads shared array `a` as operand `inputs + a`;
 finally each lane stores state value `value σ` at `address σ` when `mask σ` holds. -/
 structure Program (α : Type) where

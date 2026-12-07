@@ -19,7 +19,7 @@ and `epsy < η`, and its conditioning factor is `1 / (η - epsy)`.
 
 Sigmoid evaluates `1 / (1 + exp (-x))` on positive inputs and `exp x / (1 + exp x)` on the others.
 Each sequence has its own numerator and denominator budget, assembled from the operations it
-actually evaluates. The rounded input selects the branch and both real expressions equal the same
+evaluates. The rounded input selects the branch and both real expressions equal the same
 logistic function, so the input approximation may cross zero without a separate sign hypothesis.
 When a denominator budget is below `1` the division certificate applies, and otherwise the bound is
 `|σ̂| + 1`, from the range of the exact sigmoid.

@@ -13,7 +13,7 @@ public import TorchLean.Tensor.Arithmetic
 /-!
 # Reverse DDPM sampler (spec layer)
 
-A standard **ε-prediction** reverse sampler for discrete VP/DDPM schedules:
+A standard ε-prediction reverse sampler for discrete VP/DDPM schedules:
 
 - `DDPM.step` takes one reverse step $x_t\to x_{t-1}$ with a given noise input $z$, and
 - `DDPM.sample` runs all $T$ reverse steps, given a noise stream $z_0,\ldots,z_{T-1}$.

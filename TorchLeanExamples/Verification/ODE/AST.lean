@@ -13,7 +13,7 @@ public import TorchLean.Tensor.LinearAlgebra.Identity -- shake: keep
 public import TorchLean.Verify.CROWN.FlatBox.Transfer
 
 /-!
-# Ast
+# Interval Expression Syntax
 
 The interval expressions of the ODE and PINN checkers: `Arith ι`, arithmetic over leaves `ι`, and
 its one interval evaluator `Arith.eval`. ODE right-hand sides are `Arith` over the time and state

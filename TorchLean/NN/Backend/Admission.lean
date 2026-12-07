@@ -70,10 +70,10 @@ structure Run where
 def runs : Array Run := #[
   { platform := "CUDA 13.0", torch := "2.13.0", device := "NVIDIA A100-SXM4-80GB",
     date := "2026-11-30", checks := (38, 38) },
-  -- The one check that failed, `numerics`, found that ROCm's cross-entropy loses the combined
-  -- subnormal tail of the loss. The run refuses nothing: cross-entropy is too basic a loss to stop
-  -- a model over a tail that small, so ATen's kernel runs it there and the GPU guide says how its
-  -- result can differ from TorchLean's semantics.
+  -- The one failed check, `numerics`: ROCm's cross-entropy loses the combined subnormal tail of
+  -- the loss. The run refuses no capsule, because refusing cross-entropy over an error that small
+  -- would block too many models; ATen's kernel runs it on ROCm, and the GPU guide documents how
+  -- its result can differ from TorchLean's semantics.
   { platform := "HIP 7.2", torch := "2.13.0",
     device := "AMD Instinct MI355X (gfx950), ROCm 7.2.4", date := "2026-11-29",
     checks := (37, 36) }]

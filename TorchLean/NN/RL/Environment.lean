@@ -9,7 +9,7 @@ module
 /-!
 # Reinforcement-Learning Environments
 
-A small, proof-friendly environment interface modeled on Gym/Gymnasium. `reset` returns an initial
+A small pure environment interface modeled on Gym/Gymnasium. `reset` returns an initial
 observation and state, and `stepGym` returns `(observation, reward, terminated, truncated, state)`.
 Helper functions build array-backed state traces and transition rollouts from an action sequence,
 applying every action in turn without stopping at a terminated or truncated step.

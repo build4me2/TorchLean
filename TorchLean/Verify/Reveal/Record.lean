@@ -70,7 +70,7 @@ the node in `wide` as its first entry, its number of entries and its number of c
 A record is evidence, not proof. The bound of `Record.order` holds for a fold in that order, and a
 native kernel was observed to act as one only on the probe inputs. Using a record's order in a
 theorem about a kernel assumes that the kernel adds in that order on every input. The depth of a
-record is that of the order it writes. A kernel may add zeros that no probe sees, such as the
+record is that of the order it writes. A kernel may add zeros that no probe detects, such as the
 padding of a block, so a kernel may run a deeper tree than its record shows; a fold in the record's
 order has the same sum when those terms are zeros.
 

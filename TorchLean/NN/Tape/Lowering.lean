@@ -21,7 +21,7 @@ pairs such a graph with the proof that every node satisfies the local adjointnes
 global backpropagation theorem. The lowering `Tape.GraphData.toTape` of `TorchLean.NN.TypedGraph`
 places the stored VJP into each runtime node's `backward` closure.
 
-## What is proved here
+## Main results
 
 - Forward-pass correspondence: `Tape.GraphData.toTape` produces the same values as
   `Tape.GraphData.eval`. Its `ctx_eq_eval` and `values_eq` lemmas show that the returned context

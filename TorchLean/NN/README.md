@@ -2,8 +2,8 @@
 
 The NN layer holds what we use to build and train models: the `nn` layers, `Trainer`, `Data`,
 `optim` and `autograd`, the tape and runtime that run a model on the CPU or GPU, and the graph IR
-with its PyTorch and JAX import. Next to the code sit the specifications of the models, the
-dynamics and the RL environments, and the theorems about them. It builds on the
+that PyTorch, JAX and StableHLO captures load into. Next to the code sit the specifications of the
+models, the dynamics and the RL environments, and the theorems about them. It builds on the
 [tensor layer](../Tensor/README.md) and the [CUDA layer](../CUDA/README.md).
 
 ## An example
@@ -63,13 +63,14 @@ side. These have their own README:
 
 ## Documentation
 
-The guide covers this layer in [The TorchLean API][api], [Data and Loaders][data],
-[The Canonical Graph IR][ir], [Autograd Proofs][proofs] and [Reinforcement Learning][rl].
+The guide covers this layer in [TorchLean API][api], [Data and Loaders][data], [Graph IR][ir],
+[IR and Compilers][compilers], [Autograd Proofs][proofs] and [Reinforcement Learning][rl].
 [`docs/TRUST_BOUNDARIES.md`](../../docs/TRUST_BOUNDARIES.md) says which results are proved and
 which rest on a native runtime.
 
-[api]: https://lean-dojo.github.io/TorchLean/blueprint/Building-Models/The-TorchLean-API/
-[data]: https://lean-dojo.github.io/TorchLean/blueprint/Building-Models/From-Files-To-Typed-Minibatches/
-[ir]: https://lean-dojo.github.io/TorchLean/blueprint/Semantics-and-Graphs/The-Canonical-Graph-IR/
-[proofs]: https://lean-dojo.github.io/TorchLean/blueprint/Verification-and-Certificates/Autograd-Proofs/
-[rl]: https://lean-dojo.github.io/TorchLean/blueprint/Examples-and-Applications/Reinforcement-Learning/
+[api]: https://lean-dojo.github.io/TorchLean/blueprint/Tensor-Programming/TorchLean-API/
+[data]: https://lean-dojo.github.io/TorchLean/blueprint/Machine-Learning-and-Training/Data-and-Loaders/
+[ir]: https://lean-dojo.github.io/TorchLean/blueprint/Intermediate-Representations-and-Compilers/Graph-IR/
+[compilers]: https://lean-dojo.github.io/TorchLean/blueprint/Intermediate-Representations-and-Compilers/IR-and-Compilers/
+[proofs]: https://lean-dojo.github.io/TorchLean/blueprint/Automatic-Differentiation/Autograd-Proofs/
+[rl]: https://lean-dojo.github.io/TorchLean/blueprint/Modern-Architectures-and-Applications/Reinforcement-Learning/

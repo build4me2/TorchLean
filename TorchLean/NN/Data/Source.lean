@@ -45,7 +45,7 @@ Require one named data file to exist.
 
 Example:
 ```lean
--- A missing fixture should fail with a sentence the reader can act on.
+-- A missing fixture fails with the path and the hint for producing it.
 def checkFixtures : IO Unit :=
   Data.requireFile "cifar10_images" "input tensor" "data/cifar_x.npy"
     (hint := "run: python3 TorchLeanExamples/Data/generate_small_data.py")

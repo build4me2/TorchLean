@@ -17,7 +17,7 @@ public import TorchLean.NN.Data.Dataset
 /-!
 # CIFAR10-style image loader tutorial (NPY, offline)
 
-The tutorial mirrors a classic PyTorch recipe:
+The tutorial follows a standard PyTorch workflow:
 
 1. Load a labeled image dataset from disk (`.npy` exported from NumPy/PyTorch).
 2. Split into train/test.

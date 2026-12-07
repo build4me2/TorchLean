@@ -18,9 +18,9 @@ are `MLP.forward` of their layers. We check this over `ℝ` by bounding both net
 lies in `[-eps, eps]`. Soundness follows from `MLP.boundIBP_sound` and `Box.sub_encloses`.
 
 We wrote the check by hand, and it is coarse. The two output boxes come from separate IBP runs, so
-the subtraction forgets that both networks read the same `x`. If the student is the teacher and an
-output box is `[0, 1]`, the difference box is `[-1, 1]` and the check needs `eps ≥ 1`, where the
-true gap is `0`.
+the subtraction treats the two outputs as independent although both networks read the same `x`.
+If the student is the teacher and an output box is `[0, 1]`, the difference box is `[-1, 1]` and
+the check needs `eps ≥ 1`, where the true gap is `0`.
 
 The teacher and the student share their input and output widths and may have different hidden
 widths. The containment step, `abs_sub_le_of_boxWithinAbs_sub`, takes any two enclosures of the
@@ -47,7 +47,7 @@ def WithinAbs {n : Nat} (B : Box ℝ (.dim n .scalar)) (eps : ℝ) : Prop :=
   ∀ i : Fin n, (-eps ≤ B.lo.getScalar i) ∧ (B.hi.getScalar i ≤ eps)
 
 /-- Classical `Bool` decision of `WithinAbs B eps`. It is noncomputable because the carrier is
-`ℝ`, and it serves as the reference checker that soundness statements refer to. -/
+`ℝ`, and it is the reference checker that soundness statements refer to. -/
 noncomputable def isWithinAbs {n : Nat} (B : Box ℝ (.dim n .scalar)) (eps : ℝ) : Bool := by
   classical
   exact decide (Box.WithinAbs (n := n) B eps)

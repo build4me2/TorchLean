@@ -160,7 +160,7 @@ private def flatBoxPreview {α : Type} [Storage α] [ToString α]
     "[" ++ String.intercalate ", " entries ++ "]"
   s!"lo={preview b.box.lo}, hi={preview b.box.hi}"
 
-/-- GraphViz DOT of the graph (`Graph.toDot`). A node's fill colour tells whether it has a box,
+/-- GraphViz DOT of the graph (`Graph.toDot`). A node's fill colour shows whether it has a box,
 affine bounds, both or neither, and the label of a node with a box ends with a three-entry preview
 of it. -/
 private def crownDot {α : Type} [Storage α] [ToString α] (g : Graph)

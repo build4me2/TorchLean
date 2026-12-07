@@ -62,7 +62,7 @@ Artifacts:
 - The runtime cost is set by `--updates`, `--eval-every`, `--eval-episodes` and `--eval-max-steps`.
 - `TorchLeanExamples/Models/RL/PPOGridWorld/View.lean` displays the snapshots in the editor.
 
-## What this example does (and does not) guarantee
+## Guarantees and limitations
 
 - The environment dynamics are Lean code, so properties such as determinism, the Markov property
   in the grid state and bounded rewards can be proved in Lean.

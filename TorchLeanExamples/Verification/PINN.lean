@@ -16,7 +16,7 @@ public import TorchLean.Tensor.Constructors
 public import TorchLean.Tensor.Literal
 
 /-!
-# PINN Core
+# PINN Verification Helpers
 
 Helpers shared by the PINN verification workflows:
 - a dimension-parameterized tanh MLP as a graph of registered operators with deterministic

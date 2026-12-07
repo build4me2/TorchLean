@@ -15,9 +15,9 @@ public import TorchLeanExamples.BugZoo.BatchNorm
 /-!
 # BugZoo: constant normalization slices
 
-Normalization layers should have a boring answer on a constant slice. If every value in the slice
-being normalized is the same finite value `x`, then the slice mean is `x`, the variance is zero, and
-the normalized activations are zero.
+On a constant slice, normalization has a simple answer. If every value in the slice being
+normalized is the same finite value `x`, then the slice mean is `x`, the variance is zero, and the
+normalized activations are zero.
 
 For affine normalization layers this gives the contract:
 

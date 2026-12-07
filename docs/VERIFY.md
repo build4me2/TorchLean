@@ -24,12 +24,12 @@ to `TorchLean/Verify`.
   (`Capture/Error.lean`) re-executes two captured programs on the reference runtime of the
   operator IR and checks a rational absolute error budget at their supplied arguments.
 - `Certificate/`: JSON certificate formats and executable recomputation checkers, including IBP and
-  alpha-CROWN local node artifacts. `CROWNNode.check` decides a CROWN node certificate with
+  α-CROWN local node artifacts. `CROWNNode.check` decides a CROWN node certificate with
   `FiniteArtifact.isAccepted` (`Certificate/FiniteArtifact.lean`), which checks its binary32 affine
   bounds for linear/ReLU chains against exact rational transfers, and
   `FiniteArtifact.isAccepted_graph_sound` proves the requested output inequalities for the original
   graph under the exact real values of its binary32 parameters. `CROWNNode.replayDiagnostic` lists
-  where the certificate differs from Lean's binary32 alpha-CROWN replay, with ReLU phases that IBP
+  where the certificate differs from Lean's binary32 α-CROWN replay, with ReLU phases that IBP
   already implies and no beta multipliers or branch splits. It is a diagnostic, not a safety
   verdict. Both are library APIs with no `scripts/lake.sh exe verify` command.
 - `Coverage/`: the `#roundoff_coverage` runs over the operator specifications, by family
@@ -94,9 +94,9 @@ to `TorchLean/Verify`.
   an exact JSON decimal once, in a chosen direction, into a binary format, read the rationals,
   boxes and `format` fields of certificates, and load tensors from JSON payloads of checked shape.
 
-## Main Workflows
+## Workflows
 
-TorchLean verification work has five recurring shapes.
+Verification in TorchLean follows one of five workflows.
 
 1. A Lean-native model is lowered to a graph of registered operators (`IR.Graph`), interval
    or affine bounds are propagated over the graph, and the checker reports whether the requested
@@ -118,10 +118,10 @@ TorchLean verification work has five recurring shapes.
    bounds. A guarantee about a trajectory or every input also needs the corresponding semantic
    soundness theorem.
 
-The common pattern is plain: parse a small artifact, check its shape and schema fields, recompute
-the claim in Lean, and name the assumptions left outside Lean.
+In each of them Lean reads a small artifact or a lowered graph, checks its shape and schema fields,
+recomputes the claim and names the assumptions left outside Lean.
 
-## Verifying A Trained Model
+## Verifying a trained model
 
 A trained model is checked over the L∞ ball of radius `r` around `center` with
 `trained.verify center (radius := r)`, which returns a `Verification.Report` holding the bounds and
@@ -132,9 +132,9 @@ makes `trained.verify` throw a user error.
 
 The defaults are the `crown` algorithm, directed CROWN (`CROWN.Op.outputBoxCROWN?`), and the
 `outputBounds` property. `(algorithm := .ibp)` selects interval bound propagation.
-`(algorithm := .alphaCROWN)` runs directed CROWN too, and its report names `CROWN`: the alpha-CROWN
-forward pass `CROWN.Op.outputBoxAlphaCROWN?` needs the exact algebra `LawfulContext α`, which
-`trained.verify` does not ask for. Call it directly at an exact scalar.
+`(algorithm := .alphaCROWN)` runs directed CROWN too, and its report records the algorithm `crown`,
+printed `CROWN`: the α-CROWN forward pass `CROWN.Op.outputBoxAlphaCROWN?` needs the exact algebra
+`LawfulContext α`, which `trained.verify` does not ask for. Call it directly at an exact scalar.
 `(property := .topLabel label)` checks that output `label` stays strictly above every other output:
 
 ```lean
@@ -149,11 +149,15 @@ report.printSummary
 `TorchLeanExamples/Verification/MLPTrainVerifyWorkflow.lean` runs this workflow with
 `scripts/lake.sh exe verify -- torchlean-mlp-workflow`.
 
-## What Is Proved Versus Checked
+## What is proved and what is checked
+
+### Producers and tolerances
 
 Any decimal tolerance a checker allows is part of its format. Soundness of the external producer
 is a separate claim, which needs an exporter or provenance argument, a replayable certificate, or
 a theorem about the producer.
+
+### Soundness theorems of the bound passes
 
 The soundness theorems of the graph passes are in `CROWN/Op/`, and the convolution, LayerNorm and
 relaxation lemmas they use are in `CROWN/Conv/`, `CROWN/LayerNorm/`, `CROWN/Activation/` and
@@ -162,6 +166,8 @@ relaxation lemmas they use are in `CROWN/Conv/`, `CROWN/LayerNorm/`, `CROWN/Acti
 `TorchLean.Verify.CROWN.Op.Directed`, `TorchLean.Verify.CROWN.Op.BackwardRun` and
 `TorchLean.Verify.CROWN.Op.Alpha`, and the IBP certificate soundness `Op.encloses_of_certFixpoint`
 is in `TorchLean.Verify.CROWN.Op.CertSoundness`.
+
+### Lowering a model to the IR
 
 `IR.lowerForward` runs a TorchLean program under the recording interpreter `RecordM`, builds the
 graph of registered operators of the recorded typed graph (`IR.OpGraph`) and checks its
@@ -180,13 +186,15 @@ carries the bound's NaN. Clamp in a scalar context with differentiation metadata
 (`Algebraic.detach?` is `some`) is refused, because the graph cannot clear its tangents
 conditionally at the bounds.
 
+### Transfer coverage
+
 The CROWN engine's executable transfer coverage is a separate boundary from the lowering. Its matrix
 products promote vector operands and broadcast compatible leading batch axes. Convolution validates
 its groups, dilation and both padding sides, and LayerNorm uses the full trailing normalized shape.
-The [CROWN geometry contracts](CROWN.md#tensor-geometry) give each
-operator's limits and the soundness theorems that cover them.
+The [CROWN geometry contracts](CROWN.md#tensor-geometry) give each operator's limits and the
+soundness theorems that cover them.
 
-## Safety Verdicts
+## Safety verdicts
 
 A public API that returns a safety verdict decides it in one of three ways: (A) a checker with a
 soundness theorem about the real (`ℝ`) semantics, (B) agreement with the rounded binary32 affine
@@ -211,7 +219,7 @@ diagnostics.
 | `NumericalCertificate.check` | C | IEEE execution in the certificate's format with no real enclosure |
 | `camera-box3d-cert`, `pinn-cert`, `pinn-cli`, `pinn-dataset-check`, `spline-cert`, `ode`, `vnncomp-mnistfc` | C | host `Float`, binary32 or unproved exact rational checks |
 
-## Public Imports
+## Public imports
 
 - `TorchLean.Verify.Trainer`: `trained.verify`, imported next to the trainer modules.
 - `TorchLean.Verify.Certificate.IBP`, `TorchLean.Verify.Certificate.IBPNode` and
@@ -225,7 +233,7 @@ diagnostics.
   acceptance-to-safety theorems.
 - `TorchLean.Verify.Monotonicity.JSON`: exact monotonicity decoder, checker, and soundness theorems.
 
-## Commands To Try
+## Commands
 
 ### Exact CROWN output queries
 
@@ -339,7 +347,7 @@ The application checkers `pinn-cert`, `pinn-cli`, `pinn-dataset-check`, `ode`, `
 The command registry is `TorchLeanExamples.Verification.CLI`. `scripts/lake.sh exe verify --help`
 prints the available commands.
 
-## What A Checker Should Say
+## Documenting a checker
 
 A checker names five things in its code or README:
 
@@ -354,10 +362,20 @@ and the producer or runtime assumptions it leaves open.
 
 ## References
 
-- IBP: Gowal et al., 2018, "On the Effectiveness of Interval Bound Propagation for Training
-  Verifiably Robust Models".
-- CROWN: Zhang et al., 2018, "Efficient Neural Network Robustness Certification with General
-  Activation Functions".
-- DeepPoly: Singh et al., 2019, "An Abstract Domain for Certifying Neural Networks".
-- LiRPA: Xu et al., 2020, "Automatic Perturbation Analysis for Scalable Certified Robustness and
-  Beyond".
+- Gowal, Dvijotham, Stanforth, Bunel, Qin, Uesato, Arandjelović, Mann and Kohli (2018), "On the
+  Effectiveness of Interval Bound Propagation for Training Verifiably Robust Models",
+  arXiv:1810.12715.
+- Zhang, Weng, Chen, Hsieh and Daniel (2018), "Efficient Neural Network Robustness Certification
+  with General Activation Functions", NeurIPS 2018, arXiv:1811.00866.
+- Singh, Gehr, Püschel and Vechev (2019), "An Abstract Domain for Certifying Neural Networks", Proc.
+  ACM Program. Lang. 3 (POPL), pp. 1-30, doi:10.1145/3290354.
+- Xu, Shi, Zhang, Wang, Chang, Huang, Kailkhura, Lin and Hsieh (2020), "Automatic Perturbation
+  Analysis for Scalable Certified Robustness and Beyond", NeurIPS 2020, arXiv:2002.12920.
+- Xu, Zhang, Wang, Wang, Jana, Lin and Hsieh (2021), "Fast and Complete: Enabling Complete Neural
+  Network Verification with Rapid and Massively Parallel Incomplete Verifiers", ICLR 2021,
+  arXiv:2011.13824.
+- Wang, Zhang, Xu, Lin, Jana, Hsieh and Kolter (2021), "Beta-CROWN: Efficient Bound Propagation with
+  Per-neuron Split Constraints for Complete and Incomplete Neural Network Robustness Verification",
+  NeurIPS 2021, arXiv:2103.06624.
+- Xie, Gao, Wang and Xue (2024), "Revealing Floating-Point Accumulation Orders in Software/Hardware
+  Implementations", arXiv:2411.00442.

@@ -14,7 +14,7 @@ public import TorchLeanTest.Harness.CUDA
 public import TorchLean.Tensor.Literal
 
 /-!
-# CUDA Kernel Coverage: Softmax
+# Softmax on CUDA against the CPU tape
 
 Softmax and log-softmax along the last axis of a `[2, 3]` input have the same values and VJPs on
 the CPU and CUDA eager tapes, within `2e-3`. On the CUDA tape, a rejected node or upstream gradient

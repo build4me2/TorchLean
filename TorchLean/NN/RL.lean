@@ -12,8 +12,8 @@ public import TorchLean.Tensor.Constructors
 # Core Reinforcement-Learning Definitions
 
 Bellman-style backups, discounted returns and generalized advantage estimation (GAE) are the small
-mathematical definitions beneath TorchLean's RL development. They sit at the spec level, in a
-proof-friendly namespace, and runtime code such as the PPO rollout calls them.
+mathematical definitions beneath TorchLean's RL development. They are spec-level definitions, and
+runtime code such as the PPO rollout calls them.
 
 ## Numerical Containers
 

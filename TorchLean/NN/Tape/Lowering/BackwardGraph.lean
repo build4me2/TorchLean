@@ -11,7 +11,7 @@ public import TorchLean.NN.Tape.Lowering.BackwardSnoc
 public import TorchLean.NN.Tape.Lowering.Invariants
 
 /-!
-# Dense Runtime Backward Pass Link
+# The dense runtime backward pass
 
 On a lowered tape, the executable dense backward loop agrees with the proof-level full
 backpropagation `backpropAllCtx`. That theorem is the main bridge between the runtime tape engine

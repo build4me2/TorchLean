@@ -15,7 +15,7 @@ public import TorchLean.NN.Data.Dataset
 /-!
 # CSV loader tutorial
 
-The tutorial mirrors the "data first" workflow people expect from PyTorch:
+The tutorial follows the usual PyTorch data workflow:
 
 1. Load a dataset from disk (CSV).
 2. Turn it into a fixed-size batched dataset.

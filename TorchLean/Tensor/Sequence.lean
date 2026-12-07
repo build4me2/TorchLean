@@ -86,8 +86,8 @@ Apply a function independently at every index of a leading shape.
 
 Example:
 ```lean
--- Write the per-sample function and let the leading axis take care of itself: `[5, 3]` in,
--- `[5, 1]` out, with no loop over the batch.
+-- A per-sample function applied along the leading axis: `[5, 3]` in, `[5, 1]` out, with no
+-- loop over the batch.
 def firstFeature (batch : Tensor Float [5, 3]) : Tensor Float [5, 1] :=
   Tensor.mapLeading [5] (fun row => Tensor.narrow row ⟨0, by decide⟩ 0 1) batch
 ```

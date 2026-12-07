@@ -15,7 +15,7 @@ public import TorchLean.Tensor.Context.Real
 /-!
 # BugZoo: LayerNorm on a one-feature axis
 
-LayerNorm has a sharp degenerate case: if the normalized axis has length one, then the mean is the
+LayerNorm has a degenerate case: if the normalized axis has length one, then the mean is the
 single input value and the variance is zero. The normalized value is therefore exactly zero, so the
 affine output is the bias and the forward result is independent of both the input and the scale.
 

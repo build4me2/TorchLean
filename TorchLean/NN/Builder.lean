@@ -53,7 +53,7 @@ Example:
 def model : nn.Builder (nn.Sequential [2] [1]) :=
   nn.Sequential![nn.linear 2 8, nn.op .relu, nn.linear 8 1]
 
--- Same seed, same weights, on every machine and every run.
+-- A fixed seed gives the same weights on every machine and every run.
 def built : nn.Sequential [2] [1] := nn.build 7 model
 ```
 -/
@@ -117,8 +117,7 @@ seed. PyTorch analogue, for two spatial axes: `torch.nn.AdaptiveAvgPool2d(1)` fo
 
 Example:
 ```lean
--- Average every `8 x 8` map down to one number per channel, the usual last step before a
--- classifier head.
+-- Averages each `8 x 8` map to one value per channel, as is common before a classifier head.
 def model : nn.Builder (nn.Sequential [3, 8, 8] [3]) :=
   nn.globalAvgPool [8, 8] (channels := 3)
 ```
@@ -135,7 +134,6 @@ Build the parameter-free layer `Layer.op o` of one registered operator without c
 
 Example:
 ```lean
--- ReLU between two linear layers, then a softmax over the one axis of the output.
 def model : nn.Builder (nn.Sequential [2] [3]) :=
   nn.Sequential![nn.linear 2 8, nn.op .relu, nn.linear 8 3, nn.op (.softmax ⟨0, by decide⟩)]
 ```
@@ -251,7 +249,6 @@ weight's seed is drawn before the bias's. PyTorch analogue: `torch.nn.Linear` on
 
 Example:
 ```lean
--- Two affine layers around a ReLU: `2 -> 8 -> 1`.
 def model : nn.Builder (nn.Sequential [2] [1]) :=
   nn.Sequential![
     nn.linear 2 8,
@@ -259,7 +256,7 @@ def model : nn.Builder (nn.Sequential [2] [1]) :=
     nn.linear 8 1
   ]
 
--- With a batch axis in front, the same call reads `[16, 2] -> [16, 8]`.
+-- With a leading batch axis, the same layer maps `[16, 2]` to `[16, 8]`.
 def batched : nn.Builder (nn.Sequential [16, 2] [16, 8]) :=
   nn.linear 2 8 (batchShape := [16])
 ```
@@ -430,8 +427,8 @@ def spatial : Tensor Nat [2] := [8, 8]
 def convolution : nn.Conv.Config 2 :=
   { outChannels := 4, kernel := ![3, 3] }
 
--- One `8 x 8` channel in, four `6 x 6` feature maps out: no padding, so the kernel eats a
--- one-pixel border on each side.
+-- One `8 x 8` channel in, four `6 x 6` feature maps out: without padding, the `3 x 3` kernel
+-- removes a one-pixel border on each side.
 def model : nn.Builder (nn.Sequential [1, 8, 8] [4, 6, 6]) :=
   nn.conv spatial convolution (inChannels := 1)
 
@@ -474,8 +471,8 @@ variance start at one, while bias and running mean start at zero. PyTorch analog
 
 Example:
 ```lean
--- Shape in equals shape out. What changes is the running mean and variance this layer keeps as
--- persistent buffers, updated in training mode and only read in eval mode.
+-- The output shape equals the input shape. The running mean and variance are persistent
+-- buffers, updated in training mode and only read in eval mode.
 def model : nn.Builder (nn.Sequential [3, 8, 8] [3, 8, 8]) :=
   nn.batchNorm [8, 8] (momentum := 0.1) (channels := 3)
 ```
@@ -545,7 +542,7 @@ def model : nn.IndexedModel [16] [16, 32] (Fin 256) :=
 def dense : nn.Sequential [16, 256] [16, 32] :=
   table.toSequential [16]
 
--- In a builder of models, `nn.Builder.map` applies a mode to the table it builds.
+-- Inside a builder, `nn.Builder.map` applies `toSequential` to the table it builds.
 def denseLayer : nn.Builder (nn.Sequential [16, 256] [16, 32]) :=
   (nn.embedding 256 32).map (·.toSequential [16])
 ```
@@ -623,7 +620,7 @@ For three exponent bits and two fraction bits, `(eps := (1 / 16 : Rat))` is such
 
 Example:
 ```lean
--- Normalizes across the final axis of each `[16, 64]` row, the Transformer convention.
+-- Normalizes each of the 16 rows over its 64 features, the Transformer convention.
 def model : nn.Builder (nn.Sequential [16, 64] [16, 64]) :=
   nn.layerNorm [16] (normalized := [64])
 
@@ -731,8 +728,8 @@ configuration fails with that check's message.
 
 Example:
 ```lean
--- Pre-norm block, GELU feed-forward, no dropout: attention and feed-forward each sit inside their
--- own residual connection, so shapes in and out agree.
+-- Pre-norm block, GELU feed-forward, no dropout: attention and feed-forward are each wrapped in
+-- a residual connection, so the input and output shapes agree.
 def model : nn.Builder (nn.Sequential [16, 64] [16, 64]) :=
   nn.transformerEncoderLayer
     { headCount := 4
@@ -816,7 +813,8 @@ for $0 < p < 1$, the values whose training mask is random. PyTorch analogue: `to
 
 Example:
 ```lean
--- Active in training mode and the identity in eval mode, which the trainer selects for you.
+-- Dropout is applied in training mode and is the identity in eval mode; the trainer sets the
+-- mode.
 def model : nn.Builder (nn.Sequential [64] [64]) :=
   nn.dropout 0.1
 ```

@@ -179,12 +179,12 @@ theorem size_eq_of_append {x lead normalized : Shape} {m n : Nat} (hm : m = lead
 attribute [grind =] size_append_singleton
 
 /-!
-### Typeclass-friendly broadcasting (`BroadcastTo`)
+### Broadcasting by instance search (`BroadcastTo`)
 
-`BroadcastTo` lets instance search find a broadcast proof, which suits layer and model specs where
-the broadcasting details are not the point. The rules follow PyTorch, which aligns shapes from the
-trailing dimensions by prepending `1`s to the shorter shape. On an outermost-first `Shape` that
-step is the rule `expand_dims`, which lets the target carry outer dimensions the source lacks, and
+`BroadcastTo` lets instance search find a broadcast proof, so layer and model specifications need
+not state one by hand. The rules follow PyTorch, which aligns shapes from the trailing dimensions
+by prepending `1`s to the shorter shape. On an outermost-first `Shape` that step is the rule
+`expand_dims`, which lets the target carry outer dimensions the source lacks, and
 `dim_one` is PyTorch's rule that a dimension of extent `1` expands to any `n`.
 
 We took these rules by hand from the "Broadcasting semantics" note of the PyTorch 2.8 docs. Its

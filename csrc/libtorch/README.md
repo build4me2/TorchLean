@@ -56,7 +56,7 @@ The backend builds into one shared library, `libtorchlean_libtorch.so`, from the
 | `losses.cpp` | Softmax cross-entropy and distillation over a class axis, with their pullbacks. |
 | `conv_pool.cpp` | Grouped and transposed convolutions and the pools, with their backward calls. |
 | `tree.cpp` | Tree arenas in device memory, and the launches of the row kernels of folds, expansions and unfolds, level by level. |
-| `kernels.cpp` | Generated kernels, compiled by the runtime compiler of `compiler.h` for the device's architecture, with their module caches, and launched through the GPU runtime of `gpu.h` by the one launcher of generated kernels, and the runtime's name and release, the device count, compute capability, memory and synchronization the bridge reports. |
+| `kernels.cpp` | Generated kernels: their compilation by the runtime compiler of `compiler.h` for the device's architecture, their module caches, and the one launcher of generated kernels, which goes through the GPU runtime of `gpu.h`. Also the runtime's name and release, the device count, compute capability, memory and synchronization that the bridge reports. |
 | `compiler.h`, `nvrtc.cpp`, `hiprtc.cpp` | The runtime compiler of generated kernels, NVRTC for CUDA and hipRTC for ROCm, of which CMake builds the one of the bridge's runtime. Either compiles for the device's own architecture with no contraction of a product and a sum, with subnormals kept and with correctly rounded division. |
 | `gpu.h` | The GPU runtime under the bridge's own device calls, those of the generated kernels and the replay: the CUDA driver API, or the HIP runtime in a ROCm build (`TORCHLEAN_ROCM`). |
 | `replay.cpp` | Recording regions of native calls, and the interface replayable exports call (`TorchLean.CUDA.LibTorch.Replay`). |
@@ -300,7 +300,7 @@ FloatLib, not proved by Lean, and adds no dtypes to the model runner.
 
 The [ordinary-Lean frontend](../../TorchLean/NN/Kernel/Function.lean) recognizes a supported scalar
 subset, and the [graph runner](../../TorchLean/NN/LibTorch/Graph.lean) combines custom bodies with
-supported canonical IR operations. The
+supported graph IR operations. The
 [custom tensor example](../../home_page/examples/custom-computations/index.md) shows the public API
 and its limits. Arbitrary Lean functions do not compile to CUDA. The runtime compiler, the driver,
 memory and execution lie outside Lean's proofs.

@@ -189,7 +189,6 @@ def run : IO Unit := do
   let g ← IO.ofExcept graph
   IO.println s!"graph nodes = {g.nodes.size}"
 
-  -- Evaluate at the center point.
   let outputAtCenter ← IO.ofExcept (evaluate binary32Parameters binary32Center)
   IO.println s!"[eval configured binary32] y(x0) = {Tensor.pretty outputAtCenter}"
 

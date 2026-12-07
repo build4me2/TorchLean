@@ -10,7 +10,7 @@ public import TorchLeanExamples.Verification.PINN.PDEAST
 public import TorchLeanExamples.Verification.ODE.Parse
 
 /-!
-# PdeParse
+# PINN Residual Parser
 
 The PINN residual language: `ODE.AST.Arith.parse` over the PDE AST (`Expr`) with no operation of
 `Op` (`isResidualOp`), so without division or function calls.

@@ -259,7 +259,7 @@ which ties runtime lookup to typed slicing. -/
         simp [get?, Shape.Coord.ofList?, hIndex, hCoordinate]
   · simp [get?, Shape.Coord.ofList?, hIndex]
 
-/-- A shape cast does not move any data, so runtime lookup sees straight through it. -/
+/-- A shape cast moves no data, so `get?` returns the same result on the cast tensor. -/
 @[simp] theorem get?_castShape {α : Type u} [Storage α]
     {source target : Shape} (tensor : Tensor α source)
     (h : source = target) (index : List Nat) :

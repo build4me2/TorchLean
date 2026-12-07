@@ -1,4 +1,4 @@
-# PyTorch interop
+# PyTorch interoperability
 
 This page is the reference for moving models between PyTorch and TorchLean: how the Python package
 `python/torchlean` captures a PyTorch graph, what each captured operator means in the IR, the ONNX
@@ -9,6 +9,29 @@ describes the IR that the captures write.
 Decorated Python models keep PyTorch's execution and autograd. The imported artifact has Lean
 semantics, but its checks do not establish that the capture matches the Python source or that
 PyTorch's kernels implement those semantics.
+
+## Semantic correspondence
+
+The interchange has results of four kinds, and a claim about an imported model should say which it
+uses.
+
+- Proved in Lean: the round trip of the codec of operator records (`Op.decode_encode`, under
+  [Wire records](#wire-records)) and of artifacts (`TorchLean.IR.Artifact.ofJson_toJson`); that a
+  loaded program passes `Program.check .reference` and its payload `Payload.check`
+  (`TorchLean.IR.load_ok`, and `TorchLean.IR.loadFlow_ok` for every block of a flow); that the
+  program gives each value of the document's `declared_types` the element type and shape that the
+  capture recorded (`TorchLean.IR.load_declared`); and the round trips of `state_dict` documents
+  (`readState_writeState`, `loadStateDict_stateDict`).
+- Checked when a document is loaded or verified: the declared types, which `TorchLean.IR.load` and
+  `TorchLean.IR.loadFlow` compare with the program, and, with `torchlean.verify`, a run of the
+  program at supplied arguments on the reference runtime and its comparison with PyTorch's
+  reference outputs.
+- Measured: the agreements with PyTorch's kernels marked "(measured)" below were observed on the
+  inputs that were run. No theorem extends them to other inputs.
+- Not covered: no theorem says that a capture translates the Python program, or that PyTorch's
+  kernels compute the IR's semantics. The sections below state where the IR's meaning is known to
+  differ from PyTorch's kernels. The constraints that a capture records (`capture_constraints`) are
+  reported as not checked.
 
 ## Capture
 
@@ -201,6 +224,8 @@ name is `TorchLean.IR.formatName`, which the capture reads from the op table.
 
 ## Captured operators
 
+### Overloads, components and creation operators
+
 The capture matches complete ATen overload names and listed FX callables or methods. For
 example, `aten.log.default` lowers to `log`, while `log1p`, `log2` and `log_softmax` have lowerings
 of their own, and `aten.slice.Tensor` with a positive step lowers to one `slice`. Each operator
@@ -224,6 +249,8 @@ to that format, where PyTorch rounds through binary32. FX evaluates an input-ind
 while tracing, so under FX the constant is the tensor PyTorch made. An uninitialized allocation
 imports as the destination of a full overwrite such as `zero_` or `fill_`. The `torch.export`
 path refuses a graph that reads its contents.
+
+### Default-graph operators, composites and transposed convolution
 
 The default graph keeps some operators that core ATen decomposes. `Tensor.T`, `mT`, `mH`, `H`,
 `adjoint`, `swapdims`, `swapaxes`, `movedim` and `moveaxis` are one `permute` each (`T` below rank 2
@@ -257,6 +284,8 @@ products of input entries, so an infinite or NaN kernel entry gives NaN where ea
 output can be finite. Its sums round in the IR convolution's order, which is not eager PyTorch's,
 so finite results can differ in their last places, as for the other convolutions.
 
+### Top-k routing
+
 The mixture-of-experts routing idiom `torch.zeros_like(p).scatter(-1, torch.topk(p, k).indices, 1)`
 lowers to one `top_k_mask` node, and the `topk` call and the zeros it scatters into must have no
 other users. For partial selection (`0 < k < width`), the capture document's `capture_constraints`
@@ -265,6 +294,8 @@ above its `(k+1)`-th. Without that gap, PyTorch may select different tied expert
 lower-index rule. Selecting zero or all entries needs no gap. The check report keeps these
 constraints with `capture_constraints_status="not_checked"`: a successful structure, type or
 sample check does not prove them for other inputs.
+
+### Mutating overloads and `dtype` arguments
 
 The capture refuses mutating overloads, `view(dtype)` reinterpretation and unsupported tuple
 producers, and writes no artifact for them. The mutating overloads it accepts are `index_put_`,
@@ -275,6 +306,8 @@ destination, `detach_`, which is `Op.detach` (below), and training batch normali
 input to `dtype` before the operation, as their docstrings state. Eager `mean` to binary16 or
 bfloat16 from another type sums the uncast input in binary32 and rounds the quotient once instead
 (measured), and the comparison with it can fail there.
+
+### Pointwise and special functions
 
 The core ATen pointwise operators `neg`, `rsqrt`, `erf` and `gelu`, every core overload of `div` and
 `pow`, `expm1`, `log1p`, `exp2`, `log2`, `log10`, `tan`, the hyperbolic functions and their
@@ -310,6 +343,8 @@ value in the computation type. PyTorch instead dispatches on the exponent rounde
 dtype: products for `2`, `3` and `-2` and square roots for `±0.5` in binary32, binary64 and
 bfloat16, while binary16 calls its own `pow`.
 
+### Conversions, scalar operands and clamp bounds
+
 A conversion is one IR cast, which rounds once, also from an integer or binary64 source to binary16
 or bfloat16, which `c10::convert` rounds twice, through binary32. For one, binary64
 `1 + 2^-8 + 2^-40` (bits `0x3FF0100000001000`) becomes binary32 `0x3F808000` there. That is the
@@ -331,6 +366,8 @@ and AVX-512 levels PyTorch fuses that sum on x86-64, and we have not measured ot
 CUDA. [The IR reference](IR.md#frontend-lowering) lists the rules and the elements that
 PyTorch's scalar loop computes differently.
 
+### float8 values
+
 A value of the four float8 formats (`float8_e4m3fn`, `float8_e4m3fnuz`, `float8_e5m2`,
 `float8_e5m2fnuz`) is an input, a constant, a conversion's result or a movement of a float8 value
 (`view`, `reshape`, `flatten`, `permute`, `transpose`, `t`, `unsqueeze`, `squeeze`, `expand`,
@@ -343,6 +380,8 @@ checks that policy for the recorded source and target devices, including the `no
 setting. For saturation it clamps the operand to `[-448, 448]` before rounding, preserving NaNs;
 otherwise it uses the ordinary cast. If the policy cannot be established, capture refuses the
 conversion. The JAX importer's conversion gives the NaN, as XLA's does.
+
+### Scans, sorting and pooling indices
 
 `cumsum` and `cumprod` scan in PyTorch's accumulation type (binary64 for binary32, binary32 for
 binary16 and bfloat16) and round each prefix. `cummax` and `cummin` keep the later of tied entries
@@ -359,6 +398,8 @@ NaN, as `cpu_max_pool` takes them on contiguous operands, through constant gathe
 the IR `pool`, which takes `+0` over `-0` as the IEEE 754-2019 `maximum` does, where `cpu_max_pool`
 keeps the first of the two. So a window of `-0` before `+0` gives the value `+0` and the index of
 `-0`.
+
+### Activations, comparisons and selection
 
 `leaky_relu` is `Op.leakyReLU` at its slope, whose pullback sends the slope at `x = 0` as
 `leaky_relu_backward` does. `elu`, `selu` and `celu` are `Op.elu` at the kernel's `alpha`, `scale`
@@ -379,6 +420,8 @@ documentation says the implementation reverts to the linear function. The CPU ke
 binary32 `softplus(95, threshold=100)` is `+∞` there, with a NaN slope, and `95` here. At
 `beta = 0` the slope below the threshold is `0`, the derivative of the constant value, where
 PyTorch's is `1 / 2`.
+
+### Indexing, gathers and scatters
 
 `diagonal` is a permutation, a reshape and a strided slice. `index_select`, `gather`, `scatter`
 and `scatter_add` with indices from buffers or constants become one `gather` or `scatter` node
@@ -440,6 +483,8 @@ also counts an excluded base entry equal to the result. A source of `scatter` or
 larger than the index gives the entries at the index's positions, as ATen reads it, and one of
 another rank or shorter than the index along an axis is refused.
 
+### Backward operators
+
 An ATen backward operator the capture has no lowering of (`convolution_backward`,
 `native_layer_norm_backward`, `native_group_norm_backward`, `embedding_dense_backward`,
 `max_pool2d_with_indices_backward`, `avg_pool2d_backward`, `_adaptive_avg_pool2d_backward`,
@@ -462,6 +507,8 @@ keeps the formula from applying. Formulas also create zeros with `zeros_like` (`
 `padding_idx` or `scale_grad_by_freq`, whose formula is not the derivative of `embedding`'s value.
 The words of convolution, the normalizations, `sigmoid` and `tanh` can differ from ATen's in the
 last bits, as the forward operators' do.
+
+### In-place writes, constant folding, detach and integer operations
 
 The default graph's `index_put_`, `copy_`, `scatter_`, `scatter_add_`, `zero_` and `fill_` are
 their functional operators when the destination is fresh, their other operands are not the
@@ -497,6 +544,8 @@ type and zeros of an unsigned one, and an amount of the width or more (PyTorch: 
 every bit out. The index outputs of an unstable `sort` are refused: ATen orders equal entries
 either way there.
 
+### Attention, FFT, complex values and compositions
+
 `scaled_dot_product_attention` of the default graph is its docstring's equivalent code, except that
 a row whose scores are all `-inf`, as one with every key blocked, gets zero weights and a zero
 derivative, as PyTorch's kernels and the core graph's math decomposition give them, where that code
@@ -531,11 +580,15 @@ the root of the sum of squares for 2 and else the `1/ord` power of the sum of `|
 input cast to its `dtype`, and a binary16 or bfloat16 norm is computed in binary32 and rounded
 once, as ATen's CPU kernel does (measured).
 
+### Random draws
+
 `rand`, `randn`, `randperm` and training-mode dropout use TorchLean's generator under keys recorded
 in the artifact, not PyTorch's stream. `aten.randn.default` of the four floating dtypes is
 `Op.randn`, a deterministic Box-Muller approximation in the dtype's arithmetic on two 32-bit draws
 per entry, each rounded to the dtype, `u1` clamped below by `1e-6` rounded to it, with no exact
 normal law. The generator overloads are refused and `aten.randn_like` is not captured directly.
+
+### Sizes and numbers read from data
 
 A number that `.item()` reads (`item`, `_local_scalar_dense`) is, in PyTorch 2.13's export, an
 unbacked symbol, and so is the count of `nonzero`, of `masked_select` and of an index by one Boolean
@@ -566,6 +619,8 @@ imply it, and a check of the range where it is still open, and another condition
 message. A size without bounds is refused ("bound it with torch._check"). The selection gives all
 of the graph's results, so a second size nests inside each branch of the first, and a capture
 makes at most 1024 graphs (`_dynamic.BRANCHES`).
+
+### Normalization
 
 LayerNorm and BatchNorm nodes carry their weights, biases, eps and running statistics as
 interchange words, and a mean over an empty fiber is refused. A weight, bias or running statistic
@@ -624,7 +679,6 @@ known at capture, a `while_loop`, a `map` whose body does not draw or a size rea
 value that the graph returns, so a graph without these has none.
 
 ## References
-
 
 - PyTorch "Saving and Loading Models" / `state_dict`:
   https://pytorch.org/tutorials/beginner/saving_loading_models.html

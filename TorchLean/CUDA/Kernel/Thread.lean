@@ -57,7 +57,7 @@ abbrev tuple (t : Ty) (n : Nat) : List Ty := List.replicate n t
 /-- A thread body over scope `Γ` with `n` scalar results.
 
 `bind` evaluates a kernel expression and puts its value in scope. `loop` runs `count` steps over a
-tuple of `m` scalars starting at `initial`; each step sees the tuple and the step counter and gives
+tuple of `m` scalars starting at `initial`; each step takes the tuple and the step counter and gives
 the next tuple, and `rest` continues with the final tuple in scope. -/
 inductive Body (α : Type) : List Ty → Nat → Type where
   /-- The results: result `i` is the scalar variable `values i`. -/

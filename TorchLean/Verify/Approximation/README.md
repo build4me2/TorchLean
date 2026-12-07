@@ -53,12 +53,16 @@ parameters, and no theorem bounds it uniformly. Only over ℝ is `hingeFun` iden
 
 ## Documentation
 
-[docs/VERIFY.md](../../../docs/VERIFY.md) describes the verification layer. The setting of
-`FloatInterval/` is that of Hwang, Lee, Park, Park and Saad, *Floating-Point Neural Networks Are
-Provably Robust Universal Approximators* (arXiv:2506.16065).
+[docs/VERIFY.md](../../../docs/VERIFY.md) describes the verification layer, and the guide's page
+[Approximation Theory][guide] covers ReLU approximation on an interval, its floating-point version
+and the error budgets of two-layer networks. The setting of `FloatInterval/` is that of Hwang, Lee,
+Park, Park and Saad, *Floating-Point Neural Networks Are Provably Robust Universal Approximators*
+(arXiv:2506.16065).
 
 - Cybenko, "Approximation by superpositions of a sigmoidal function," 1989.
 - Leshno, Lin, Pinkus, and Schocken, "Multilayer feedforward networks with a nonpolynomial
   activation function can approximate any function," 1993.
 - Pinkus, *Approximation Theory of the MLP Model in Neural Networks*, 1999.
 - Yarotsky, "Error bounds for approximations with deep ReLU networks," 2017.
+
+[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Mathematical-Foundations-of-Machine-Learning/Approximation-Theory/

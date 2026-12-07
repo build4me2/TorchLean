@@ -47,8 +47,8 @@ namespace Raw
 
 variable {α : Type} [Scalar α]
 
--- Written out rather than derived: the derived instances ask for `DecidableEq α` and `Repr α`,
--- which a word has no use for.
+-- Written out rather than derived: the derived instances require `DecidableEq α` and `Repr α`,
+-- which a word does not need.
 /-- Two words are equal when their bits are. -/
 instance : DecidableEq (Raw α) := fun x y =>
   decidable_of_iff (x.bits = y.bits) ⟨fun h => by cases x; cases y; cases h; rfl, fun h => h ▸ rfl⟩

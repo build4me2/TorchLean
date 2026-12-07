@@ -32,9 +32,9 @@ scripts/lake.sh -Kcuda=true exe torchlean gpt2_saved --device cuda \
   --prompt "First Citizen:" --generate 0
 ```
 
-## What A Checkpoint Is Here
+## Checkpoint Format
 
-The example uses the simplest TorchLean checkpoint format:
+The example uses TorchLean's model state checkpoint (`TorchLean.NN.Checkpoint.State`):
 
 - a shape-indexed pack of model state tensors,
 - stored as 64-bit `Float.toBits` words in TorchLean's binary state format, and
@@ -44,10 +44,10 @@ Save and load are therefore model-agnostic. Given the model, TorchLean computes 
 shapes and rejects files with incompatible shapes. Matching shapes alone do not identify the
 architecture or the meaning of the parameters.
 
-## Why This Is A Separate Example
+## Inference-Only Workflow
 
-The inference-only workflow needs no training loop: it loads a checkpoint, converts it into runtime
-handles, and samples text.
+The inference-only workflow needs no training loop, so it has its own command: it loads a
+checkpoint, converts it into runtime handles, and samples text.
 -/
 
 @[expose] public section

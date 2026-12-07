@@ -21,7 +21,7 @@ product is the weight gradient of one sample, `TorchLean.Linear.batchBackwardWei
 (`TorchLean.Vec.matApplyLin_adjoint_apply`). `TorchLean.NN.FDeriv.MLP` uses this identity to show
 that the weight gradients of backprop are adjoints of `fderiv`.
 
-## PyTorch correspondence / citations
+## PyTorch correspondence
 For a linear layer `y = W x + b`, PyTorch's backward returns `∂L/∂W = δ ⊗ x`, the outer product of
 the upstream gradient and the input, and `∂L/∂x = Wᵀ δ`.
 https://pytorch.org/docs/stable/generated/torch.nn.Linear.html

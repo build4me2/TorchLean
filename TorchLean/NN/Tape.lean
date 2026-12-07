@@ -493,8 +493,8 @@ def backwardDense (t : Tape V) (outId : Nat) (seed : V) : Result (Array (Option 
 /--
 Add one parent contribution into a total gradient array.
 
-The proof-friendly `backwardDenseFrom*` variants use it, because they start with a gradient for
-every node.
+The `backwardDenseFrom*` variants, which the proof layer reasons about, use it, because they start
+with a gradient for every node.
 -/
 def addGradAll (t : Tape V) (grads : Array V) (id : Nat) (g : V) : Result (Array V) := do
   let node ← match t.getNode? id with

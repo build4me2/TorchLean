@@ -9,9 +9,7 @@ module
 public import TorchLean.Tensor.Arithmetic
 
 /-!
-# System
-
-Discrete-time dynamical systems on spec tensors.
+# Discrete-time dynamical systems
 
 A `System s` is a transition `step : Tensor ℝ s → Tensor ℝ s`. Its `n`-step map is
 Mathlib's iterate `sys.step^[n]`, and its fixed points are `Function.IsFixedPt sys.step`. A

@@ -12,11 +12,11 @@ public import Mathlib.Analysis.SpecialFunctions.Log.ERealExp
 /-!
 # BugZoo: attention-mask semantics
 
-Attention code has its own failure modes. Mask polarity, head reshaping, Q/K/V layout and KV-cache
-mismatches are easy to get wrong and hard to notice from accuracy tests alone. The file takes the
-mask here, because TorchLean's attention proofs already state what a causal mask does.
+Mask polarity, head reshaping, Q/K/V layout and KV-cache mismatches are easy to get wrong in
+attention code and hard to detect from accuracy tests alone. This file treats the causal mask,
+whose semantics TorchLean's attention proofs already state.
 
-Here is the bug-shaped PyTorch pattern to rule out:
+A PyTorch causal mask with flipped polarity:
 
 ```python
 # Wrong for causal attention: the polarity is flipped, so future tokens are allowed.

@@ -29,8 +29,8 @@ ring.
 | `Transformer.lean` | `transformer` | a small causal Transformer on next-byte windows |
 | `CharGPT.lean` | `chargpt` | a character-level GPT after Karpathy's lecture, with the presets `smoke` (two updates) and `karpathy` (the lecture's final model) |
 | `GPT2.lean`, `GPT2Saved.lean` | `gpt2`, `gpt2_saved` | a byte-level GPT-2-style model that saves a checkpoint, and sampling from that checkpoint |
-| `TextGPT2.lean` | `text_gpt2` | a GPT-2-style model on a corpus through GPT-2's BPE tokenizer, on CUDA only |
-| `GPTAdder.lean` | `gpt_adder` | minGPT's addition task, on CUDA only |
+| `TextGPT2.lean` | `text_gpt2` | a GPT-2-style model on a corpus through GPT-2's BPE tokenizer, on a GPU only |
+| `GPTAdder.lean` | `gpt_adder` | minGPT's addition task, on a GPU only |
 | `Mamba.lean` | `mamba` | the byte-level `nn.Mamba.languageModel` |
 | `BERT.lean` | `bert` | `nn.bert` with masked-LM and next-sentence prediction on sentence pairs of consecutive tokens |
 | `Word2Vec.lean` | `word2vec` | skip-gram with negative sampling on a random walk around a ring |

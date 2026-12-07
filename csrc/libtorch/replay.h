@@ -39,7 +39,7 @@
 //
 // Outside buffers must be plain: one contiguous run at the start of a storage of exactly its size,
 // with no lazy negation or conjugation, and two outside buffers of a region never share a storage.
-// The graph then sees inputs with the properties the eager calls saw, so it launches the same
+// The graph's inputs then have the properties of the eager calls' inputs, so it launches the same
 // kernels with the same arguments.
 namespace torchlean __attribute__((visibility("hidden"))) {
 

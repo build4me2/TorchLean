@@ -95,7 +95,7 @@ def LSTM.cell {inputSize hiddenSize : Nat}
   --   `c_t = f_t ⊙ c_{t-1} + i_t ⊙ g_t`            (cell state update)
   --   `h_t = o_t ⊙ tanh(c_t)`                      (exposed hidden state)
   --
-  -- The `cell` component is what lets information persist over long ranges.
+  -- The cell state `c_t` carries information across long sequences.
   let concat := Tensor.cat (s := [0]) ⟨0, by simp⟩ ![inputSize, hiddenSize]
       (Fin.cons input (Fin.cons prevState.hidden finZeroElim)) [inputSize + hiddenSize]
   let f := Tensor.sigmoid (Linear.forward lstm.forgetGate concat)

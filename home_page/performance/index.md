@@ -4,9 +4,14 @@ title: Performance
 
 # Performance
 
-We time three CPU workloads on the release checkout, then one training step of five kinds of model
-on a GPU next to PyTorch and JAX. Below those results are the timings from our
+This page reports three sets of measurements: three CPU workloads, one training step of five model
+families on a GPU next to PyTorch and JAX, and the timings of our
 [GitHub Actions site builds](https://github.com/lean-dojo/TorchLean/actions/workflows/blueprint.yml).
+
+The CPU workloads run under `scripts/bench/bench.py`. Each repetition runs one command and records
+its user and system CPU time, its wall time and the largest resident set of its process tree. The
+instruction count is the number of user-space instructions of that tree, read from hardware
+counters with `perf_event_open`. The runs below were restricted to 4 of the machine's cores.
 
 <!-- runtime-bench:start (scripts/docs/runtime_bench.py renders this section) -->
 <div class="performance-dashboard">
@@ -79,9 +84,12 @@ on a GPU next to PyTorch and JAX. Below those results are the timings from our
     <p class="performance-panel-intro">
       One training step is the forward pass, the loss, the backward pass and the SGD update, timed
       with the GPU synchronized. We train the same model on the same batch in TorchLean, PyTorch and
-      JAX, at three sizes of an MLP, a CNN, a GPT-style transformer, a vision transformer and a GRU,
-      in float32 on one A100. JAX runs without <code>jax.jit</code>, one operation at a time, like
-      PyTorch eager.
+      JAX, at three sizes (S, M and L) of an MLP, a CNN, a GPT-style transformer, a vision
+      transformer and a GRU, in float32 on one A100. The comparison is between eager executions:
+      PyTorch eager, and JAX without <code>jax.jit</code>, one operation at a time. TorchLean runs
+      with the eager tape and with replay (the step's native calls recorded once and launched again
+      as one CUDA graph), and the CNN and the two transformers also run with replay and one-hot
+      targets in place of class indices.
     </p>
     <figure class="home-overview">
       <img src="{{ '/assets/media/figures/performance-training-steps.png' | relative_url }}"
@@ -91,14 +99,13 @@ on a GPU next to PyTorch and JAX. Below those results are the timings from our
         scale. Below the dashed line is faster than PyTorch eager.</figcaption>
     </figure>
     <p class="performance-panel-intro">
-      On the MLP, TorchLean with replay (the step's native calls recorded once and launched again
-      as one CUDA graph) takes 0.62 to 1.59 ms against PyTorch's 0.85 to 1.32 ms: faster at the two
-      smaller widths, 1.2 times slower at the largest. The CNN is 1.4 to 2.2 times slower with
-      one-hot targets, and 2.5 to 3.6 times without them, since the row gather behind class-index
-      targets can't be replayed yet. Transformers and vision transformers are 3 to 13 times slower.
-      The GRU is the outlier, hundreds to thousands of times slower: TorchLean unrolls it into one
-      cell per time step, where PyTorch calls a single fused kernel. Much work remains on attention,
-      convolutions and recurrent layers.
+      On the MLP, TorchLean with replay takes 0.62 to 1.59 ms against PyTorch's 0.85 to 1.32 ms:
+      faster at the two smaller widths, 1.2 times slower at the largest. The CNN is 1.4 to 2.2 times
+      slower with one-hot targets, and 2.5 to 3.6 times without them, since the row gather behind
+      class-index targets can't be replayed yet. Transformers and vision transformers are 3 to 13
+      times slower. The GRU is the outlier, hundreds to thousands of times slower: TorchLean unrolls
+      it into one cell per time step, where PyTorch calls a single fused kernel. Much work remains
+      on attention, convolutions and recurrent layers.
     </p>
     <div class="performance-table-wrap">
       <table class="performance-table">
@@ -131,8 +138,9 @@ on a GPU next to PyTorch and JAX. Below those results are the timings from our
       </table>
     </div>
     <p class="performance-chart-caption">
-      Median milliseconds per step over three runs of 1,000 timed steps each, measured on
-      2026-12-06 with PyTorch 2.13.0 and JAX 0.12.1 on an NVIDIA A100-SXM4-80GB.
+      Median milliseconds per step over three runs of 1,000 timed steps each. The TorchLean column
+      is the fastest of its configurations. Measured on 2026-12-06 with PyTorch 2.13.0 and
+      JAX 0.12.1 on an NVIDIA A100-SXM4-80GB.
     </p>
   </section>
 </div>

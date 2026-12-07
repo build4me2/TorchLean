@@ -19,8 +19,8 @@ bug studies include tokenizer/config mismatch classes among real production fail
 
 https://arxiv.org/abs/2506.09713
 
-TorchLean's contract is focused: once tokens enter the verified fragment, token
-IDs can be represented as `Fin vocabularySize`, making out-of-vocabulary IDs unrepresentable.
+TorchLean's contract is narrow: once tokens enter the verified fragment, token IDs can be
+represented as `Fin vocabularySize`, so out-of-vocabulary IDs are unrepresentable.
 Bounds alone do not establish that two tokenizers assign the same token to the same ID, or that
 padding and end-of-sequence metadata matches the model. Importers must check those agreements.
 -/

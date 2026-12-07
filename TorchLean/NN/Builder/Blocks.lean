@@ -222,7 +222,6 @@ Example:
 def inner : nn.Builder (nn.Sequential [64] [64]) :=
   nn.Sequential![nn.linear 64 64, nn.op .relu]
 
--- `inner x + x`, the connection that made deep stacks trainable.
 def model : nn.Builder (nn.Sequential [64] [64]) := do
   pure (nn.residual (← inner))
 ```
@@ -241,7 +240,8 @@ adds outer batch axes around it; DenseNet's blocks pass the batch axes as `batch
 
 Example:
 ```lean
--- `[4, 8]` next to `[6, 8]` gives `[10, 8]`, and the type checker does the addition.
+-- Concatenating `[4, 8]` and `[6, 8]` gives `[10, 8]`; elaboration checks the extent
+-- `4 + 6 = 10` of the result type.
 def model : nn.Builder (nn.Sequential [16] [10, 8]) := do
   let left ← nn.Sequential![nn.linear 16 (4 * 8),
     nn.op (.reshape (s := [4 * 8]) (t := [4, 8]) rfl)]

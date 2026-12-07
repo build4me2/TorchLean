@@ -15,16 +15,16 @@ public import Mathlib.Algebra.Order.Algebra
 public import Mathlib.Analysis.SpecialFunctions.Pow.Real
 
 /-!
-# Training
+# Training panels
 
 Infoview panels for training and evaluation runs. `#train_log_view log` renders a `TrainLog`
 value, and `#train_log_file_view path` reads one from a JSON file first. The panel draws every
 metric series of the log, such as the loss, accuracy, learning rate or gradient norm, as an inline
 SVG sparkline. Badges give the first and last values of each series, their difference, and the
-minimum and maximum, so a glance shows whether the loss fell or blew up. A collapsed table lists
-the values of the last steps. For a classifier's evaluation, `#confusion_view labels, cm` renders
-a confusion matrix with per-class precision and recall. The panels are HTML and SVG, with no
-custom JavaScript.
+minimum and maximum, so the panel shows at a glance whether the loss decreased or diverged. A
+collapsed table lists the values of the last steps. For a classifier's evaluation,
+`#confusion_view labels, cm` renders a confusion matrix with per-class precision and recall. The
+panels are HTML and SVG, with no custom JavaScript.
 
 ## Main definitions
 

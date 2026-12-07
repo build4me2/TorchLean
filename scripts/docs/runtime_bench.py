@@ -130,7 +130,8 @@ def render(data: dict) -> str:
     date = measured_at.astimezone(ZoneInfo("America/Los_Angeles")).date()
     measured = f"Measured on {date} with Lean {lean} on {cpu_name}."
     # The caption names no commit: a release is squashed into one commit, so the commit that was
-    # measured is not in the history readers see. `tree.sourceDigest` identifies the measured source.
+    # measured is not in the history readers see. `tree.sourceDigest` identifies the measured
+    # source.
     if tree["modified"]:
         measured += " The checkout had local changes."
     out += paragraph("performance-chart-caption", measured)

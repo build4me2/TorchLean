@@ -120,8 +120,8 @@ input [1,2]
   -> add bias [1,1]
 ```
 
-Certificate generation is never told that this is an MLP. The checker sees ten ordinary
-operator-graph nodes and takes each transfer from `rangeTransfer?`, and kernel selection
+Certificate generation does not use the fact that the graph is an MLP. The checker receives ten
+ordinary operator-graph nodes and takes each transfer from `rangeTransfer?`, and kernel selection
 chooses a capsule for every operation on its own. The final replay executes the stored graph with
 bit-level binary32 semantics and checks the tensors at all ten nodes against the regenerated
 ranges.

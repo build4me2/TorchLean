@@ -32,7 +32,7 @@ so the ReLU and MLP theorems assume that no pre-activation coordinate is zero. F
 `f : ℝⁿ → ℝᵐ`, reverse mode computes `δ ↦ (Df(x))ᵗ δ`, and a scalar loss is the case `m = 1`
 with `δ = 1`.
 
-## PyTorch correspondence / citations
+## PyTorch correspondence
 - PyTorch's backward computes reverse-mode VJPs, which are Jacobian-transpose products.
   https://pytorch.org/docs/stable/autograd.html
 - The linear layers and ReLU in the example are standard PyTorch building blocks.

@@ -44,7 +44,7 @@ def pairs : Kernel Float :=
 - `Kernel.ofCalls`: a kernel of several inputs or several results, called on batches of probes.
   `place` puts a batch of probe vectors into the inputs of one call, with the other inputs fixed,
   `call` runs it, and `pick` takes from its results the ones that add the probe vectors.
-- `Kernel.withProcess`: a kernel in another program, which talks over its standard input and
+- `Kernel.withProcess`: a kernel in another program, which communicates over its standard input and
   output (the protocol below), so that it can be written in any language.
 - `Kernel.reveal k n`: the record of `k` over `n` entries, or why there is none. It refuses a
   record unless every probe counts the units of its run outside the meet of its two entries in the

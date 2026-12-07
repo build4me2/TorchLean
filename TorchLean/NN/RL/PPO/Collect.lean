@@ -50,7 +50,7 @@ open TorchLean.Tensor
 variable {α : Type} [Storage α] [Context α]
 
 /-!
-## Rollout collection (ergonomic core API)
+## Rollout collection
 -/
 
 /--

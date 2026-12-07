@@ -58,8 +58,8 @@ backward comes with a theorem that ties it to the derivative, as `MLP.vjpOp` doe
 ## Documentation
 
 [`TorchLeanExamples/Models`](../../../TorchLeanExamples/Models/README.md) trains these models from
-the command line. The guide's pages on [modern models][modern] and [generative models][generative]
-walk through several of them.
+the command line. The guide's pages [Modern Models][modern] and [Generative Models][generative]
+cover several of them.
 
-[modern]: https://lean-dojo.github.io/TorchLean/blueprint/Examples-and-Applications/Modern-Models/
-[generative]: https://lean-dojo.github.io/TorchLean/blueprint/Examples-and-Applications/Generative-Models/
+[modern]: https://lean-dojo.github.io/TorchLean/blueprint/Modern-Architectures-and-Applications/Modern-Models/
+[generative]: https://lean-dojo.github.io/TorchLean/blueprint/Modern-Architectures-and-Applications/Generative-Models/

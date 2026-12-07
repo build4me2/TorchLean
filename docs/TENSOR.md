@@ -1,64 +1,27 @@
-# The tensor layer
+# Tensors
 
-This is the reference for the tensor layer in `TorchLean/Tensor`, whose
+This is the reference for the tensor library in `TorchLean/Tensor`, whose
 [README](../TorchLean/Tensor/README.md) has a first example. File names that do not start with
 `TorchLean/` are relative to `TorchLean/Tensor`. The examples of one section read as one Lean file.
 
-## Directories
+## The tensor type
 
-- `AdjacentSwap/`: the adjoint and derivative of an axis permutation.
-- `Algebra/`: algebraic identities for real tensors.
-- `ConfiguredBinary/`: correctly rounded elementary and inverse trigonometric functions of
-  FloatLib's configured binary scalars, their complex functions and power (FloatLib's
-  `ExecComplex`), their running maxima and minima in every order, and C's `frexp`.
-- `Constructors/`: tensors built from arrays whose lengths are known only at run time
-  (`Tensor.ofArray?`, `Tensor.ofRows?`), and the recursion that `scanr` computes.
-- `Context/`: the real and the scoped rational `Context` instances.
-- `Einops/`: the shape-pattern syntax, checks, elaborators, semantics, lowering and laws.
-- `Elementwise/`: the meanings of the elementwise operators over `ℝ`.
-- `Factorization/`: the Cholesky and QR predicates, exact reconstruction, the orthonormality of `Q`,
-  and the exact triangular and ridge solves over `ℝ`. `Decomposition.lean` states the relations of
-  the LAPACK-style decompositions (`IsQR`, `IsPivotedQR`, `IsGeqrf`, `IsLU`, `IsEigh`, `IsEig`,
-  `IsSVD`, `IsSchur`, `IsRealSchur`, `IsHessenberg`, `IsGehrd`, `IsTridiagonal`, `IsSytrd`,
-  `IsTridiagonalSolve`), with existence proofs for most, and the column order that pivoting by
-  largest residual norm chooses (`IsMaxResidualPivot`). No operator of the operator table is
-  specified by them, and no theorem connects a captured decomposition program with them.
-- `Layers/`: forward and backward specs of common layers.
-- `LinearAlgebra/`: the identity matrix, reference numerics, norms and linear algebra over `ℝ`.
-- `Movement/`: the adjoint of broadcasting, and coordinate lemmas for `cat`, `permute` and
-  `gather`.
-- `Native/`: the certified loops, slices, transposes, pointwise kernels, output partitions,
-  parallel output assembly and einsum output tiles that compiled tensor code runs.
-- `Numeric/`: inverse trigonometric functions, finite enclosures, nested quotient arithmetic with
-  the `NatCast` and `RatCast` instances of `Float` and `Float32`, the bit-level widening of
-  configured binary values to `Float`, the exponent and mantissa of `torch.frexp` over the reals,
-  and the `MathFunctions` rewrites and inequalities at `ℝ`.
-- `Op/`: the registered operators with their rules, wire codec and certificates.
-- `Random/`: keyed Fisher-Yates permutations and keyed gamma and beta draws.
-- `Reduce/`: the largest absolute difference of two tensors, sums over one axis and the pullbacks
-  of reductions, the fibers of a reduction (a sum over any axes is the adjoint of the broadcast
-  back, `Fibers.lean`), sums and folds of real tensors, reductions in a chosen order, and the kept
-  and listed axes of a reduction with the reads and broadcasts through them.
-- `Rep/`: `full`, `map`, `zipWith`, `zipWith3`, `dim` and `unstack` with their compiled
-  implementations, reindexing, segments, traversal and finite fibers of tensors, and their
-  correspondence with Mathlib matrices.
-- `Shape/`: row-major coordinates (`Shape.Coord`, `Coord.linearize`, `Coord.unlinearize`), their
-  index lists (`Coord.toList`), the checked runtime coordinate lists `Coord.ofList?`, and the
-  common broadcast shape of two operands (`Shape.broadcastShape?`).
-- `ShapeChange/`: tensor coordinates, flattening and reshapes.
-- `Special/`: the special functions of `torch.special` and `jax.lax` (`SpecialFn`): the gamma
-  family, the regularized incomplete gamma and beta functions, which are the distribution functions
-  of the gamma and beta laws, the Bessel functions of orders zero and one, and the Hurwitz zeta
-  function.
-- `Statistics/`: the population variance `TorchLean.var` of a finite family of reals.
-- [`Tactic/`](../TorchLean/Tensor/Tactic/README.md): the `verify`, `einops`, `except_cases`,
-  `tensor_shape` and `reduce_order` tactics.
-- `Window/`: pooling past an unpooled leading shape, which pools each slice.
+The definitions, from `Shape/Coord.lean` and `Rep.lean` with their docstrings omitted:
 
-## One Tensor Type
+```lean
+abbrev Shape := List Nat
 
-A value of `Tensor α shape` stores its entries in one row-major buffer, with a proof that the
-buffer's length matches the static shape. Code generation erases the proof.
+structure Tensor (α : Type u) (shape : Shape) [storage : Storage α] where
+  buffer : storage.Buffer
+  size_eq : storage.size buffer = Shape.size shape
+```
+
+TorchLean represents tensors using a scalar type `α` and a shape `s : Shape`, the list of axis
+lengths from the outermost axis to the innermost. The `Storage` typeclass abstracts the underlying
+representation, a row-major buffer, while `size_eq` establishes that the number of stored elements
+is `Shape.size s`, the product of the axis lengths (`1` for the rank-zero shape `[]`).
+Consequently, shape constraints can be expressed in the types of tensor operations and
+checked during elaboration. Code generation erases the proof, so at runtime a tensor is its buffer.
 
 `Storage α` selects the physical buffer, and with it whether the scalars are stored unboxed:
 
@@ -74,11 +37,16 @@ tensor entry as a stored entry only through these laws. The laws do not show tha
 reference agrees with a separately written specification. FloatLib's `FloatLib/Tactic/Roundoff.lean`
 states what the analysis assumes about storage classes and index data.
 
-In statements and proofs a tensor also acts as a total function on its coordinates, a view that
-allocates no second, recursive tensor. A tensor is more than a blob of numbers: its shape, its
-scalar interpretation and the operations it allows are part of the object being specified.
+A coordinate of shape `s` is a value of `Shape.Coord s`, which is `PUnit` at rank zero and
+`Fin n × Shape.Coord s'` at `n :: s'`. Every index is therefore in bounds by its type, and a
+zero-length axis makes the coordinate type empty. `Coord.linearize` and `Coord.unlinearize` are
+inverse bijections between `Shape.Coord s` and the row-major flat indices `Fin (Shape.size s)`.
+`Tensor.get x i` reads the entry at the flat index `Coord.linearize i`, and a `CoeFun` instance
+writes it `x i`. In statements and proofs a tensor is thus a total function on its coordinates, a
+view that allocates no second, recursive tensor, and two tensors are equal when all their entries
+agree (`Tensor.ext`).
 
-## Construction And Conversion
+## Construction and conversion
 
 Ordinary nested brackets construct a tensor whenever a tensor type is expected:
 
@@ -93,11 +61,10 @@ def matrix : Tensor Float [2, 2] :=
   [[1.0, 2.0], [3.0, 4.0]]
 ```
 
-`[]` is the public rank-zero shape, and an ordinary numeric literal constructs its single value, so
-there is no separate scalar-tensor syntax to learn. Positive-rank tensors use brackets, and the
-elaborator rejects ragged literals and shape mismatches.
+`[]` is the rank-zero shape, and a numeric literal constructs its single entry. Positive-rank
+tensors use brackets, and the elaborator rejects ragged literals and shape mismatches.
 
-## Inspection And Display
+## Inspection and display
 
 `#eval` prints a tensor through its shape-aware `Repr` instance:
 
@@ -150,7 +117,7 @@ def asVector : Vector Float (Shape.size [2, 2]) :=
 External files and runtime metadata are checked boundaries: their loaders validate the claimed
 dimensions and payload lengths before they construct an ordinary `Tensor`.
 
-## Mixed Element Types
+## Mixed element types
 
 Each tensor is homogeneous, but equally shaped tensors with different element types can interact:
 
@@ -169,7 +136,7 @@ common type and fuse both input conversions with output construction. Built-in p
 `UInt8 < Nat < Int < Rat < Float32 < Float`. Custom scalar families extend the same API with
 `ElementCast` and `ElementPromotion` instances.
 
-## Indexing And Immutable Updates
+## Indexing and immutable updates
 
 Static indices and coordinates carry their bounds in their types:
 
@@ -196,7 +163,7 @@ simplifier knows that reading the updated coordinate returns the written value (
 For a coordinate held in a runtime list, the checked `get?`, `set?` and `modify?` return `none` on
 a wrong rank or an out-of-bounds index.
 
-## Shape Pattern Operations
+## Shape pattern operations
 
 `TorchLean.Tensor.Einops.Elab.Transform`, `TorchLean.Tensor.Einops.Elab.Einsum` and
 `TorchLean.Tensor.Einops.Elab.Pack` provide the checked shape-pattern operations on the ordinary
@@ -262,7 +229,7 @@ tactic proves tensor identities, and `einops?` explains a transformation in the 
 proof and report engines live in `Tactic/Einops.lean` and `Tactic/Einops/`, and importing
 `TorchLean.Tensor.Tactic.Einops.Report` brings in both tactics.
 
-## Reductions And Linear Algebra
+## Reductions and linear algebra
 
 Scalar reductions and matrix factorizations stay on the ordinary tensor type:
 
@@ -312,26 +279,36 @@ vectorized LAPACK or backend kernels.
 `Factorization/Orthonormal.lean` the orthonormality of `Q`. The Muon orthogonalization
 certificates in `TorchLean/NN/Optimizer/Muon/QR.lean` use the latter.
 
-### Reduction Order
+### Reduction order
 
-`Reduce/ReduceOrder.lean` defines `ReduceOrder`, which gives for every count `n` of reduced
-entries a binary tree over the start value and the `n` entries, and `ReduceOrder.fold`, which
-evaluates it. `reduce` (sum, product, maximum, minimum), `sum`, `mean`, `dot`, `contract`,
-`matmul`, `matmulCommonBatch`, `batchMatmul`, `poolSum` and `pool` (sum and average pools),
-`cumsum`, `cumprod`, `cummax`, `cummin`, `Einops.Lowering.einsum` and `Attention.scaledMatmul`
-take an order as their last argument, the left fold by default, as in
-`Tensor.sum x (order := .pairwise)`. In the left fold each runs its own loop over the entries in
-index order; in another order a reduction, a contraction or a pool adds through `ReduceOrder.fold`,
-a scan folds the prefix of `k` entries with the order's tree over `k` entries (`ReduceOrder.scan`),
-and `cummax` and `cummin` fold the indices of each prefix with the order's tree and
-`ReduceOrder.pick`, which keeps one of two indices (`ReduceOrder.scanPick`). Maximum and minimum
-pools select an entry, the same in every order. The orders:
+A reduction combines a start value `s` and the entries `x₀, …, xₙ₋₁` with a binary step `∘`.
+When `∘` is associative and commutative, every order that reads the start value and each entry
+once gives the same result. Floating-point addition is not associative, so TorchLean makes the
+order part of the operation. `Reduce/ReduceOrder.lean` defines `ReduceOrder`, which gives for
+every count `n` of reduced entries a binary tree over the start value and the `n` entries, and
+`ReduceOrder.fold`, which evaluates it.
 
-- `leftFold`, the default of every ordered operation and of the operator table.
-- `pairwise`, a balanced split of depth at most `⌈log₂ (n + 1)⌉`.
+`reduce` (sum, product, maximum, minimum), `sum`, `mean`, `dot`, `contract`, `matmul`,
+`matmulCommonBatch`, `batchMatmul`, `poolSum` and `pool` (sum and average pools), `cumsum`,
+`cumprod`, `cummax`, `cummin`, `Einops.Lowering.einsum` and `Attention.scaledMatmul` take an order
+as their last argument, the left fold by default, as in `Tensor.sum x (order := .pairwise)`. In
+the left fold each runs its own loop over the entries in index order. In another order:
+
+- a reduction, a contraction or a pool adds through `ReduceOrder.fold`;
+- a scan folds the prefix of `k` entries with the order's tree over `k` entries
+  (`ReduceOrder.scan`);
+- `cummax` and `cummin` fold the indices of each prefix with the order's tree and
+  `ReduceOrder.pick`, which keeps one of two indices (`ReduceOrder.scanPick`).
+
+Maximum and minimum pools select an entry, the same in every order. The orders, with their trees
+over a few entries where the source gives one:
+
+- `leftFold`, the default of every ordered operation and of the operator table:
+  `((s ∘ x₀) ∘ x₁) ∘ x₂`.
+- `pairwise`, a balanced split of depth at most `⌈log₂ (n + 1)⌉`: `(s ∘ x₀) ∘ (x₁ ∘ x₂)`.
 - `blocked w`, the addition order of FloatLib's `BlockedDot.kernelEntry`: one partial per block of
-  `w` entries, added left to right. A block chains its entries from its first one, where the
-  kernel chains fused multiply-adds from zero.
+  `w` entries, added left to right, so at `w = 2` it is `(s ∘ (x₀ ∘ x₁)) ∘ (x₂ ∘ x₃)`. A block
+  chains its entries from its first one, where the kernel chains fused multiply-adds from zero.
   `Reduce/BlockedDot.lean` proves the two equal when the multiply-add rounds the product before
   adding it and `zero` is a left identity of the addition (`fold_blocked_eq_kernelEntry`), with no
   associativity assumed. The reproducible matrix product and convolution use a fused multiply-add
@@ -342,60 +319,70 @@ pools select an entry, the same in every order. The orders:
   each entry once (`filterMap_leaves_tree_perm`). Every order is, at each count, the `ofTree` of
   its own tree there (`tree_ofTree`).
 - `split w inner outer`: blocks of `w` consecutive entries, each combined by `inner` without a start
-  value, then the block results by `outer` from the start value, as a loop over tiles.
+  value, then the block results by `outer` from the start value, as in a loop over tiles.
 - `stride l inner outer`: lane `j` holds the entries `j, j + l, …`, each lane combined by `inner`
-  without a start value, then the lane results by `outer`, as a loop with `l` accumulators.
+  without a start value, then the lane results by `outer`, as in a loop with `l` accumulators.
+  `stride 2 leftFold leftFold` over four entries is `(s ∘ (x₀ ∘ x₂)) ∘ (x₁ ∘ x₃)`.
 - `halving`: position `i` of the start value and the entries combined with position `i + h`, `h`
-  the largest power of two below their count, then the `h` results the same way, as threads that
-  halve at each step.
-- `reverse order`: the entries of `order` read from the last, as a loop with a negative increment.
+  the largest power of two below their count, then the `h` results the same way, as in a loop
+  over threads that halves the active threads at each step: `(s ∘ x₁) ∘ (x₀ ∘ x₂)` over three
+  entries.
+- `reverse order`: the entries of `order` read from the last, as in a loop with a negative
+  increment: `reverse leftFold` is `((s ∘ x₂) ∘ x₁) ∘ x₀`.
 
 The trees of these are `ReductionSchedule`s (`Reduce/Schedule.lean`), one tree per count over the
 positions `0, …, m - 1`, relabelled by `ReductionTree.map` to any other type of leaves, built from
 FloatLib and Mathlib alone. A width or lane count `0` means `1`.
 
-An order `Covers` `n` entries when its tree over them has the start value and each entry as
-leaves, once each. Coverage is decidable and passes to smaller counts (`Covers.mono`).
-`leftFold`, `pairwise`, `blocked w` and `halving` cover every count, and `split` and `stride` cover
-exactly when their outer order covers the count of blocks or lanes, whatever the inner order is
-(`covers_split_iff`, `covers_stride_iff`). The test `isCover` reduces to `true` by `rfl` at every
-count at every composition of these whose outer orders are built in (`covers_of_isCover`), and
-`depthBound` bounds the depth of the tree in closed form (`depth_tree_le`). The tactic
-`reduce_order` and the command `#reduce_order` (`Tactic/ReduceOrder.lean`) use both. Compiled code
-evaluates `fold` through `foldImpl`, which builds no tree except at `ofTree t`, where it prunes the
-given tree and checks it by sorting its leaves, once per length of the blocks or lanes where it is
-the inner order of `split` or `stride` (`fold_eq_foldImpl`, `plan`). `Reduce/Order.lean` gives
-each operation in every order as its tree form (`reduce_eq_fold`, `contract_eq_fold`,
-`cumsum_eq_scan` and the others), and the reductions, means, contractions, matrix products,
-cumulative sums and pools at any order as the operation at the `ofTree` of the order's tree
-(`reduce_ofTree_tree` and its companions). For an
-associative, commutative step an order gives the left fold at every count it covers
-(`reduce_eq_leftFold`, `contract_eq_leftFold`, `mean_eq_leftFold`, `pool_eq_leftFold`,
-`cumsum_eq_leftFold`, `einsum_eq_leftFold`, each with the coverage of the count it reduces). Over
-`ℝ` this holds for sums, products, maxima and minima, so every covering order computes the same real
-value (`reduce_sum_eq_leftFold_real` and its companions), and the same running maxima and minima
-with the same indices (`cummax_eq_leftFold_real`, `cummin_eq_leftFold_real`). Running maxima and
-minima are the left fold's at every scalar whose tests compare the images of the entries in a linear
-order (`cummax_eq_leftFold`, `cummin_eq_leftFold`, through `ReduceOrder.pick_assoc` and
-`ReduceOrder.scanPick_eq_leftFold`). At a configured binary format, with the extended real as the
-image and NaN above every value, every covering order gives the left fold's words and indices
-(`ConfiguredBinary.cummax_eq_leftFold`, `ConfiguredBinary.cummin_eq_leftFold`).
-`TorchLean/Verify/Floats/IEEE754/Order.lean` bounds the rounding error of a finite ordered sum in an
-IEEE format by `((1 + u) ^ d - 1)` times the sum of the absolute values, with `d` the depth of the
-order's tree. It bounds no product, maximum or minimum. The deterministic CUDA sum is the order
-`LibTorch.sumOrder n` over its `n` inputs (`LibTorch.reduceSumTree_eq_fold`). For `n ≥ 1` that
-`ofTree` does not satisfy `ReduceOrder.Covers`, because each lane starts from a start-value leaf.
-In another order than the left fold, `Attention.scaledMatmul`, the scaled matrix product of
-attention, is `Attention.scaledMatmul.products`: on a supported carrier an entry folds its checked
-products in the order and is replayed exactly as in the left fold when a flag is set, and over `ℝ`
-it is the left fold in every order that covers the inner dimension
-(`scaledMatmul_eq_leftFold_real`, `Layers/Attention/Order.lean`). The operator table's `reduce`,
-`mean`, `contract`, `matmul`, `scaledMatmul`, `pool`, `cumsum`, `cumprod`, `cummax` and `cummin`
-take an order last, `leftFold` by default, the graph IR and the wire records carry it, and
-`Op.check` rejects an order that does not cover its count. The PyTorch, JAX, StableHLO and ONNX
-captures write `leftFold`.
+**Coverage and depth.** An order `Covers` `n` entries when its tree over them has the start value
+and each entry as leaves, once each. Coverage is decidable and passes to smaller counts
+(`Covers.mono`). `leftFold`, `pairwise`, `blocked w` and `halving` cover every count, and `split`
+and `stride` cover exactly when their outer order covers the count of blocks or lanes, whatever
+the inner order is (`covers_split_iff`, `covers_stride_iff`). The test `isCover` reduces to `true`
+by `rfl` at every count at every composition of these whose outer orders are built in
+(`covers_of_isCover`), and `depthBound` bounds the depth of the tree in closed form
+(`depth_tree_le`). The tactic `reduce_order` and the command `#reduce_order`
+(`Tactic/ReduceOrder.lean`) use both.
 
-## Runtime Relationship
+**Compiled evaluation.** Compiled code evaluates `fold` through `foldImpl`, which builds no tree
+except at `ofTree t`, where it prunes the given tree and checks it by sorting its leaves, once per
+length of the blocks or lanes where it is the inner order of `split` or `stride`
+(`fold_eq_foldImpl`, `plan`).
+
+**Theorems.** `Reduce/Order.lean` gives each operation in every order as its tree form
+(`reduce_eq_fold`, `contract_eq_fold`, `cumsum_eq_scan` and the others), and the reductions,
+means, contractions, matrix products, cumulative sums and pools at any order as the operation at
+the `ofTree` of the order's tree (`reduce_ofTree_tree` and its companions).
+
+- For an associative, commutative step an order gives the left fold at every count it covers
+  (`reduce_eq_leftFold`, `contract_eq_leftFold`, `mean_eq_leftFold`, `pool_eq_leftFold`,
+  `cumsum_eq_leftFold`, `einsum_eq_leftFold`, each with the coverage of the count it reduces).
+- Over `ℝ` this holds for sums, products, maxima and minima, so every covering order computes the
+  same real value (`reduce_sum_eq_leftFold_real` and its companions), and the same running maxima
+  and minima with the same indices (`cummax_eq_leftFold_real`, `cummin_eq_leftFold_real`).
+- Running maxima and minima are the left fold's at every scalar whose tests compare the images of
+  the entries in a linear order (`cummax_eq_leftFold`, `cummin_eq_leftFold`, through
+  `ReduceOrder.pick_assoc` and `ReduceOrder.scanPick_eq_leftFold`). At a configured binary format,
+  with the extended real as the image and NaN above every value, every covering order gives the
+  left fold's words and indices (`ConfiguredBinary.cummax_eq_leftFold`,
+  `ConfiguredBinary.cummin_eq_leftFold`).
+- `TorchLean/Verify/Floats/IEEE754/Order.lean` bounds the rounding error of a finite ordered sum in
+  an IEEE format by `((1 + u) ^ d - 1)` times the sum of the absolute values, with `d` the depth
+  of the order's tree. It bounds no product, maximum or minimum.
+
+**Native and imported orders.** The deterministic CUDA sum is the order `LibTorch.sumOrder n` over
+its `n` inputs (`LibTorch.reduceSumTree_eq_fold`). For `n ≥ 1` that `ofTree` does not satisfy
+`ReduceOrder.Covers`, because each lane starts from a start-value leaf. In an order other than the
+left fold, `Attention.scaledMatmul`, the scaled matrix product of attention, is
+`Attention.scaledMatmul.products`: on a supported carrier an entry folds its checked products in
+the order and is replayed exactly as in the left fold when a flag is set, and over `ℝ` it is the
+left fold in every order that covers the inner dimension (`scaledMatmul_eq_leftFold_real`,
+`Layers/Attention/Order.lean`). The operator table's `reduce`, `mean`, `contract`, `matmul`,
+`scaledMatmul`, `pool`, `cumsum`, `cumprod`, `cummax` and `cummin` take an order last, `leftFold`
+by default, the graph IR and the wire records carry it, and `Op.check` rejects an order that does
+not cover its count. The PyTorch, JAX, StableHLO and ONNX captures write `leftFold`.
+
+## Runtime representations
 
 Specifications, proofs and native CPU operations share one certified buffer representation, and
 there is no second host tensor class.
@@ -404,35 +391,36 @@ there is no second host tensor class.
   collection used for model state.
 - `SomeTensor α` is internal runtime shape erasure for tapes and graph interpreters.
 - Runtime value references are handles owned by an eager session or a typed graph.
-- CUDA uses device buffers owned by a session. Upload and download are `IO` boundaries that check
-  the shape and buffer length, which keeps dtypes, shapes and bounds safe. Whether a kernel
-  computes the right numbers is part of the backend's contract and does not follow from the tensor
-  type.
+- The GPU backend (LibTorch built for CUDA on NVIDIA or for ROCm on AMD) uses device buffers
+  owned by a session. Upload and download are `IO` boundaries that check the shape and buffer
+  length, which keeps dtypes, shapes and bounds safe. Whether a kernel computes the right numbers
+  is part of the backend's contract and does not follow from the tensor type.
 
-## Scalar Backends
+## Scalar backends
 
-The same spec can be instantiated in several scalar worlds:
+The same specification can be instantiated at several scalar types:
 
-- `ℝ` for clean mathematical statements.
+- `ℝ` for mathematical statements.
 - `FloatLib.Floats.Formats.Flocq.NF` and its specialization `TorchLean.Rounded format` to the
   grid of a binary format, for noncomputable rounded-real proofs.
 - `FloatLib.Floats.ExecFloat.Binary` for CPU software arithmetic at a chosen precision.
 - Runtime scalar backends, where a bridge states what is assumed.
 
-On CUDA, configured precision reaches only custom computations, for `ExecFloat.Binary` formats with
-at most 30 exponent bits and 4096 fraction bits. `TorchLean/CUDA/Kernel` compiles them for the
-format, and their recorded tape keeps the configured words: buffer addition, subtraction,
-multiplication, division and negation run generated kernels in the stored format. The native
-LibTorch operations take binary32 and binary64 only.
+On the GPU, configured precision reaches only custom computations, for `ExecFloat.Binary` formats
+with at most 30 exponent bits and 4096 fraction bits (`Kernel.ScalarFormat.isSupportedOnGPU`).
+`TorchLean/CUDA/Kernel` compiles them for the format (NVRTC on NVIDIA, hipRTC on AMD), and their
+recorded tape keeps the configured words: buffer addition, subtraction, multiplication, division
+and negation run generated kernels in the stored format. Native LibTorch buffers hold binary32,
+binary64, binary16 and bfloat16 (`LibTorch.DType`), and the reproducible matrix product exists in
+binary32 and binary64 only.
 
-## Specifications And Their Boundary
+## Specifications and runtime boundaries
 
-The goal is no gap between the network we run and the network we reason about. We define the
-reference behavior once, and the runtime, graph and verifier layers each say how they connect back
-to it. The terms mean:
+We define the reference behavior of each operation once, as a specification, and the runtime,
+graph and verification layers each state how they connect back to it. The terms mean:
 
-- spec: the pure reference definitions in this folder.
-- runtime: tape and graph execution, lowering, CUDA paths and training loops, in `TorchLean/NN`.
+- specification (spec): the pure reference definitions in this folder.
+- runtime: tape and graph execution, lowering, GPU paths and training loops, in `TorchLean/NN`.
 - verification: bound propagation, certificate checking and artifact replay, in `TorchLean/Verify`.
 
 A spec definition is the reference object for everything built on it. Runtime backends, external
@@ -441,17 +429,19 @@ boundary. The usual chain is:
 
 1. define the mathematical behavior here,
 2. execute or lower a runtime object elsewhere,
-3. state a bridge, checker, test, or theorem connecting the runtime/artifact back to the spec.
+3. state a bridge, checker, test or theorem connecting the runtime object or artifact back to the
+   spec.
 
-These files define meanings, and fast kernels live elsewhere. Runtime code may execute the same
-operations over `Float`, FloatLib's `ExecFloat.Binary 8 23`, CUDA buffers or external providers. A
+These files define meanings. GPU and external kernels live outside this folder, and the native
+CPU loops of `Native/` come with their own certificates. Runtime code may execute the same
+operations over `Float`, FloatLib's `ExecFloat.Binary 8 23`, GPU buffers or external providers. A
 theorem about such a path says which spec object it approximates or preserves, and a typed graph
 node or ATen implementation documents which spec operation it implements or approximates.
 
 Boolean attention masks have the hard-mask meaning: a blocked position contributes exactly zero to
 the softmax numerator. An additive attention bias is a different operation and must not stand in
 for that mask. In the same way, a real-valued layer spec, the same spec run in binary32 through
-`FloatLib.Floats.ExecFloat.Binary 8 23` and a CUDA `Float32` kernel are three related objects, and
+`FloatLib.Floats.ExecFloat.Binary 8 23` and a GPU `Float32` kernel are three related objects, and
 none of them stands in for another.
 
 A spec keeps its reference behavior small and readable. Runtime shortcuts, foreign-library
@@ -460,7 +450,7 @@ trust-boundary layer that owns them. The layer and model specs here and in `Torc
 build on the primitives of this folder and add no second tensor language. The executables in
 `TorchLeanExamples` exercise the specs through the public trainer and CLI.
 
-## Registered Operators
+## Registered operators
 
 `Op/Table.lean` defines `TorchLean.Op`, one constructor per operator of the operator table, indexed
 by its input and output ports (`Op/Port.lean`), and the attribute check `Op.check`.
@@ -486,7 +476,7 @@ core ATen and `jax.lax` that the captures read form one family, the entries of
 `remainderSchedule_real` and `Context.remainder_real` that Python's remainder schedule computes
 `a - b ⌊a / b⌋`.
 
-## Layer Definitions
+## Layer definitions
 
 `Layers/` holds TorchLean's layer definitions: common neural-network building blocks written as
 pure functions on spec tensors and parameter records. File names in this section are relative to
@@ -695,9 +685,60 @@ tree, building only the pruned given trees of its `ofTree` orders and their sche
 reduces without it or `omega` proves the depth from the closed form. Where a goal is false it
 reports the start leaves or the depth of the tree.
 
+## Directories
+
+- `AdjacentSwap/`: the adjoint and derivative of an axis permutation.
+- `Algebra/`: algebraic identities for real tensors.
+- `ConfiguredBinary/`: correctly rounded elementary and inverse trigonometric functions of
+  FloatLib's configured binary scalars, their complex functions and power (FloatLib's
+  `ExecComplex`), their running maxima and minima in every order, and C's `frexp`.
+- `Constructors/`: tensors built from arrays whose lengths are known only at run time
+  (`Tensor.ofArray?`, `Tensor.ofRows?`), and the recursion that `scanr` computes.
+- `Context/`: the real and the scoped rational `Context` instances.
+- `Einops/`: the shape-pattern syntax, checks, elaborators, semantics, lowering and laws.
+- `Elementwise/`: the meanings of the elementwise operators over `ℝ`.
+- `Factorization/`: the Cholesky and QR predicates, exact reconstruction, the orthonormality of `Q`,
+  and the exact triangular and ridge solves over `ℝ`. `Decomposition.lean` states the relations of
+  the LAPACK-style decompositions (`IsQR`, `IsPivotedQR`, `IsGeqrf`, `IsLU`, `IsEigh`, `IsEig`,
+  `IsSVD`, `IsSchur`, `IsRealSchur`, `IsHessenberg`, `IsGehrd`, `IsTridiagonal`, `IsSytrd`,
+  `IsTridiagonalSolve`), with existence proofs for most, and the column order that pivoting by
+  largest residual norm chooses (`IsMaxResidualPivot`). No operator of the operator table is
+  specified by them, and no theorem connects a captured decomposition program with them.
+- `Layers/`: forward and backward specs of common layers.
+- `LinearAlgebra/`: the identity matrix, reference numerics, norms and linear algebra over `ℝ`.
+- `Movement/`: the adjoint of broadcasting, and coordinate lemmas for `cat`, `permute` and
+  `gather`.
+- `Native/`: the certified loops, slices, transposes, pointwise kernels, output partitions,
+  parallel output assembly and einsum output tiles that compiled tensor code runs.
+- `Numeric/`: inverse trigonometric functions, finite enclosures, nested quotient arithmetic with
+  the `NatCast` and `RatCast` instances of `Float` and `Float32`, the bit-level widening of
+  configured binary values to `Float`, the exponent and mantissa of `torch.frexp` over the reals,
+  and the `MathFunctions` rewrites and inequalities at `ℝ`.
+- `Op/`: the registered operators with their rules, wire codec and certificates.
+- `Random/`: keyed Fisher-Yates permutations and keyed gamma and beta draws.
+- `Reduce/`: the largest absolute difference of two tensors, sums over one axis and the pullbacks
+  of reductions, the fibers of a reduction (a sum over any axes is the adjoint of the broadcast
+  back, `Fibers.lean`), sums and folds of real tensors, reductions in a chosen order, and the kept
+  and listed axes of a reduction with the reads and broadcasts through them.
+- `Rep/`: `full`, `map`, `zipWith`, `zipWith3`, `dim` and `unstack` with their compiled
+  implementations, reindexing, segments, traversal and finite fibers of tensors, and their
+  correspondence with Mathlib matrices.
+- `Shape/`: row-major coordinates (`Shape.Coord`, `Coord.linearize`, `Coord.unlinearize`), their
+  index lists (`Coord.toList`), the checked runtime coordinate lists `Coord.ofList?`, and the
+  common broadcast shape of two operands (`Shape.broadcastShape?`).
+- `ShapeChange/`: tensor coordinates, flattening and reshapes.
+- `Special/`: the special functions of `torch.special` and `jax.lax` (`SpecialFn`): the gamma
+  family, the regularized incomplete gamma and beta functions, which are the distribution functions
+  of the gamma and beta laws, the Bessel functions of orders zero and one, and the Hurwitz zeta
+  function.
+- `Statistics/`: the population variance `TorchLean.var` of a finite family of reals.
+- [`Tactic/`](../TorchLean/Tensor/Tactic/README.md): the `verify`, `einops`, `except_cases`,
+  `tensor_shape` and `reduce_order` tactics.
+- `Window/`: pooling past an unpooled leading shape, which pools each slice.
+
 ## Files
 
-### Tensors, Storage And Packs
+### Tensors, storage and packs
 
 - `Datatype.lean`: the rank-zero constructor `scalar` and its `item`, the equivalences
   `coordFnEquiv`, `scalarEquiv`, `stackLeadingEquiv` and `vectorEquiv`, indexing (`get?`, `set?` and
@@ -735,7 +776,7 @@ reports the start leaves or the depth of the tree.
   conversion from `Nat` to `UInt32` (`toUInt32?`), with proofs that decoding inverts encoding and
   that the 8- and 4-byte readers agree with the general decoder.
 
-### Shapes, Axes And Coordinates
+### Shapes, axes and coordinates
 
 - `Shape.lean`: the list-based `Shape` representation, natural-number axes, adjacent-axis swaps
   (`swapAdjacentAtDepth`), well-formedness, and broadcasting: the decidable proposition
@@ -837,7 +878,7 @@ reports the start leaves or the depth of the tree.
   `sampleNat` for data shuffles and feature sampling, and `Random/Gamma.lean` keyed gamma and beta
   draws (`gamma`, `beta`) by the rejection method of Marsaglia and Tsang, for Thompson sampling.
 
-### Linear Algebra And Theorems
+### Linear algebra and theorems
 
 - `LinearAlgebra.lean`: `qr`, its shape modes `QRMode` and its result `QRFactors`.
   `LinearAlgebra/Identity.lean` holds `eye`, and `LinearAlgebra/Algorithms.lean` reference

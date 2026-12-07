@@ -11,9 +11,9 @@ public import Mathlib.MeasureTheory.Measure.ProbabilityMeasure
 /-!
 # Differential privacy (learning theory)
 
-*Differential privacy* (DP) for TorchLean’s learning-theory layer is defined here in its event-wise
-form, with the closure properties a larger construction needs when it composes DP facts:
-monotonicity in `δ` and in `ε`, and post-processing (a measurable map of the outputs preserves DP).
+This module defines *differential privacy* (DP) in its event-wise form and proves three closure
+properties: monotonicity in `δ` and in `ε`, and post-processing (a measurable map of the outputs
+preserves DP).
 
 The definition is general in two parameters:
 
@@ -36,7 +36,7 @@ measurability enters as a hypothesis where it is needed (`MeasurableSet S` for a
 ## Typical instantiations
 
 - `α` is a dataset type, `Adj` means “replace/remove one example”.
-- `β` is some model or statistic released to the outside world.
+- `β` is a released model or statistic.
 - `M` is a randomized training procedure / query mechanism.
 
 The stability development in `TorchLean.NN.LearningTheory.Stability` uses datasets

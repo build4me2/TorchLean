@@ -762,7 +762,7 @@ end Bounds
 /-!
 ## Fixed Point Uniqueness
 
-For a valid MDP, each Bellman operator has **at most one** fixed point among bounded measurable
+For a valid MDP, each Bellman operator has at most one fixed point among bounded measurable
 value functions. The proof is the standard one of discounted dynamic programming: a contraction has
 at most one fixed point.
 -/

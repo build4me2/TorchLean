@@ -56,11 +56,10 @@ instance instOpsSessionM {α : Type} [Storage α] [Context α] [TensorTransfer �
   observe := fun x session => do return (← session.getValue x).item
   updateBuffers? := some fun roles refs input update session => do
     let parameters ← session.paramsByLeaf.get
-    -- How each value the update starts from is read. A parameter's current value whatever the
-    -- host cache holds, a stale host copy synchronized first; reading the recorded leaf instead
-    -- gave under mixed precision the compute-format copy, so what a step computed depended on
-    -- whether the parameters had been read back. A value that is not a parameter is read now, as
-    -- recorded.
+    -- How each value the update starts from is read. A parameter is read at its current value,
+    -- with a stale host copy synchronized first. Under mixed precision the recorded leaf is the
+    -- compute-format copy, so reading it would make a step depend on whether the parameters had
+    -- been read back. A value that is not a parameter is read now, as recorded.
     let rec readersOf : {ss : List Shape} → Pack (TensorRef α) ss →
         IO (Pack (fun s => IO (Tensor α s)) ss)
       | [], .nil => pure .nil

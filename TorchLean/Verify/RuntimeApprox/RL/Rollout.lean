@@ -26,8 +26,8 @@ along the same actions:
   at least `M` apart after two actions.
 
 The roundoff analysis of `Env.stateAfter` and `Env.evolve` in
-`TorchLean.Verify.Coverage.Training` takes the environment as an argument and knows nothing about
-its step, so their routes are unsupported. By the second theorem a contract on the step would not
+`TorchLean.Verify.Coverage.Training` takes the environment as an argument and treats its step as
+opaque, so their routes are unsupported. By the second theorem a contract on the step would not
 bound them either; a bound needs a modulus of the exact step, as in the first.
 -/
 

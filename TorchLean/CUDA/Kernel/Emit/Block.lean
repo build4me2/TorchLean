@@ -635,7 +635,7 @@ theorem denotes_source (format : Format) (arithmetic : Arithmetic format.Value)
     or at hStores hSource ⊢
   rcases or with ⟨⟨oc, os⟩, n₅⟩
   dsimp only at hStores hSource ⊢
-  -- The renders.
+  -- Split on the rendering of the init, stage, step and store statements.
   cases hRi : Statement.render (.native format (fun x => (Literal.ofValue format x).bits)) need.size
       ic .direct with
   | error e => simp [hRi, bind, Except.bind] at hSource

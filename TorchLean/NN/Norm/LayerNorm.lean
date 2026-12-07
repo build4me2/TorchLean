@@ -89,7 +89,7 @@ def graphFDerivAtOfDomain
     Tape.GraphData.FDerivCorrectAt (Γ := contextShapes m n) (ss := LayerNorm.savedShapes m n)
       (graph (m := m) (n := n) ε).toData () xV := by
   classical
-  -- Through the epsilon-shifted variance (`varianceSavedShapes`)
+  -- The nodes up to the epsilon-shifted variance (`varianceSavedShapes`).
   have hEmpty : Tape.GraphData.FDerivCorrectAt (Γ := contextShapes m n) (ss := [])
       (.nil) () xV := PUnit.unit
   have hMean :
@@ -165,7 +165,7 @@ def graphFDerivAtOfDomain
           (ss := [[m], [m, n], [m, n], [m, n], [m]])
           (graphVar (m := m) (n := n)).toData () xV)
 
-  -- std (`stdSavedShapes`)
+  -- The `std` node (`stdSavedShapes`).
   have hStd :
       Tape.GraphData.FDerivCorrectAt (Γ := contextShapes m n) (ss := stdSavedShapes m n)
         (graphStd (m := m) (n := n) ε).toData () xV := by
@@ -182,7 +182,7 @@ def graphFDerivAtOfDomain
           ((CtxVec.forall_getTensorCLM_iff (P := (· ≠ 0))).2 fun i => (hVarEpsPos i).ne'))
     simpa [graphStd, nodeStd] using hStdAt
 
-  -- inv_std
+  -- The `inv_std` node.
   have hInvStd :
       Tape.GraphData.FDerivCorrectAt (Γ := contextShapes m n) (ss := stdSavedShapes m n ++ [[m]])
         (graphInvStd (m := m) (n := n) ε).toData () xV := by
@@ -199,7 +199,7 @@ def graphFDerivAtOfDomain
           ((CtxVec.forall_getTensorCLM_iff (P := (· ≠ 0))).2 hStdNe0))
     simpa [graphInvStd, nodeInvStd] using hInvAt
 
-  -- inv_std_b
+  -- The `inv_std_b` node.
   have hInvStdBroadcast :
       Tape.GraphData.FDerivCorrectAt (Γ := contextShapes m n)
           (ss := stdSavedShapes m n ++ [[m], [m, n]])
@@ -212,7 +212,7 @@ def graphFDerivAtOfDomain
         (Tape.GraphData.evalVec (Γ := contextShapes m n) (ss := stdSavedShapes m n ++ [[m]])
           (graphInvStd (m := m) (n := n) ε).toData () xV)
 
-  -- normalized
+  -- The `normalized` node.
   have hNormalized :
       Tape.GraphData.FDerivCorrectAt (Γ := contextShapes m n)
         (ss := stdSavedShapes m n ++ [[m], [m, n], [m, n]])
@@ -227,7 +227,7 @@ def graphFDerivAtOfDomain
         (Tape.GraphData.evalVec (Γ := contextShapes m n) (ss := stdSavedShapes m n ++ [[m], [m, n]])
           (graphInvStdBroadcast (m := m) (n := n) ε).toData () xV)
 
-  -- gamma_b
+  -- The `gamma_b` node.
   have hGammaBroadcast :
       Tape.GraphData.FDerivCorrectAt (Γ := contextShapes m n)
         (ss := stdSavedShapes m n ++ [[m], [m, n], [m, n], [m, n]])
@@ -243,7 +243,7 @@ def graphFDerivAtOfDomain
           (ss := stdSavedShapes m n ++ [[m], [m, n], [m, n]])
           (graphNormalized (m := m) (n := n) ε).toData () xV)
 
-  -- scaled
+  -- The `scaled` node.
   have hScaled :
       Tape.GraphData.FDerivCorrectAt (Γ := contextShapes m n)
         (ss := stdSavedShapes m n ++ [[m], [m, n], [m, n], [m, n], [m, n]])
@@ -259,7 +259,7 @@ def graphFDerivAtOfDomain
           (ss := stdSavedShapes m n ++ [[m], [m, n], [m, n], [m, n]])
           (graphGammaBroadcast (m := m) (n := n) ε).toData () xV)
 
-  -- beta_b
+  -- The `beta_b` node.
   have hBetaBroadcast :
       Tape.GraphData.FDerivCorrectAt (Γ := contextShapes m n)
         (ss := stdSavedShapes m n ++ [[m], [m, n], [m, n], [m, n], [m, n], [m, n]])
@@ -276,7 +276,7 @@ def graphFDerivAtOfDomain
           (ss := stdSavedShapes m n ++ [[m], [m, n], [m, n], [m, n], [m, n]])
           (graphScaled (m := m) (n := n) ε).toData () xV)
 
-  -- y
+  -- The output node `y`.
   refine ⟨hBetaBroadcast, ?_⟩
   exact
     (Tape.NodeData.FDerivCorrect.ofArm

@@ -261,7 +261,7 @@ variable {m s : Nat} [Inhabited α]
 /-- The source of the row kernel of a step for the precision of the scalars `scalar`, with the
 results of the next level as the input after the step's own. The source computes the step's
 expression in the arithmetic of the scalars, which `_native` requires to be the step's. -/
--- `_native` ties the scalars' arithmetic to the step's; the body has no use for it, which is what
+-- `_native` ties the scalars' arithmetic to the step's. The body does not use it, which is what
 -- unusedArguments reports.
 @[no_expose, nolint unusedArguments]
 def source [scalar : Kernel.Scalar α] (S : Step α m s)

@@ -18,9 +18,8 @@ A small, total GAN interface:
 - the discriminator maps observations to scalar "realness" scores, and
 - the default objective is least-squares GAN (LSGAN), written with the MSE loss specs.
 
-We choose LSGAN as the baseline spec because it is total, compact, and verifier-friendly.
-Classical logistic GAN losses can be built on the same `GAN` record, but their `log` terms need
-scores strictly between 0 and 1.
+LSGAN is the default because its losses are defined at every score. Classical logistic GAN losses
+can be built on the same `GAN` record, but their `log` terms need scores strictly between 0 and 1.
 
 The two losses are the 0-1 coding of Mao et al., eq. (9), written by hand: fake label `a = 0`,
 real label `b = 1` and generator target `c = 1`. Two choices differ from the paper. Each term

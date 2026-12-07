@@ -9,7 +9,7 @@ module
 public import TorchLeanExamples.Verification.ODE.AST
 
 /-!
-# PdeAst
+# PINN Residual Syntax
 
 The PINN residual language: `ODE.AST.Arith` over the solution `u` and its first and second partial
 derivatives along the axes, with no operation beyond sums, differences, products and negations

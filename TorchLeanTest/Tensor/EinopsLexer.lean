@@ -10,7 +10,7 @@ public import TorchLean.Tensor.Einops.Syntax.Lexer
 public import TorchLeanTest.Harness
 
 /-!
-# Einops Lexer Unicode Policy Regression Tests
+# Unicode identifier policy of the einops lexer
 
 The Python identifier policy of the einops lexer reproduces the CPython 3.12.13 predicates
 `str.isalnum`, `str.isidentifier`, and `str.isdecimal` for Unicode 15.0.0 through the generated

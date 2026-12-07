@@ -33,17 +33,13 @@ instantiated over many numeric backends:
 No interval type has a `Context` instance: IBP and CROWN bound tensors by boxes of endpoint
 tensors over one of these scalars (`TorchLean.CROWN.Box`).
 
-The scalar parameter serves several purposes:
-
-- We did not want separate "Float model code", "proof model code", and "verification model code"
-  that slowly diverge and become inconsistent.
-- In practice, we iterate across phases: execute a compact model, state the proof-level contract,
-  then run verification bounds. Rewriting each model for each phase is error-prone.
-- A scalar-polymorphic specification keeps the layer and model definitions shared while the scalar
-  instance determines their numerical meaning.
-- Cross-checking happens at the scalar semantics layer, over one shared copy of each model.
-- `Context α` is larger than a minimal arithmetic interface, but avoids duplicating architectures
-  across execution, proof, and verification code.
+With the scalar as a parameter, each layer and model has one definition for execution, proofs and
+verification bounds, and the scalar instance determines its numerical meaning. We move between
+these uses on one model: execute it, state its proof-level contract, then compute verification
+bounds. Rewriting the model for each use would be error-prone, and separate copies would drift
+apart. Cross-checks compare one shared definition at different scalars. `Context α` is larger
+than a minimal arithmetic interface, and in exchange no architecture is duplicated across
+execution, proof and verification code.
 
 Related work:
 

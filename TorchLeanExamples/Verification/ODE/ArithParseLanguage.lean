@@ -768,10 +768,8 @@ private theorem eq_of_le_fuel (g : Grammar E) (n : Nat) : ∀ st : TextCursor, r
   have hM := remainingFuel_le_of_ok g
   -- Induct on a bound `n` of the remaining fuel. The offsets 0 to 4 cover the calls from
   -- `ArithParse.parseExpr` down to `primaryFuel`, and a consumed character frees the five units the
-  -- call
-  -- back to `ArithParse.parseExpr` needs. Calls after a consumed character use the induction
-  -- hypothesis,
-  -- the others the function proved just before.
+  -- call back to `ArithParse.parseExpr` needs. Calls after a consumed character use the induction
+  -- hypothesis, and the other calls use the case of the called function proved earlier in the step.
   induction n with
   | zero => intro st hst; have := hpos st; omega
   | succ n ih =>

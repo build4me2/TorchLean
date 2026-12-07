@@ -91,8 +91,8 @@ def HasApproxColumnGram {m n : Nat} (eps : α) (Q : MatrixTensor α m n) : Prop 
 A backend approximately orthogonalizes a given momentum buffer: the Gram residual of its output is
 entrywise bounded by $\varepsilon$.
 
-The predicate looks only at the returned direction, which makes it the lightest sound check we can
-put on an approximate backend. `Orthogonalizer.residualChecked` in
+The predicate reads only the returned direction, so it constrains an approximate backend without
+any assumption about how the direction was computed. `Orthogonalizer.residualChecked` in
 `TorchLean.NN.Optimizer.Muon.NewtonSchulz` uses it as its success predicate.
 -/
 def ApproxOrthogonalizesBuffer {m n : Nat} (eps : α)

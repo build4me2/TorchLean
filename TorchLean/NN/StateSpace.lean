@@ -62,8 +62,8 @@ open StateSpace
 /--
 A diagonal state-space model with elementwise input, state, and output channels.
 
-It is the smallest useful SSM shape: it has the recurrent memory path of Mamba/S4 and is easy to
-verify. Richer models can wrap this core with linear projections and gates.
+It is the minimal SSM form with the recurrent memory path of Mamba/S4. Richer models can wrap this
+core with linear projections and gates.
 -/
 structure DiagonalSSM (α : Type) [Storage α] (dim : Nat) where
   /-- Elementwise recurrent multiplier. Stability usually requires $\lvert A_i\rvert<1$. -/

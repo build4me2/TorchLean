@@ -14,8 +14,8 @@ public import TorchLean.NN.Init
 
 `TorchLean.nn.Layer` is the `torch.nn`-style builder layer for shape-typed models, and
 `TorchLean.nn.Mode` is its execution mode. A layer packages model-state shapes and initial values
-with an execution-polymorphic forward program, so example code does not have to spell
-`paramShapes := [...]` / `inputShapes := [...]` everywhere.
+with an execution-polymorphic forward program, so model code does not list parameter and input
+shapes by hand.
 
 ## Main definitions
 

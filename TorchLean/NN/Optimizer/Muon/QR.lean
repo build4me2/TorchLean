@@ -49,8 +49,8 @@ variable {α : Type} [Storage α] [Context α]
 
 /--
 QR orthogonalizer: the `Q` factor `(Tensor.qr buffer .sameShape).q` of classical Gram-Schmidt on
-the buffer's columns. It is defined over `ℝ`, so it is noncomputable and serves as a backend for
-proofs.
+the buffer's columns. It is defined over `ℝ`, so it is noncomputable and is a backend for proofs
+only.
 -/
 noncomputable def QR.orthogonalizer {m n : Nat} :
     Orthogonalizer ℝ (.dim m (.dim n .scalar)) :=

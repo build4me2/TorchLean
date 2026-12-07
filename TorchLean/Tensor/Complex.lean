@@ -12,14 +12,14 @@ public import TorchLean.Tensor.Numeric.InverseTrig
 /-!
 # Complex scalar (`TorchLean.ComplexScalar α`)
 
-TorchLean is scalar-polymorphic, and some model components (e.g. FFT/FNO-style blocks) want a
+TorchLean is scalar-polymorphic, and some model components (e.g. FFT/FNO-style blocks) need a
 complex-valued scalar type.
 
 Mathlib’s `ℂ` is specialized to `ℝ` and intentionally has no order instance, while TorchLean’s
 generic `Context` includes order-like operations (`LT/LE`, `max/min`) for ReLU/argmax-style code
 paths.
 
-To avoid changing mathlib’s global behavior (and to support runtime-friendly backends like
+To avoid changing mathlib’s global behavior (and to support executable backends such as
 `ExecFloat.Binary 8 23`), we provide a small parametric complex scalar:
 `TorchLean.ComplexScalar α` stores two coordinates with fields `re` and `im`.
 

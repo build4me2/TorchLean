@@ -12,7 +12,7 @@ public import TorchLeanExamples.Models.Sequence.Word2Vec
 public import TorchLeanTest.Harness
 
 /-!
-# The famous models learn
+# Training checks of GAT, word2vec and CLIP
 
 Three models of `TorchLeanExamples/Models` train for a fixed number of full-batch steps from their
 fixed seeds, with their gradients from the autograd tape, and the final evaluation-mode mean loss

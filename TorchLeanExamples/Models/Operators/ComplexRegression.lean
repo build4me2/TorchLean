@@ -21,7 +21,7 @@ updates them together. The gradient comes from the coordinate-forward reference 
 dual-number passes per complex parameter entry, which is cheap for a model this small. The
 objective and the predictions evaluate the model with the pure interpreter
 (`nn.Sequential.forwardState` under `Ops Id`, the meaning of the model, which `fit` checks with
-`nn.Sequential.validate`), so the objective is the pure function that `grad` asks for.
+`nn.Sequential.validate`), so the objective is the pure function that `grad` takes.
 -/
 
 @[expose] public section

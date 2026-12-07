@@ -55,10 +55,12 @@ builds the Lean modules here.
 [`docs/PYTORCH.md`](../../../docs/PYTORCH.md) is the reference: the capture, what each captured
 operator means, the ONNX reader, the export to PyTorch and the `state_dict` readers.
 [`TorchLeanExamples/Interop/PyTorch`][examples] reads the `state_dict`s of an MLP, a CNN and a
-Transformer block. The guide's page on
+Transformer block. The site's page on
 [checking a captured computation](https://lean-dojo.github.io/TorchLean/examples/verify/) walks
-through capture and comparison, and its [backend chapter][backend] describes the optional LibTorch
-execution provider.
+through capture and comparison. The guide's page [PyTorch and JAX Interoperability][interop]
+covers `state_dict` import, captured computations and the export to PyTorch, and
+[Backend Selection][backend] describes the optional LibTorch execution provider.
 
 [examples]: ../../../TorchLeanExamples/Interop/PyTorch/README.md
-[backend]: https://lean-dojo.github.io/TorchLean/blueprint/Runtime___-Autograd___-and-Interop/Inside-The-Backend-Planner/
+[interop]: https://lean-dojo.github.io/TorchLean/blueprint/PyTorch-JAX-and-StableHLO/PyTorch-and-JAX-Interoperability/
+[backend]: https://lean-dojo.github.io/TorchLean/blueprint/GPU-Execution-and-Kernel-Generation/Backend-Selection/

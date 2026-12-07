@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Download and prepare real datasets used by TorchLean examples.
 
-The Lean examples stay offline and deterministic by default.  The script is the opt-in bridge for
-people who want the same examples to run on real public datasets.
+The Lean examples stay offline and deterministic by default. This opt-in script downloads public
+datasets so that the same examples can run on real data.
 
 Outputs:
   data/real/cifar10/cifar10_train_X.npy
@@ -14,6 +14,7 @@ Outputs:
   data/real/auto_mpg/auto_mpg.csv
   data/real/text/tiny_shakespeare.txt
   data/real/text/tinystories_valid.txt
+  data/real/text/wikitext2_train.txt (with --wikitext, the default --output)
 
 Requires Python 3.12+ and NumPy. Only WikiText also needs PyArrow.
 """

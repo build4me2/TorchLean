@@ -12,7 +12,7 @@ public import TorchLean.NN.Layer.Optional
 public import TorchLean.NN.Layer.RoPE
 
 /-!
-# TorchLean NN: Attention
+# Attention layers
 
 `Layer.multiheadAttention` is multi-head self-attention with optional projection biases, optional
 dropout on the attention probabilities, optional rotary position embedding (RoPE) of the queries

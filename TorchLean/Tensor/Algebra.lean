@@ -23,8 +23,8 @@ call `dot`. It is Mathlib's `dotProduct` of the two coordinate functions (`dot_e
 `rfl`), so over a commutative semiring we prove its symmetry, linearity and matrix adjoint by
 transporting the `dotProduct` lemmas. `dot_eq_sum_unstack` splits it along the leading axis, and
 `dot_elemwise_adjoint` moves a pointwise factor across it. The fold `Tensor.dot` adds the same
-products from zero in a chosen order, which rounding sees; over a commutative additive monoid its
-default order, the left fold, gives the pairing (`Tensor.dot_eq_repDotProduct`).
+products from zero in a chosen order, which matters under rounding; over a commutative additive
+monoid its default order, the left fold, gives the pairing (`Tensor.dot_eq_repDotProduct`).
 -/
 
 @[expose] public section

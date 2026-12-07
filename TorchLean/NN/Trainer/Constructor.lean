@@ -63,7 +63,7 @@ def trainer : TorchLean.Trainer [2] [1] :=
       optimizer := optim.adam { lr := 0.03 }
       seed := 7 }
 
--- An already-built model is accepted too, and then the seed has nothing left to decide.
+-- An already-built model is accepted too; its weights are fixed, so `seed` does not set them.
 def fromBuiltModel : TorchLean.Trainer [2] [1] :=
   Trainer.create (nn.build 7 model)
 

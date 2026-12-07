@@ -54,6 +54,6 @@ trained model is checked with `trained.verify center (radius := r)` from
 [docs/VERIFY.md](../../docs/VERIFY.md) describes every directory, the workflows, which safety
 verdicts rest on a theorem about the real semantics, the public imports and the certificate
 formats. The [verification examples](../../TorchLeanExamples/Verification/README.md) run the
-checkers, and the guide's page [Neural Network Verification][guide] walks through them.
+checkers, and the guide's page [Neural Network Verification][guide] works through them.
 
-[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Verification-and-Certificates/Neural-Network-Verification/
+[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Formal-Verification-and-Certificates/Neural-Network-Verification/

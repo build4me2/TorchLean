@@ -10,7 +10,7 @@ public import TorchLean.NN.Layer
 public import TorchLean.NN.Functional
 
 /-!
-# TorchLean NN: Convolution and Pooling Layers
+# Convolution and pooling layers
 
 Convolution, transpose convolution, max pooling and average pooling layers for channels-first
 inputs behind any batch shape and with any number of spatial axes, each with the geometry of a

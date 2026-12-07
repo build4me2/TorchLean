@@ -36,13 +36,11 @@ PyTorch analogy:
   the input `x` where PyTorch passes a mutable `ctx`. At the spec level that is the same
   information: the derivative may depend on the forward inputs (and sometimes intermediate values).
 
-We keep this module smaller than a graph IR on purpose: `VJPOp` is the math contract
-(forward + VJP + composition), and the canonical graph representations live elsewhere:
+`VJPOp` is the mathematical contract of an operation (forward map and VJP, closed under
+`compose`), not a graph representation. The graph representations are:
 
 - `TorchLean/NN/IR/*` (graphs of registered operators, used by verification tooling),
 - `TorchLean.NN.Tape` and `TorchLean.NN.TypedGraph` (executable tape/graph engines).
-
-When you want "a real graph", use those. When you want "the spec of an op", use `VJPOp`.
 
 `VJPOp.linear` (a linear layer's input pullback, weight and bias held constant) and `VJPOp.relu`
 are the operations of the certificates `Tape.AdjointOp.linear` and `Tape.AdjointOp.relu` and the

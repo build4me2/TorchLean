@@ -12,7 +12,7 @@ public import TorchLean.Tensor.Layers.Linear
 /-!
 # Autoencoder (spec model)
 
-A small **fully-connected autoencoder**, two linear layers with an activation between them:
+A small fully connected autoencoder, two linear layers with an activation between them:
 
 - encoder: `h = act(W_enc x + b_enc)`, `act ∘ Linear.forward encoder`
 - decoder: `x̂ = W_dec h + b_dec`, `Linear.forward decoder`

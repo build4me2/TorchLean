@@ -17,11 +17,10 @@ public import TorchLean.NN.TensorTransfer -- shake: keep
 # Runtime Selection
 
 The public names for choosing and inspecting how a program runs. `TorchLean.Session.Config` holds
-the backend, which gives the device, and the seed, `Backend.Device.parseSelector` reads a device
-selector, and
-`Backend.Profile.planReport` of the profile `Session.Config.effectiveBackendProfile` selects
-reports the backend-contract plan for a list of operators. The element arithmetic comes from the
-imported `Arithmetic`.
+the backend, which determines the device, and the seed. `Backend.Device.parseSelector` reads a
+device selector, and `Backend.Profile.planReport`, applied to the profile that
+`Session.Config.effectiveBackendProfile` returns, reports the backend-contract plan for a list of
+operators. The element arithmetic comes from the imported `Arithmetic`.
 -/
 
 @[expose] public section

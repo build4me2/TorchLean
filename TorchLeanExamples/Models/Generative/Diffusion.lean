@@ -24,7 +24,7 @@ write DDIM samples and reconstructions as PPM images. It has two data modes:
 Both modes share one entrypoint, and each has its own typed branch because Lean tracks the image
 height and width in the tensor type.
 
-## Why unconditional samples are still modest
+## Limitations of the default model
 
 The default epsilon predictor is a small residual CNN that keeps the input resolution and reads the
 timestep from one broadcast channel. It is enough to exercise real image loading, CUDA training,

@@ -316,8 +316,8 @@ end
 ## Softmax Collapse, checked by the kernel
 
 `SoftmaxCrossEntropy` runs the Softmax Collapse example of Barron, Gnanapragasam and Tschannen
-in native `Float32`. Here the same example in FloatLib binary32, and its bfloat16 and binary64
-counterparts, are theorems.
+in native `Float32`. This section states the same example in FloatLib binary32, and its bfloat16
+and binary64 counterparts, as theorems.
 
 At logits `[m, -m, -m]` with target `0`, the target gradient of the real cross-entropy is `-c`,
 where `c = 2 exp (-2 m) / (1 + 2 exp (-2 m))` (`gradient_real`). The standard formulas of

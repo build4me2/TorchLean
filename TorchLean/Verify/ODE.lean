@@ -55,9 +55,9 @@ open Set
 The paper's truncation function `𝒯u(t)` (Eq. 16), named here by what it does: it clamps the
 current value into the certified corridor `[uL(t), uU(t)]`.
 
-When `uL t ≤ uU t`, the vector field sees `uL(t)` for a value below the lower wall, `uU(t)` for a
-value above the upper wall and `u` itself in between. Along a solution of the clamped ODE, the
-enclosure theorems show that clamping changes nothing.
+When `uL t ≤ uU t`, the vector field is evaluated at `uL(t)` for a value below the lower wall,
+`uU(t)` for a value above the upper wall and `u` itself in between. Along a solution of the
+clamped ODE, the enclosure theorems show that clamping changes nothing.
 -/
 def clampToCorridor (uL uU : ℝ → ℝ) (t : ℝ) (u : ℝ) : ℝ :=
   max (uL t) (min (uU t) u)
@@ -148,7 +148,7 @@ theorem enclosed_of_clamped
         have hpos : 0 < ε * (1 + t) := mul_pos hε ht1
         have : uU t < B t := by simpa [B] using (lt_add_of_pos_right (uU t) hpos)
         simpa [htEq] using this
-      -- The clamp snaps to the upper wall exactly at a hypothetical first upper crossing.
+      -- Where `u` touches the barrier `B`, `uU t < u t`, so the clamp returns the upper wall.
       have htr : clampToCorridor uL uU t (u t) = uU t :=
         clampToCorridor_eq_upper (t := t) (u := u t) hLUt hUlt
       have : f t (clampToCorridor uL uU t (u t)) ≤ uU' t := by
@@ -379,7 +379,7 @@ theorem extended_solution_of_clamped
     (hU_sup : ∀ t ∈ Ico 0 T, f t (uU t) ≤ uU' t)
     (hU0 : a ≤ uU 0)
     (hLU : ∀ t ∈ Icc 0 T, uL t ≤ uU t)
-    -- Paper’s extra assumptions beyond `T`, phrased for the constant extension.
+    -- The paper's sign and monotonicity hypotheses beyond `T`, stated for the constant extension.
     (hLower : ∀ t, T < t → 0 ≤ f T (uL T) ∧ f T (uL T) ≤ f t (uL T))
     (hUpper : ∀ t, T < t → f t (uU T) ≤ f T (uU T) ∧ f T (uU T) ≤ 0) :
     (∀ t ∈ Icc 0 τ,

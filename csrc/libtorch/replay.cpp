@@ -328,7 +328,7 @@ bool place(const Recording& rec, const Form& form, std::int32_t& device) {
   return true;
 }
 
-// Note that call `index` reads the values of `form`.
+// Record that call `index` reads the values of `form`.
 void reads(Recording& rec, const Form& form, size_t index) {
   const auto read = [&](uint32_t v) {
     if (v < rec.values.size())

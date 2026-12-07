@@ -262,7 +262,6 @@ theorem prod_sgn_comp {d : Nat} (p : Fin d → Fin d) (ε : Fin d → Bool) :
       (Finset.univ.prod fun j : Fin d => (sgn (ε j)) ^ (fiberCount (d := d) p j)) := by
     -- Each inner product is a constant product, hence a power by the fiber card.
     simp [fiberCount, Finset.prod_const]
-  -- Combine.
   simpa [hpow, fiberCount] using hfib.symm
 
 /--
@@ -314,7 +313,6 @@ theorem signCoeff_eq_prod_sum_pow {d : Nat} (p : Fin d → Fin d) :
     simpa using
       (Fintype.prod_sum (ι := Fin d) (κ := fun _ : Fin d => Bool)
         (f := fun j b => (sgn b) ^ (fiberCount (d := d) p j + 1))).symm
-  -- Put it together.
   simp [hrewrite, hfactor]
 
 /--
@@ -324,7 +322,6 @@ theorem signCoeff_eq_ite_odd {d : Nat} (p : Fin d → Fin d) :
     signCoeff (d := d) p =
       if (∀ j : Fin d, Odd (fiberCount (d := d) p j)) then (2 : ℝ) ^ d else 0 := by
   classical
-  -- Use the product-of-sums form.
   rw [signCoeff_eq_prod_sum_pow (d := d) p]
   by_cases hall : ∀ j : Fin d, Odd (fiberCount (d := d) p j)
   · -- Each factor is `2` since `fiberCount j + 1` is even.
@@ -470,16 +467,13 @@ theorem polarization_prod {d : Nat} (u : Fin d → ℝ) :
       (fun p : (Fin d → Fin d) =>
         if Function.Bijective p then (2 : ℝ) ^ d * (∏ i : Fin d, u i) else 0) (fun p => ?_)
     by_cases hb : Function.Bijective p
-    · -- bijective case: both sides collapse to the same constant.
+    · -- Bijective case: both sides are the same constant.
       have hprod : (∏ i : Fin d, u (p i)) = ∏ i : Fin d, u i := by
         simpa using (Function.Bijective.prod_comp (e := p) hb (g := u))
-      -- left side
       rw [signCoeff_eq_ite_bijective (d := d) p, ite_eq_left hb]
-      -- right side
       rw [ite_eq_left hb]
-      -- rewrite the `u`-product and commute.
       simp [hprod, mul_comm]
-    · -- non-bijective: `signCoeff = 0` and the RHS is `0`.
+    · -- Non-bijective case: `signCoeff = 0` and the right side is `0`.
       rw [signCoeff_eq_ite_bijective (d := d) p, ite_eq_right hb]
       rw [ite_eq_right hb]
       simp
@@ -517,7 +511,6 @@ theorem polarization_prod {d : Nat} (u : Fin d → ℝ) :
           := by
       rw [← Fintype.card_subtype]
       exact hcard_bij
-    -- conclude by casting the card equality
     calc
       (∑ p : (Fin d → Fin d), if Function.Bijective p then (1 : ℝ) else 0)
           = ((Finset.univ.filter fun p : (Fin d → Fin d) => Function.Bijective p).card : ℝ) := hsum
@@ -819,7 +812,6 @@ theorem approx_coordProd_fin {d : Nat} (idx : Fin d → Fin n) :
       Approx.sum_fintype (n := n) (K := K) (f := term) happ_term
     simpa [rhs] using (Approx.smul (n := n) (K := K) (c := (1 / C)) (f := _) happ_sum)
 
-  -- finish
   simpa [hrhs_eq] using happ_rhs
 
 /--
@@ -838,7 +830,6 @@ theorem approx_coordProd {ι : Type} [Fintype ι] (idx : ι → Fin n) :
       (∏ i : ι, coord (K := K) (idx i))
         =
       (∏ j : Fin d, coord (K := K) (idx (e.symm j))) := by
-    -- `Fintype.prod_equiv` is the cleanest way to reindex the product.
     refine Fintype.prod_equiv e
       (fun i : ι => coord (K := K) (idx i))
       (fun j : Fin d => coord (K := K) (idx (e.symm j))) ?_

@@ -92,10 +92,11 @@ Its exponents are `u (B + 2 T)` and `u (B + 1 + 2 T)` for every partition, with 
 the shifts are those of the stored weights. Summing the stored weights gives `β = 1`
 (`onlineAverage_stored_error_of_eq`, `onlineAverage_roundTo_error`): the output is within the bound
 of a point of `[lo, hi]`, the values' convex hull when `lo` and `hi` are their extremes, so constant
-values are kept up to that bound. FlashAttention's recipe meets the contract with the unit roundoff
-and underflow allowance of `low` (`onlineAverage_id_roundTo_error`), so its output is `β z` up to
-the bound, with `z ∈ [lo, hi]` and `|β - 1| ≤ uL + N ηL`. `stored_closed_form_le_of_bounds`
-evaluates these bounds from upper bounds on their exponentials and powers.
+values are kept up to that bound. FlashAttention's algorithm meets the contract with the unit
+roundoff and underflow allowance of `low` (`onlineAverage_id_roundTo_error`), so its output is
+`β z` up to the bound, with `z ∈ [lo, hi]` and `|β - 1| ≤ uL + N ηL`.
+`stored_closed_form_le_of_bounds` evaluates these bounds from upper bounds on their exponentials
+and powers.
 
 The proof is by hand, for closed forms. `roundoff` states the fold's bound as a recurrence over the
 blocks (`TorchLean.Verify.RuntimeApprox.Roundoff.OnlineSoftmax`), and a closed form needs an
@@ -2600,7 +2601,7 @@ theorem onlineAverage_stored_error_of_eq (hformat : format.isIEEE = true) (round
   rw [hβ1, one_mul, hV1] at hbound
   exact hbound
 
-/-- FlashAttention-2's recipe sums the normalizer from the unrounded weights and stores the
+/-- FlashAttention-2's algorithm sums the normalizer from the unrounded weights and stores the
 weights in an IEEE format `low` for the weighted sum. Its output is finite and within the
 closed-form bound of `β z` with `z ∈ [lo, hi]` and `|β - 1| ≤ uL + N ηL`, where `uL` and `ηL` are
 the unit roundoff and underflow allowance of `low`. -/

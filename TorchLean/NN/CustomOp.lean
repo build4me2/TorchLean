@@ -14,7 +14,7 @@ public import TorchLean.Tensor.Context.Real
 public import Mathlib.Analysis.Calculus.Deriv.Basic
 
 /-!
-# Your own operator
+# Custom operators
 
 `custom_op` declares an operator from its formula on one scalar:
 

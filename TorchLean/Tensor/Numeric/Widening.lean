@@ -873,7 +873,7 @@ local notation "Value" =>
 word, any other value whose format passes `isWidenableToWord64` crosses as `Float.ofBits` of its
 `widenToWord64` word, and the remaining values take FloatLib's cast. The `word64` plan tests
 `FloatFormat.IsBinary64` first, which compares four fields, so the compiler folds the test away
-wherever it knows the format.
+wherever the format is known at compile time.
 -/
 @[inline] def widenToFloat (value : Value) (mode : Model.IEEERoundingMode := .nearest) :
     Float :=

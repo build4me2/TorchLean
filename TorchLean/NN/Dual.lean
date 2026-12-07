@@ -12,7 +12,7 @@ public import TorchLean.Tensor.Arithmetic
 public import TorchLean.Tensor.Numeric.InverseTrig
 
 /-!
-# Dual
+# Dual numbers
 
 Dual numbers for forward-mode differentiation.
 

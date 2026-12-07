@@ -58,7 +58,7 @@ Artifacts:
   `data/rl/ppo_cartpole_trainlog.json` (override with `--log <path>`).
 - `#train_log_file_view` displays it, and this directory's README has artifact examples.
 
-## What this run does (and does not) guarantee
+## Guarantees and limitations
 
 - The PPO/GAE math and the autograd loss program are Lean definitions, so they are suitable targets
   for formal reasoning.

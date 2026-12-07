@@ -21,7 +21,7 @@ derivative `x' j i` there. Then the value of `e` has a derivative `D` at `θ₀`
 expression computes `D u` with the dual reader that holds the primal inputs `x θ₀` and the
 tangents `x' j i u` (`Expr.exists_hasFDerivAt_tangent`).
 
-The hypothesis `Expr.Regular` asks that the evaluation at `θ₀` divides by no zero and compares no
+The hypothesis `Expr.Regular` is that the evaluation at `θ₀` divides by no zero and compares no
 two equal scalars unless both are constants (`Expr.IsConstant`). Then the evaluation near `θ₀`
 takes the same branches and the same numbers of fold steps, so near `θ₀` the value is built from
 input reads by the four arithmetic operations and fused multiply-adds, which over the reals are
@@ -30,7 +30,7 @@ input reads by the four arithmetic operations and fused multiply-adds, which ove
 does not depend on the inputs, such as `acc < 0` at the first step of a fold that starts from `0`,
 or `mask[i] == 1` on an input `mask` that does not move. With one more case at comparisons, the
 induction below also allows a comparison whose operands agree near `θ₀` as functions of `θ`. We do
-not state that condition, since `Expr.Regular` sees the evaluation at `θ₀` only.
+not state that condition, since `Expr.Regular` constrains the evaluation at `θ₀` only.
 
 The proof is one induction over the expression. It carries, for every scalar variable in scope,
 the derivative of its value, and for every index or predicate variable, its value, which does not
@@ -716,7 +716,7 @@ private theorem good {read : Reader ℝ} {k : Nat} (hk : ∀ j i y, read j i = .
                   | succ v =>
                       cases v with
                       | succ v => exact htr.predicate v θ }
-            -- The body at step `n` sees the accumulator `g` and the index `n`.
+            -- The body at step `n` reads the accumulator `g` and the index `n`.
             obtain ⟨g', D', hF', hg', hT'⟩ :=
               ihb htr₂ ⟨z, hz⟩ (hregb (g₀ θ₀) ha n hlt (g θ₀) hF.self_of_nhds)
             refine ⟨g', D', (hF.and hF').mono fun θ h => ?_, hg', fun u => ?_⟩

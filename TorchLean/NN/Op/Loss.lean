@@ -26,7 +26,7 @@ differentiable and the stored backward is its adjoint. Each loss is first stated
 and matches the stored backward with the result. Log-softmax along an axis enters through the
 rule `HasPullbackAt.logSoftmax`, built from `Tensor.hasPullbackAt_logSoftmax`. For the
 distillation loss we show, fiber by fiber, that both numerical branches of the stored gradient
-give the student softmax minus the teacher softmax. For the cosine loss we glue the two branches
+give the student softmax minus the teacher softmax. For the cosine loss we join the two branches
 of the clipped norm `max ‖x‖ ε` along the sphere `‖x‖ = ε` and register the result as the rule
 `HasPullbackAt.cosineLoss`.
 

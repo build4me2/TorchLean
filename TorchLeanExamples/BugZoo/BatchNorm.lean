@@ -15,19 +15,19 @@ public import TorchLean.Tensor.Context.Real
 /-!
 # BugZoo: normalization state and BatchNorm contracts
 
-BatchNorm is a small formula with a surprisingly large bug surface. Cross-backend testing found
-real library bugs around normalization formulas and backend conventions, among them epsilon
-placement in BatchNorm. Model-generation testing found BatchNormalization failures with wrong
-moving statistics and NaN-producing outputs.
+BatchNorm is a short formula, and library testing has found several bugs in its implementations.
+Cross-backend testing found real library bugs around normalization formulas and backend
+conventions, among them epsilon placement in BatchNorm. Model-generation testing found
+BatchNormalization failures with wrong moving statistics and NaN-producing outputs.
 
 References:
 - Pham et al., "CRADLE: Cross-Backend Validation to Detect and Localize Bugs in Deep Learning
   Libraries", ICSE 2019.
-- Wang et al., "Deep Learning Library Testing via Effective Model Generation", ISSTA 2020.
+- Wang et al., "Deep Learning Library Testing via Effective Model Generation", ESEC/FSE 2020.
 - Ioffe and Szegedy, "Batch Normalization: Accelerating Deep Network Training by Reducing Internal
   Covariate Shift", ICML 2015.
 
-TorchLean answers this class of bug in two places. The spec writes the formula out, so epsilon
+TorchLean addresses this class of bug in two ways. The spec writes the formula out, so epsilon
 placement can be read in Lean. Inference-time running statistics are arguments of the spec, so the
 train/eval state boundary is part of the checked object and never ambient mutable framework state.
 -/

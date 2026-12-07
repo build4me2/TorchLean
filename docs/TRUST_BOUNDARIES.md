@@ -1,25 +1,38 @@
 # TorchLean Trust Boundaries
 
-TorchLean uses Lean to state and check mathematical claims about neural-network artifacts. Part of
-the system sits inside Lean's proof kernel. The rest is executable tools, native runtimes and
-external producers, whose outputs Lean may check.
+TorchLean uses Lean to state and prove mathematical claims about tensor programs, models and the
+artifacts they produce. Lean's kernel checks the definitions and the proofs of the theorems about
+them. The rest of the system is executable tools, native runtimes and external producers, whose
+outputs Lean may check. For each part, this document says what is proved, what is checked or
+tested, and what is assumed or trusted.
 
-## Levels of Assurance
+## Levels of assurance
 
 | Layer | Example | Assurance |
 | --- | --- | --- |
-| Lean theorem | graph semantics, IR shape soundness, lowered-tape backward pass | checked by Lean |
-| Executable checker | certificate parser, backend contract check | checked by code/tests |
-| Prop-valued contract | agreement between two independent semantics | hypothesis from the caller |
-| FFI/native runtime | LibTorch ATen, CUDA libraries, host tensor kernels | external implementation path |
-| External producer | Python, Julia, alpha-beta-CROWN | produces artifacts Lean may check |
+| Lean theorem | graph semantics, IR shape soundness, lowered-tape backward pass | proved: checked by Lean's kernel |
+| Executable checker | certificate parser, backend contract check | checked: a Lean program decides it; proved sound only where a soundness theorem is named |
+| Prop-valued contract | agreement between two independent semantics | assumed: a hypothesis the caller supplies |
+| FFI/native runtime | LibTorch ATen, CUDA and HIP libraries, host tensor kernels | trusted: not proved; regression suites test parts of it |
+| External producer | Python, Julia, alpha-beta-CROWN | untrusted: produces artifacts Lean may check |
+
+The last column uses these words in one sense each. A result is *proved* when a Lean theorem states
+it and `#print axioms` shows no axiom beyond `propext`, `Classical.choice` and `Quot.sound`. It is
+*checked* when an executable Lean procedure decided it on the given data, and *tested* when a
+regression test compared outputs on fixtures. It is *assumed* when it is the hypothesis of a theorem
+and *trusted* when no Lean statement covers it. An *untrusted* producer's output enters a claim only
+through a Lean check. A successful command, an accepted artifact and a proof are different results,
+so a correctness claim cites the applicable theorem and its hypotheses, the checker predicate, or
+the native validation evidence.
+
+### Graph semantics and control flow
 
 Two theorem families anchor the first row. `Graph.run_ports` in `TorchLean/NN/IR/Eval.lean` proves
 that entry `j` of a successful run of a graph of registered operators (`Graph.run`) is at the ports
 of node `j`, so every value has the element sort and shape its node declares. It needs no
 shape-check premise, because each operator is typed by its ports and `Node.eval` reads a graph input
 or constant at its node's port. `Node.eval_ports` is the per-node fact behind it. These graphs are
-the canonical IR (`IR.Graph`, run by `Graph.run` and `Graph.eval`). Results about them are forward
+the graph IR (`IR.Graph`, run by `Graph.run` and `Graph.eval`). Results about them are forward
 statements, and the autograd theorems are about the proof-layer `Graph`. The branches and loops over
 them (`IR.Flow` in `TorchLean/NN/IR/Flow.lean`) are total, with the fuel of a `while` loop a
 parameter of `Flow.eval`, and their theorems are forward statements too: a `scan` of `n` equals its
@@ -46,6 +59,8 @@ because no theorem relates `Graph.tangent` or `Op.Rule.jvp?` to a derivative and
 rounding error of `Graph.eval`. `#roundoff_coverage` analyzes registered operators and tape
 constructors, so it has no rows for flow nodes.
 
+### Tape lowering and backward passes
+
 `GraphData.toTape` in `TorchLean/NN/TypedGraph.lean` lowers a proof-carrying `Graph` to the
 executable tape, with forward and backward correspondence theorems in
 `TorchLean/NN/Tape/Lowering.lean` and `TorchLean/NN/Tape/Lowering/`. The backward chain ends in
@@ -60,6 +75,8 @@ layer normalization of a matrix, by `LayerNorm.eager_backward_eq_fderiv` in
 by `vjpChecked_eq_fderiv` in `TorchLean/NN/TypedGraph/WithData/Checked.lean`. Both families are
 about the exact tape and spec models at the given carrier. Neither says anything about `Float`
 rounding, compiled code or CUDA.
+
+### Local derivative certificates
 
 The local rules carry certificates over `ℝ`, which `@[op_cert]` registers and `#op_certs` lists. A
 `derivative` certificate says that, at the points its hypotheses name, the stored backward is the
@@ -90,8 +107,7 @@ programs outside the table. Its proofs go through Lean's kernel, so the tactic c
 goal but cannot prove a false one. No theorem bounds the rounding of a stored backward in `Float` or
 `Float32`.
 
-For a correctness claim, cite the applicable theorem and hypotheses, checker predicate, or native
-validation evidence. A successful command, an accepted artifact, and a proof are different results.
+### Kernel capsules and backend selection
 
 The backend planner and capsule vocabulary are documented in the
 [Installation guide](https://lean-dojo.github.io/TorchLean/installation/#from-a-model-to-a-kernel).
@@ -130,6 +146,8 @@ kernel. Likewise, `KernelPlan.isUsingTrustedExternal = false` means no capsule h
 names a regression suite records which validation is required. It is neither a proof nor the stored
 result of a particular test run.
 
+### GPU admission runs
+
 `Backend.Admission.runs` (`TorchLean/NN/Backend/Admission.lean`) records the runs of the checks of
 `gpu_checks list`, one per backend, a backend being the GPU runtime with its release, such as
 `HIP 7.2`, and the torch release, as the bridge reports them. There are two. On CUDA 13.0 with torch
@@ -146,7 +164,7 @@ run of its own warns once and takes the refusals of the runs of its runtime, `CU
 records the counts of its checks and the capsules they refuse, not the capsules that passed, so a
 capsule added after the run is admitted too, and admission is no record that a capsule passed.
 
-## Lean Axioms and Hidden Implementations
+## Lean axioms and hidden implementations
 
 TorchLean declares no custom Lean axioms. The CUDA handle type `Buffer` is the carrier of
 `TorchLean.LibTorch.BufferPointed`, an opaque `NonemptyType` in
@@ -181,7 +199,7 @@ computation, so its outcome carries a caveat. The coverage check of `scripts/lak
 the outcomes and fails on none of them, so a lower status, a larger budget or another premise or
 caveat does not fail the lint.
 
-## Prop-Valued Contracts
+## Prop-valued contracts
 
 Some contracts are declared as `class ... : Prop`, `structure ... : Prop` or `def ... : Prop`. They
 are not axioms, and by themselves they add no kernel assumption: a theorem that uses one holds only
@@ -212,7 +230,7 @@ The main examples:
   values does not prove that they enclose the named Lyapunov function and orbital
   derivative.
 
-## Executable Replacements
+## Executable replacements
 
 `@[implemented_by]` gives a definition one logical body, which proofs and reduction see, and a
 different compiled body for performance. Lean theorems are about the logical body, and applying them
@@ -239,8 +257,9 @@ about them from core's definitions (for `FloatArray` through a private
 `ByteArray.copySlice` call on the clamped interval, proved for all natural bounds by
 `data_byteBufferAppendSlice`. What Lean does not check here is core's runtime: the C primitives
 behind `FloatArray` and `ByteArray` and core's `implemented_by` loop for `foldlM`. Packed `Float`
-slices and transposes run the C kernels described under Native Host Tensors, and the regressions in
-`TorchLeanTest/Tensor/Storage.lean` exercise packed reads, updates, and slices.
+slices and transposes run the C kernels described under [Native host tensors](#native-host-tensors),
+and the regressions in `TorchLeanTest/Tensor/Storage.lean` exercise packed reads, updates, and
+slices.
 
 A `@[csimp]` theorem `@f = @fFast` also makes compiled code run `fFast`, but Lean checks that
 equality, so theorems about `f` need no further agreement argument. The core tensor operations in
@@ -257,7 +276,7 @@ a `Context` instance, `Float` and `Float32` included. The slot binder of generat
 random draws (`sampleNat_eq_sampleNatFast` and `normal_eq_normalFast` in
 `TorchLean/Tensor/Random.lean`) are `@[csimp]` theorems too.
 
-## Native Host Tensors
+## Native host tensors
 
 The public `TorchLean.Tensor` type has one row-major buffer with a certified length. `Float` uses
 Lean's unboxed `FloatArray`, `UInt8` uses `ByteArray`, and other scalar types use `Array α`, whose
@@ -302,7 +321,7 @@ device keeping what `fsync` reports as written. A file system that cannot sync a
 is not an error, and Windows builds sync nothing, so there a completed write promises nothing about
 a power loss.
 
-## Native Host Allocation
+## Native host allocation
 
 On Linux, `scripts/lean_allocator.py` builds a private mimalloc 3.4.5 object for TorchLean's
 native executables and shared libraries. It checks the source archive and Lean SDK header by
@@ -323,22 +342,27 @@ regressions exercise collection/free interleavings and check page release throug
 collection. Those observations and the global memory-order argument do not constitute a Lean proof
 or a complete concurrency proof of mimalloc, its compiler output, or operating-system behavior.
 
-## LibTorch CUDA Runtime
+## LibTorch GPU runtime
 
-Established CUDA model primitives cross the LibTorch ATen bridge. TorchLean keeps graph recording,
-tape traversal, gradient accumulation policy and the selection of local VJPs. Native forward and
-backward calls run with gradient recording disabled, so they create no second LibTorch autograd
-graph, local or global. `VJPMode.backend` means that a bridge routine evaluates the selected
-local reverse rule. It does not hand differentiation to LibTorch. Attention advertises
-`VJPMode.torchLeanTape` because Lean composes its local reverse rule as well as traversing the tape.
-Spectral model composition likewise stays in Lean: FFT, frequency mixing, and inverse FFT call
-the library's numerical primitives.
+The native bridge is built against a CUDA torch (`-K cuda=true`) or against a ROCm torch on AMD GPUs
+(`-K rocm=true`). In both builds torch's `cuda` device is the GPU, so the CUDA names below
+(`TorchLean/CUDA/`, CUDA buffers and sessions) cover AMD GPUs too, and where the two runtimes differ
+the text names the HIP runtime and hipRTC. Established model primitives cross the LibTorch ATen
+bridge. TorchLean keeps graph recording, tape traversal, gradient accumulation policy and the
+selection of local VJPs. Native forward and backward calls run with gradient recording disabled, so
+they create no second LibTorch autograd graph, local or global. `VJPMode.backend` means that a
+bridge routine evaluates the selected local reverse rule. It does not hand differentiation to
+LibTorch. Attention advertises `VJPMode.torchLeanTape` because Lean composes its local reverse rule
+as well as traversing the tape. Spectral model composition likewise stays in Lean: FFT, frequency
+mixing, and inverse FFT call the library's numerical primitives.
+
+### Buffers, ownership and calling conventions
 
 - `csrc/libtorch/` contains the native tensor operations. The Lean boundary is under
   `TorchLean/CUDA/LibTorch/`, and its CUDA names identify the execution device and FFI ABI.
-  LibTorch, its CUDA dependencies, the compiler and the driver are outside Lean's proof kernel.
-  [LibTorch Stable ABI](#libtorch-stable-abi) lists each ATen operator schema, C shim and other
-  torch symbol the native library calls.
+  LibTorch, its CUDA or ROCm dependencies, the compiler and the driver are outside Lean's proof
+  kernel. [LibTorch Stable ABI](#libtorch-stable-abi) lists each ATen operator schema, C shim and
+  other torch symbol the native library calls.
 - Shape-erased tape values must match their native tensor element counts. Dimensions, indices and
   output sizes must fit the `UInt32` FFI ABI. Native guards must also check dtype, device and
   layout. The identity check `KernelCapsule.isImplementationOf` compares operator, provider and
@@ -357,6 +381,9 @@ the library's numerical primitives.
 - Sparse backward and optimizer paths retain their ownership obligations for seeds, saved values,
   gradient buffers, and parameter mirrors. Lifetime and numerical regressions must exercise the
   linked LibTorch implementation under the settings used by the application.
+
+### Conventions the bridge preserves
+
 - The bridge must preserve TorchLean's selected local VJP conventions. These include the clamp
   derivative at the endpoints, zero at `ties = .interior` (`hardtanh_backward`) and one at `.closed`
   (`clamp_backward`), a totalized square root (`Op.sqrt .clampNegative`) whose VJP
@@ -387,6 +414,9 @@ the library's numerical primitives.
   execution settings are runtime requests. They establish neither the reference left fold, nor a
   particular multiply-add contraction schedule, nor bit agreement with FloatLib. Unsupported
   requests must be reported, so that none passes silently as fulfilled.
+
+### Kernels and host steps outside ATen
+
 - Two CUDA kernels written in `csrc/libtorch/torchlean.cpp`, not ATen, compute some operations:
   `axpy`, `a + b·c` rounded once by `fma`, for `Buffer.axpy` and the Adam step, and
   `ordered_segments`, which folds each column of a segment in row order from its initial value in
@@ -417,6 +447,9 @@ the library's numerical primitives.
   `fma` and `sqrt` round once. A NaN result need not have the device's sign or payload.
   `TorchLeanTest/CUDA/HostOptimizer.lean` compares both on fixtures in the four native dtypes
   (signed zeros, subnormals, values near the largest, infinities, NaNs, and values of every scale).
+
+### Runtime evidence, settings and errors
+
 - Runtime numerical evidence must identify the LibTorch/CUDA build, device, dtype, and relevant
   precision and determinism settings. Capsule reduction metadata alone does not record those
   choices. Bit-level agreement requires evidence for the executed operations and their rounding
@@ -436,6 +469,9 @@ the library's numerical primitives.
   zero for the device, memory and replay counters, the known settings and the memory fraction,
   reject unknown setting IDs and every other IO action, configuration requests among them, and end
   the process at a pure buffer operation.
+
+### Attention
+
 - Attention's mathematical definition is in `TorchLean/Tensor/Layers/Attention.lean`.
   `Buffer.attention` composes matrix products and softmax in Lean and returns output plus
   probabilities. `Buffer.attentionBackward` uses Q/K/V, saved probabilities and the output cotangent
@@ -449,6 +485,9 @@ the library's numerical primitives.
   over the batch. Its specification and typed-graph proofs describe the mathematical operation.
   Applying those results to the LibTorch execution requires the backend agreement boundary and
   numerical evidence.
+
+### Streams, devices and 16-bit formats
+
 - Stream ordering, asynchronous errors, synchronization and allocator behavior belong to the native
   bridge and LibTorch runtime. They need runtime validation, and neither capsule selection nor the
   Lean tape theorem establishes them.
@@ -483,6 +522,9 @@ the library's numerical primitives.
   `TorchLeanTest/Floats/HalfPrecision.lean` trains on the CPU in both arithmetics to the same bits.
   On CUDA these scalars are ATen `float16` and `bfloat16` tensors, whose arithmetic is
   ATen's; a device NaN of any payload reads back as the one NaN.
+
+### Shared storage, replay and reproducible products
+
 - A copy of a buffer that spans its whole storage shares that storage instead of cloning it (`share`
   in `csrc/libtorch/buffer.cpp`, behind `Buffer.copy` and `duplicate`), and so does a broadcast of
   such a buffer to as many entries that keeps its axes in order (`Buffer.broadcastTo`); a cast to
@@ -494,21 +536,21 @@ the library's numerical primitives.
   and storage reference counts show that no handle on them is alive. No check enforces this: it
   rests on reading each export, and an added export must keep the rule.
 - With `replay := true` in `Session.Config` (off by default), a CUDA training step after the first
-  of its batch size replays the native calls of its samples and their mean as CUDA graphs
-  (`TorchLean/CUDA/LibTorch/Replay.lean`; `csrc/libtorch/replay.cpp`, `replay_capture.cpp`,
-  `replay_launch.cpp`), one replay per batch size and per whether the loss is read, at most
-  `ScalarTrainer.Replays.capacity` of them kept, and after each step only as many as hold at most
-  `Session.Config.replayBytes?` bytes of device memory together, the step's own replay
-  excepted (`ScalarTrainer.step`, `Replay.Stats.deviceBytes`). A replayed region is
-  trusted to compute what its logged calls compute: each captured kernel must compute, on inputs
-  with the same bits, dtypes, sizes and storage, what it computes when launched alone, and each
-  export marked replayable, the bridge's or a downstream library's, must meet the rules in
-  `csrc/libtorch/torchlean_libtorch.h`. A step whose replay's guards miss records its samples
-  again, so host effects of a forward can repeat; buffer updates (`Ops.updateBuffers?`) do not,
-  because a step that makes one runs without a replay. The CUDA tests compare replays with the
-  same calls run one by one, `Replay.setCheck` (or `TORCHLEAN_REPLAY_CHECK=1`) checks the first
-  replay of every capture that way at run time, and `TORCHLEAN_REPLAY=0` turns replays off.
-  Nothing about the replay is proved.
+  of its batch size replays the native calls of its samples and their mean as CUDA graphs, or HIP
+  graphs in a ROCm build (`TorchLean/CUDA/LibTorch/Replay.lean`; `csrc/libtorch/replay.cpp`,
+  `replay_capture.cpp`, `replay_launch.cpp`), one replay per batch size and per whether the loss is
+  read, at most `ScalarTrainer.Replays.capacity` of them kept, and after each step only as many as
+  hold at most `Session.Config.replayBytes?` bytes of device memory together, the step's own replay
+  excepted (`ScalarTrainer.step`, `Replay.Stats.deviceBytes`). A replayed region is trusted to
+  compute what its logged calls compute: each captured kernel must compute, on inputs with the same
+  bits, dtypes, sizes and storage, what it computes when launched alone, and each export marked
+  replayable, the bridge's or a downstream library's, must meet the rules in
+  `csrc/libtorch/torchlean_libtorch.h`. A step whose replay's guards miss records its samples again,
+  so host effects of a forward can repeat; buffer updates (`Ops.updateBuffers?`) do not, because a
+  step that makes one runs without a replay. The CUDA tests compare replays with the same calls run
+  one by one, `Replay.setCheck` (or `TORCHLEAN_REPLAY_CHECK=1`) checks the first replay of every
+  capture that way at run time, and `TORCHLEAN_REPLAY=0` turns replays off. Nothing about the replay
+  is proved.
 - The reproducible matrix product (`Session.Config.reproducibleMatmul`,
   `LibTorch.setReproducibleMatmul`) is a process-wide switch, read once by each recording of a
   CUDA tape node and each CUDA optimizer step and passed to `Buffer.bmm`, so that a node's
@@ -570,11 +612,13 @@ names in torch. Operators Behind C Shims lists the operators that those shims ru
   `std::__throw_bad_array_new_length`. `libtorch.so` of torch 2.13, 2.14 and 2.15 exports its own
   copies of them besides `libstdc++.so.6`, and comes first among the library's dependencies, so they
   bind to torch's copies, which are the standard library's code as torch's compiler built it.
-- The library does not link the CUDA runtime, and calls one of its functions without an import:
-  after a capture that an operation refused, `replay_capture.cpp` looks `cudaGetLastError` up with
-  `dlsym` in the dependencies of torch's `libc10_cuda.so` and calls it, to clear the error torch's
-  own runtime calls left, which torch's check after its next kernel launch would otherwise
-  report. `libtorch_abi.py` does not see this call.
+- A CUDA build of the library does not link the CUDA runtime, and calls one of its functions without
+  an import: after a capture that an operation refused, `replay_capture.cpp` looks
+  `cudaGetLastError` up with `dlsym` in the dependencies of torch's `libc10_cuda.so` and calls it,
+  to clear the error torch's own runtime calls left, which torch's check after its next kernel
+  launch would otherwise report. `libtorch_abi.py` does not see this call. A ROCm build calls
+  `hipGetLastError` of the HIP runtime it links instead (`take_runtime_error` in
+  `csrc/libtorch/gpu.h`).
 - A scalar operand is a CPU 0-dim tensor of type `scalar_operand`, which ATen's CUDA kernel of an
   operator with a device check rejects beside CUDA tensors. `stable.h` accepts it only as an
   argument of an operator in the table's list `no_device_check`, which `libtorch_abi.py --write`
@@ -882,7 +926,9 @@ a replay's capture, the cuBLAS workspaces and tensor identity are checked agains
   headers' release; on another, a replay counts the storages of the values its graphs keep in their
   place.
 
-## Custom Tensor Computations
+## Custom tensor computations
+
+### Generated kernels
 
 `TorchLean.NN.Kernel.Function` applies scalar functions to tensors on CPU or compiles supported
 native and configured binary calculations to CUDA. The field `Program.evalAt_eq_reference` and the
@@ -914,6 +960,8 @@ format's arithmetic, `ScalarFormat.arithmetic`, is trusted. The configured templ
 multiply-add (`ScalarFormat.supportsFma`): it refuses a kernel with one rather than round twice, and
 `Program.run` computes such a kernel on CPU with a diagnostic.
 
+### Recorded programs
+
 Automatic recording adds a kernel-checked theorem that the recorded program, run by the pure
 interpreter `TorchLean.instOpsId` (named, never an `Ops Id` instance found in scope), computes the
 source function. Every recorded operation must compute what its operator computes in the recording's
@@ -930,11 +978,13 @@ differentiability at branch boundaries or turn floating-point VJPs into exact re
 derivative laws apply only under their domain assumptions.
 
 CPU evaluates the original scalar function. CPU-only carriers keep their type through a reported
-fallback, and unsupported source for a GPU-capable carrier is an error. Canonical IR stores a custom
+fallback, and unsupported source for a GPU-capable carrier is an error. The graph IR stores a custom
 node's checked body separately from its shape signature. A source proof supplies neither a
 real-enclosure rule nor a derivative: IBP/CROWN, forward-only lowering and PyTorch export reject
 unsupported custom paths. The [custom-computation reference](KERNEL.md) lists
 the supported frontend and the precision limits.
+
+### Custom operators
 
 `custom_op` (`TorchLean/NN/CustomOp.lean`) puts these pieces behind one declaration of an operator
 from its formula on one scalar, and each part keeps its own assurance. `f.kernel α` is the GPU
@@ -956,6 +1006,8 @@ constants. `Expr.map_gradient_eq_adjoint` carries this to programs over a scalar
 reading as reals keeps zero and one, as the IEEE binary formats and Lean's `Float32` and `Float`
 do. No theorem bounds the rounding of a run, and in a binary format one infinite or NaN partial
 derivative makes every entry of the gradient NaN.
+
+### Tree kernels and the tiled matrix product
 
 The tree kernels of [`TorchLean/CUDA/Tree`](../TorchLean/CUDA/Tree/README.md) prove that the level
 schedule of a fold computes its Lean function (`Fold.eval_encode`, `Step.schedule_eq`) and that the
@@ -989,7 +1041,9 @@ uninitialized output, since a guard that refuses the inputs stores nothing. That
 reads only the shared slots it has written is a theorem about the program
 (`Matmul.Staged.reads_apply_blockWrites`), not part of the semantics.
 
-## Executable Floating Point
+## Executable floating point
+
+### Formats and native arithmetic
 
 - FloatLib supplies the executable floating-point formats, software arithmetic, rounding theory and
   interval semantics. `lakefile.lean` requires FloatLib's `main` branch, and
@@ -1038,6 +1092,8 @@ reads only the shared slots it has written is a theorem about the program
   certificate's provider/capsule identities must match the recomputed audit. The audit is
   planning data and does not show which implementation produced an imported tensor.
 
+### The configured binary context
+
 `TorchLean/Tensor/ConfiguredBinary.lean` supplies a `Context` for FloatLib's configured
 binary values. The exponent and fraction widths are part of the scalar type and can exceed
 binary64's widths. Tensor storage keeps these values in `Array α`, and integer and rational
@@ -1068,6 +1124,8 @@ scalar. It stays nonzero in binary16 but can round to zero in a coarser format. 
 default has no minimum-subnormal fallback, so callers must supply a positive, representable
 normalization epsilon when the default is too small. Validation of a rational model configuration
 checks positivity before scalar conversion and does not establish positivity after rounding.
+
+### Reduction orders
 
 Kernel capsules record one numerical choice, the reduction order (`NumericalPolicy.reduction`):
 `fixed order` or `fixedOrExact order` with a `Tensor.ReduceOrder`, `implementationDefined` or
@@ -1126,6 +1184,8 @@ order reads the input at the index the order selects. The coverage rows of these
 pairwise, blocked and given-tree orders use them. They are about the reference rule, not a native
 kernel.
 
+### Checked replays and real enclosures
+
 For a checked replay, interval validity proves that each endpoint is finite and ordered. The replay
 also checks every computed entry for finiteness, and `execute` returns a `CheckedExecution`, which
 keeps the payload, the inputs and the equation of the run, only when every FloatLib node value in
@@ -1139,6 +1199,8 @@ nothing in the repository constructs one. Given both, the theorem `CheckedExecut
 yields the pointwise interval-width error bound for every intermediate. It is a theorem about the
 FloatLib replay in the certificate's format. Transporting it to Lean runtime `Float32`, CUDA,
 LibTorch, cuBLAS or cuDNN requires the agreement recorded by that backend's capsule.
+
+### Rounding bounds for graphs, transformer blocks and ODEs
 
 The reverse-graph theorems bound the rounded forward and reverse passes of a reverse graph whose
 nodes carry local error certificates, and such a graph erases to executable autograd `GraphData`. No
@@ -1170,6 +1232,8 @@ A directly decoded trajectory of a configured binary format, such as binary32, h
 that when its decoded real values are continuous on `Icc a b`, they are equal at any two points of
 `Icc a b`.
 
+### Which layer to cite
+
 Use the float layers as follows:
 
 | Claim | Layer to cite |
@@ -1183,7 +1247,7 @@ Use the float layers as follows:
 | native logical import/export and arithmetic correspondence | FloatLib's `IEEE754.Native` proof modules, with each operation's stated hypotheses |
 | compiled `Float`/`Float32`, CUDA, or LibTorch behavior | provider bridge or boundary statement |
 
-## External Numeric Oracles
+## External numeric oracles
 
 - PyTorch import/export scripts and training helpers are external producers of weights, examples, or
   JSON artifacts. TorchLean can parse and replay those artifacts, but PyTorch training itself is not

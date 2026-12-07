@@ -10,7 +10,7 @@ public import TorchLeanExamples.Verification.ODE.AST
 public import TorchLeanExamples.Verification.ODE.ArithParse
 
 /-!
-# Parse
+# ODE Expression Parser
 
 `Arith.parse` reads the text of an `Arith` language, ODE right-hand sides and PINN residuals, with
 the arithmetic parser of `ArithParse`; `parseExpr` reads ODE right-hand sides into

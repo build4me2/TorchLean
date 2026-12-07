@@ -122,7 +122,8 @@ def load_background(cert: dict[str, Any]) -> Image.Image:
                 image = image.resize((width, height), Image.Resampling.BILINEAR)
             return image
         except Exception:
-            # Visualization must never hide the cert itself just because a remote image is flaky.
+            # A background image that fails to load falls back to a blank canvas, so the overlay
+            # of the certificate is still drawn.
             pass
     return Image.new("RGB", (max(width, 1), max(height, 1)), (252, 252, 248))
 

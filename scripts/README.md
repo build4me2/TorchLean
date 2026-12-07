@@ -15,7 +15,7 @@ Run commands from the repository root, and pass `--help` to any command-line too
 | `checks/cuda.sh` | Run GPU `parity` (binary32 vs ATen/C ABI) or `sanitize` (Compute Sanitizer). |
 | `checks/classical_reference.py` | Print the NumPy, scikit-learn and PyTorch values that the classical-model tests under `TorchLeanTest/Models` embed. |
 | `checks/t5_reference.py` | Print the T5 reference values of `TorchLeanTest/Models/T5.lean` from `transformers`. |
-| `checks/test_python_boundary.py` | Check the Python package's report checker and op tables with stand-in transports, with PyTorch or JAX and the built `verify` a few live captures, and with JAX and `verify` the import of the recorded StableHLO modules. `lake test` runs it. |
+| `checks/test_python_boundary.py` | Test the Python package: its report checker and op tables with stand-in transports, a few live captures when PyTorch or JAX and the built `verify` are available, and the import of the recorded StableHLO modules when JAX and `verify` are available. `lake test` runs it. |
 | `checks/frontends.py` | Name the PyTorch and JAX releases that the live interop checks need and check the installed ones against them in PEP 440 order. `checks/test_python_boundary.py` and `TorchLeanTest/Interop/IRPyTorch.lean` read it. |
 | `checks/stablehlo/` | Small StableHLO modules recorded from JAX 0.12.1, TensorFlow 2.22.0 and PyTorch 2.8.0 with torch_xla 2.8.0, with their arguments and the producer's outputs (`records.json`). `checks/test_python_boundary.py` imports each, runs it in Lean and compares its outputs bit for bit. |
 | `lean_allocator.py`, `checks/allocator.py` | Build the private Linux allocator and check its memory-release behavior. |
@@ -24,7 +24,7 @@ Run commands from the repository root, and pass `--help` to any command-line too
 | `bench/` | Measure runtime and elaboration times, or compare them between two checkouts. |
 | `datasets/` | Download example data and convert tensor files. |
 | `rl/gymnasium_server.py` | Run a Gymnasium environment for a Lean process over standard input and output, or export a seeded rollout with `--out`. |
-| `verification/` | Produce artifacts consumed by Lean checkers. |
+| `verification/` | Produce the artifacts that the Lean checkers read. |
 | `generate_unicode_table.py` | Regenerate the lexer table with pinned CPython/Unicode versions. |
 
 ```bash
@@ -271,7 +271,7 @@ saves a run's results there, and the `timings` step renders the section from the
 | Graphs and import explorer | `home_page/graphs/index.md`, `checks/dependency_audit.py` |
 | Companion projects | `home_page/tools/index.md` (link to each project's own documentation) |
 | Performance and updates | `home_page/performance/index.md`, `home_page/updates/index.md` |
-| CUDA and trust boundaries | `home_page/cuda/index.md`, `docs/TRUST_BOUNDARIES.md` |
+| GPUs and trust boundaries | `home_page/cuda/index.md`, `docs/TRUST_BOUNDARIES.md` |
 
 Edit the sources. The HTML under `home_page/docs`, `home_page/importgraph` and `home_page/_site` is
 generated. Jekyll excludes the guide package, and the full builder copies the guide's

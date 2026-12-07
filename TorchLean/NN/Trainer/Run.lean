@@ -42,7 +42,7 @@ Build a named prediction probe from a tensor.
 
 Example:
 ```lean
--- Probes print a named prediction before and after the run, so training shows its movement
+-- Probes print a named prediction before and after the run, so the output shows how it changed
 -- without a separate evaluation script.
 def probes : Array (Trainer.Probe [2]) :=
   #[Trainer.Probe.ofTensor "heldout" [0.25, -0.75] (inputText := "x = (0.25, -0.75)")]

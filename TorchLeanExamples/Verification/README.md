@@ -21,7 +21,7 @@ scripts/lake.sh exe verify -- all
 It runs `ibp-cert`, `camera-box3d-cert`, `pinn-cert`, `spline-cert` and `abcrown-leaf`, in that
 order, each on its bundled artifact.
 
-The example runner and verifier are intentionally separate:
+The two executables have separate jobs:
 
 ```text
 scripts/lake.sh exe torchlean ...   runs models, training, data, and numerical demonstrations
@@ -30,7 +30,7 @@ scripts/lake.sh exe verify -- ...   checks a stated property or certificate
 
 Successful training is not a verification result.
 
-## Example Groups
+## Example groups
 
 | Directory | What it holds |
 | --- | --- |
@@ -67,7 +67,7 @@ an optional artifact path, the bundled default. `ode`, `twostage-torchlean-cegis
 from `_external/vnncomp/mnist_fc/`, which the repository does not ship. `abcrown-leaf` checks that
 a converted report is consistent and does not recompute the producer's network bounds.
 
-## Graph Workflows
+## Graph workflows
 
 The workflows in `IBPWorkflow.lean`, `CROWNOpsWorkflow.lean`, `TransformerIBPWorkflow.lean` and
 `MLPTrainVerifyWorkflow.lean` lower or build small TorchLean models, attach input regions, and run
@@ -86,7 +86,7 @@ internal. The default algorithm is `crown`, which is directed backward CROWN on 
 such as this workflow's. Use these commands when changing graph lowering, bound propagation, typed
 graph execution, or the verification API.
 
-## IBP Certificate
+## IBP certificate
 
 The example in [`IBPCert/`](IBPCert/README.md), `verify -- ibp-cert`, checks
 `IBPCert/mlp_cert.json` against Lean's IBP pass over the 3 → 4 → 2 ReLU MLP of `IBPCert/MLP.lean`.
@@ -125,7 +125,8 @@ by `1 + x`, so the margin 3/4 is attained at `x = -1/4` and cannot be raised. Bo
 cross zero inside the interval.
 
 ### Proof by a CROWN query
- `query` asks for `score₁ - score₀ + 3/4 ≤ 0` on `[-1/4, 1/4]`. `Certificate.CROWNQuery.check`, in
+
+`query` asks for `score₁ - score₀ + 3/4 ≤ 0` on `[-1/4, 1/4]`. `Certificate.CROWNQuery.check`, in
 `TorchLean/Verify/Certificate/CROWNQuery.lean`, propagates affine bounds through the network in
 exact rational arithmetic. The lower ReLU slopes are the zeros stored in `network`, and the upper
 bound of a ReLU whose input crosses zero is the chord from `(l, 0)` to `(u, u)`. For this network
@@ -141,7 +142,7 @@ that exact rational execution agrees with the real model, but nothing here bound
 execution, which would need rounding error bounds. The two `#eval` lines in the module docstring
 give the scores 1.25 and 0 for the `Float` input 0.25, and 1 and 1/4 for the rational input -1/4.
 
-## What Acceptance Means
+## What acceptance means
 
 External JSON, weights, bounds, and solver output are untrusted inputs. A command accepts an
 artifact only after Lean parses its schema and recomputes the checker's predicate. Acceptance
@@ -156,7 +157,7 @@ The command output and the checker's documentation name the checked predicate. T
 soundness theorems are under `TorchLean/Verify/CROWN` and `TorchLean/Verify/CROWN/Op`, and
 the lowering of TorchLean programs to the IR is in `TorchLean/NN/IR/Lowering.lean`.
 
-## Artifact Policy
+## Artifact policy
 
 Keep only small artifacts that make a checker reproducible offline. Large trained checkpoints,
 benchmark suites, and generated dumps stay outside git, and their paths go on the command line.

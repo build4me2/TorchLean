@@ -12,7 +12,7 @@ public import TorchLean.Tensor.Layers.StateSpace
 public import TorchLeanTest.Harness.CUDA
 
 /-!
-# CUDA kernel coverage: diagonal selective scan
+# Diagonal selective scan on CUDA
 
 The buffer primitives behind the Mamba/SSM runtime path, `Buffer.selectiveScan` and
 `Buffer.selectiveScanBackward` with shared coefficients, one per channel, and with per-step

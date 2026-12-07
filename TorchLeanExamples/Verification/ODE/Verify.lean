@@ -16,7 +16,7 @@ public import TorchLeanExamples.Verification.PINN.PyTorch.Model
 public import TorchLean.NN.IR.Tangent
 
 /-!
-# Verify
+# ODE Enclosure Verification
 
 ODE enclosure verification with neural-network sub- and super-solutions, an executable checking
 loop inspired by arXiv:2601.19818. Candidate functions `u₋` and `u₊` that satisfy

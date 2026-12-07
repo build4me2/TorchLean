@@ -16,7 +16,7 @@ public import TorchLeanTest.Harness
 public import TorchLeanTest.Verification.CertificateVerdict
 
 /-!
-# CertificatePreconditions
+# Certificate preconditions
 
 Checks of the readers and writers of certificate text, on side conditions that are easy for an
 external producer to get wrong.

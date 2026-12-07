@@ -44,4 +44,4 @@ their counterexamples when the module builds, for example with
 examples use, and [docs/ROUNDOFF.md](../../../docs/ROUNDOFF.md) the `roundoff` analysis behind their
 error bounds. The guide's [floating-point page][floats] works through the semantics.
 
-[floats]: https://lean-dojo.github.io/TorchLean/blueprint/Floating-Point-and-Native-Boundaries/Floating-Point-Semantics/
+[floats]: https://lean-dojo.github.io/TorchLean/blueprint/Floating-Point-Arithmetic-and-Numerical-Analysis/Floating-Point-Semantics/

@@ -48,7 +48,7 @@ Other formats (`.npz`, `.mat`, `.pt`, image folders) go through
 ## Documentation
 
 [`TorchLeanExamples/Data`](../../../TorchLeanExamples/Data/README.md) downloads, converts and loads
-example datasets. The guide's page [From Files To Typed Minibatches][guide] walks through the data
-path into a trainer.
+example datasets. The guide's page [Data and Loaders][guide] follows the data from files to a
+trainer.
 
-[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Building-Models/From-Files-To-Typed-Minibatches/
+[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Machine-Learning-and-Training/Data-and-Loaders/

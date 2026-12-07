@@ -5,8 +5,8 @@ layout: default
 
 # Getting Started
 
-After [installing TorchLean]({{ '/installation/' | relative_url }}), let's train a small model
-and try interval bound propagation:
+With TorchLean [installed]({{ '/installation/' | relative_url }}), these three commands build the
+library, train a small network and bound a TorchLean model with interval bound propagation (IBP):
 
 ```bash
 scripts/lake.sh build
@@ -14,34 +14,34 @@ scripts/lake.sh exe torchlean quickstart_mlp --device cpu --steps 10 --arithmeti
 scripts/lake.sh exe verify -- torchlean-ibp
 ```
 
-The quickstart initializes parameters, executes a binary32 forward pass, computes a loss, runs
-reverse mode, and updates the parameters. The verifier command lowers a TorchLean model to its
-operation graph and propagates an input interval through that graph.
+`quickstart_mlp` trains a 2-8-1 ReLU network with Adam on the mean squared error over a grid of 25
+points. With `--arithmetic ieee` every step (forward pass, loss, reverse mode and parameter update)
+runs in FloatLib's binary32. `torchlean-ibp` lowers a TorchLean model to a graph of registered
+operators and propagates an input interval through that graph.
 
-With a GPU build from the [installation guide]({{ '/installation/' | relative_url }}), the same
-quickstart runs on the GPU: put `-Kcuda=true` (NVIDIA) or `-Krocm=true -Klibtorch_home=$TORCH`
-(AMD) right after `scripts/lake.sh`, and use `--device cuda` in place of `--device cpu`. ROCm's
-torch calls AMD GPUs `cuda` devices too.
+On a GPU build, put `-Kcuda=true` (NVIDIA) or `-Krocm=true -Klibtorch_home=$TORCH` (AMD) right
+after `scripts/lake.sh` and replace `--device cpu` with `--device cuda`. ROCm's torch also calls
+AMD GPUs `cuda` devices. The [GPU page]({{ '/cuda/' | relative_url }}) describes what runs where.
 
-To see the command-line entry points:
+Both executables list their entry points:
 
 ```bash
 scripts/lake.sh exe torchlean --help
 scripts/lake.sh exe verify --help
 ```
 
-The first lists runnable examples: quickstarts, supervised models, text models, diffusion, FNO
-Burgers, reinforcement learning, data loaders, PyTorch interop, graph examples, and floating-point
-checks. The second lists checker entry points: TorchLean IBP/CROWN paths, an IBP certificate check
-(`ibp-cert`), PINN certificates, ODE enclosures, VNN-COMP-style MNIST queries, 3D projection
-certificates, spline certificates, and two-stage Lyapunov experiments.
+`torchlean` groups its examples into quickstarts, well-known models on small datasets, supervised
+and vision models, sequence models, generative models and operator learning, reinforcement
+learning, external graphs and weights, data, and deep dives. `verify` lists the checkers: the
+TorchLean IBP and CROWN workflows, an IBP certificate check (`ibp-cert`), PINN certificates, ODE
+enclosures, VNN-COMP-style MNIST queries, 3D projection certificates, spline certificates and
+two-stage Lyapunov experiments.
 
-## Quickstart In Lean
+## A Model in Lean
 
-Here's the same model written as Lean code (it's the example from the repository README).
-Application code writes tensor types as `Tensor α [dims...]` with the element type first, so
-`Tensor Float [4, 2]` is a four-by-two tensor of `Float` values. `nn.Sequential!` is scoped syntax,
-so the file needs `open TorchLean`.
+Here is the same 2-8-1 network as Lean code, trained with SGD on four points. Tensor types are
+written `Tensor α [dims...]` with the element type first, so `Tensor Float [4, 2]` is a 4 × 2
+tensor of `Float` values. `nn.Sequential!` is scoped syntax, so the file needs `open TorchLean`.
 
 ```lean
 import TorchLean.NN.Data.Dataset
@@ -83,16 +83,14 @@ def trainOnce : IO Unit := do
 ```
 
 `Trainer.create` takes the model and a configuration. `trainer.train` takes the dataset and a
-`TrainOptions` record, in which `steps` is required and `samplesPerStep` says how many sample
-gradients are averaged before each update. Its result retains the updated parameter state and run
-report. The trainer uses `Float32` by default.
+`TrainOptions` record, in which `steps` is required and `samplesPerStep` is the number of sample
+gradients averaged before each update. The result holds the updated parameters and the run report.
+The signatures use `Float`, but the run executes in binary32 by default.
 
-## Choosing Your Precision
+## Choosing a Precision
 
-Choose a FloatLib binary format, including custom precision, as the element type of your tensors.
-Binary32 is a familiar starting point, but binary128 and custom widths use the same API. FloatLib
-names the interchange formats `Binary32`, `Binary64` and `Binary128`, and `ExecFloat.Binary` builds
-any other width:
+The element type of a tensor can be any FloatLib binary format. FloatLib names the interchange
+formats `Binary32`, `Binary64` and `Binary128`, and `ExecFloat.Binary` builds any other width:
 
 ```lean
 import TorchLean.NN.Sequential.Training
@@ -111,39 +109,40 @@ def customInput : Tensor Custom [2] :=
   [1.5, Rat.cast (1 + 1 / (2 ^ 70 : Nat) : Rat)]
 ```
 
-The wider inputs retain fractions that binary64 loses at 1. A rational cast rounds directly into
-the chosen format, whose widths must satisfy FloatLib's constraints: at least two exponent bits, a
-positive fraction width, and a valid exponent bias. Larger formats cost more memory and work.
+The two wider inputs keep fractions that binary64 rounds away at 1. A rational cast rounds directly
+into the chosen format. A configured format needs at least two exponent bits, a positive fraction
+width and a valid exponent bias. Wider formats cost more memory and time.
 
-Use `TensorPack Binary128 (nn.Sequential.stateShapes m)` and
-`nn.Sequential.lowerToTypedGraph m (α := Binary128)` for the built model `m := nn.build 2026 model`
-to keep that scalar through parameters, activations, and derivatives on the typed CPU path (the
-[tensor
-guide]({{ '/blueprint/Building-Models/Tensors-That-Remember-Their-Shapes/' | relative_url }}) works
-through an affine model with exact output and derivative checks). The supervised trainer above uses
-`Float` datasets and reports. To retain the chosen scalar through a supervised session, use
-`trainer.open (.cpu Binary128)`: samples, predictions, losses, reports, and model-state
-checkpoints keep that type. Typed sessions run on CPU and reject custom backend profiles. Their
-results have no attached verifier, so `Result.verify` returns an error. Even in a typed session,
-seeded initialization and optimizer/scheduler settings begin with `Float` values, so supply typed
-initial state when those initial values need extra precision. On the GPU, the eager tape retains
-binary32 for `Float32` and binary64 for `Float`, including saved values, gradients and optimizer
-state. Custom configured-binary computations can also record supported arithmetic on the GPU tape,
-keeping the complete words for values and gradients, but that doesn't extend native optimizers or
-the full LibTorch operator catalogue to those formats.
+To keep such a scalar through training:
 
-To write the training loop yourself, take the parameter gradients returned by
-`nn.TypedGraphModel.vjp` and pass them to `nn.sgdStep model lr state gradient`. In that loop the
-learning rate, state, and updates use the selected scalar. The [typed training
-example](https://github.com/lean-dojo/TorchLean/blob/main/TorchLeanExamples/Quickstart/TypedTraining.lean)
-shows this loop for half squared error. It uses immutable CPU state, preserves frozen entries, and
-rejects models with buffer-update hooks such as BatchNorm. It doesn't provide their
-running-statistics updates or extend the trainer's checkpoint interface.
+- **Typed graphs.** For the built model `m := nn.build 2026 model`,
+  `TensorPack Binary128 (nn.Sequential.stateShapes m)` holds the parameters and buffers, and
+  `nn.Sequential.lowerToTypedGraph m (α := Binary128)` keeps that scalar through parameters,
+  activations and derivatives on the typed CPU path. The
+  [tensor chapter]({{ '/blueprint/Tensor-Programming/Tensors/' | relative_url }})
+  works through an affine model with exact output and derivative checks.
+- **Typed trainer sessions.** The supervised trainer above uses `Float` datasets and reports.
+  `trainer.open (.cpu Binary128)` opens a session whose samples, predictions, losses, reports and
+  model-state checkpoints have that type. Typed sessions run on the CPU, reject custom backend
+  profiles and have no attached verifier, so `Result.verify` returns an error. Seeded
+  initialization and optimizer and scheduler settings still start from `Float` values, so supply
+  typed initial state when those values need the extra precision.
+- **Your own loop.** Pass the parameter gradients from `nn.TypedGraphModel.vjp` to
+  `nn.sgdStep model lr state gradient`. The learning rate, state and updates then use the selected
+  scalar. The
+  [typed training example](https://github.com/lean-dojo/TorchLean/blob/main/TorchLeanExamples/Quickstart/TypedTraining.lean)
+  runs this loop for half squared error with immutable CPU state. It preserves frozen entries and
+  rejects models with buffer-update hooks such as BatchNorm, so it provides neither their
+  running-statistics updates nor the trainer's checkpoint interface.
 
-## Your Own Operator
+On the GPU, the eager tape keeps binary32 for `Float32` and binary64 for `Float`, including saved
+values, gradients and optimizer state. Computations in configured binary formats can also record
+supported arithmetic on the GPU tape at full width, but that doesn't extend native optimizers or
+LibTorch's operator catalogue to those formats.
 
-If TorchLean doesn't have the operator you want, `custom_op` declares it from its formula on one
-scalar:
+## Defining an Operator
+
+`custom_op` declares an operator from its formula on one scalar:
 
 ```lean
 import TorchLean.NN.CustomOp
@@ -154,46 +153,54 @@ custom_op softsign (x : α) : α := x / (1 + Algebraic.abs x)
 #eval softsign.run ([-2, 0.5, 3] : Tensor Float32 [3])  -- [-0.666667, 0.333333, 0.750000]
 ```
 
-From that one declaration we get the tensor function, a layer for `nn.Sequential!` and the
-gradient on the tape when the tape can record a formula of one or two arguments, a name in saved
-graphs and, with one more import, its roundoff bound. A formula that uses only `+`, `-`, `*`, `/`,
-negation, `fma`, comparisons and `if` also gets a GPU kernel with its proof. Softsign's `abs` isn't
-in that list, so softsign has no kernel, and `softsign.run` with `device := .cuda` fails unless
-`grad := true` records it on the tape. On the GPU we use `softsign.layer`, which runs through the
-tape. `scripts/lake.sh exe torchlean quickstart_custom_ops` trains a small model with softsign and
-a gate of two arguments as layers. The
+The declaration gives the tensor function at every scalar, and for a formula of one or two
+arguments that the tape can record, a layer for `nn.Sequential!` and the gradient on the tape. It
+also gives an IR operator for graphs written by hand or loaded from saved artifacts and, with one
+more import, the formula's roundoff bound. A formula that uses only `+`, `-`, `*`, `/`, negation, `fma`, comparisons and `if`
+also gets a GPU kernel with a proof that the kernel computes the formula. Softsign uses `abs`, so
+it has no kernel: `softsign.run` with `device := .cuda` fails unless `grad := true` records it on
+the tape, and on the GPU it runs as `softsign.layer` through the tape.
+
+`scripts/lake.sh exe torchlean quickstart_custom_ops` trains a small model with softsign and a
+two-argument gate as layers. The
 [custom computations example]({{ '/examples/custom-computations/#define-your-own-operator' | relative_url }})
-goes through each part, derivatives included.
+covers each part, derivatives included.
 
-## Where To Go Next
+## Next Steps
 
-1. [Installation]({{ '/installation/' | relative_url }}) covers Linux, macOS, Windows/WSL, NVIDIA
-   CUDA, AMD ROCm, the LibTorch GPU backend, and the Python package.
-2. [Building Models]({{ '/blueprint/Building-Models/' | relative_url }}) introduces typed tensors,
-   layers, parameter packs, datasets, losses, optimizers, and the trainer.
-3. [Runtime and Interop]({{ '/blueprint/Runtime___-Autograd___-and-Interop/' | relative_url }})
-   explains the autograd tape, typed graphs, runtime artifacts, PyTorch interop boundaries,
-   data streams, and backend selection.
-4. [Semantics and Graphs]({{ '/blueprint/Semantics-and-Graphs/' | relative_url }}) explains the
-   graph IR, graph denotation, shape checks, named operations, and why verifiers reuse the same
-   graph rather than inventing a second model language.
-5. [Floating Point and Native Boundaries]({{ '/blueprint/Floating-Point-and-Native-Boundaries/' | relative_url }})
-   separates real-valued specifications, executable Float32 models, CUDA/native execution, and
-   external producer assumptions.
-6. [Verification and Certificates]({{ '/blueprint/Verification-and-Certificates/' | relative_url }})
-   covers IBP/CROWN bounds, imported artifacts, optimizer laws, autograd proof APIs, scientific
-   ML certificates, and trust boundaries.
-7. [Examples]({{ '/examples/' | relative_url }}) collects runnable model, scientific ML,
-   verification, text, diffusion, geometry, Python import, and Bug Zoo workflows.
+Guide chapters that build on this page:
 
-## Common Next Steps
+1. [Tensor Programming]({{ '/blueprint/Tensor-Programming/' | relative_url }}): dependently typed
+   tensors, shapes, broadcasting and the tensor API.
+2. [Machine Learning and Training]({{ '/blueprint/Machine-Learning-and-Training/' | relative_url }}):
+   layers, parameter packs, datasets, losses, optimizers, the trainer and run configuration.
+3. [Automatic Differentiation]({{ '/blueprint/Automatic-Differentiation/' | relative_url }}):
+   JVPs and VJPs, the tape and its saved tensors, and the autograd proofs.
+4. [Mathematical Semantics of ML
+   Operators]({{ '/blueprint/Mathematical-Semantics-of-ML-Operators/' | relative_url }}): the
+   specification layer, the operator table and the semantics of each operator family.
+5. [Intermediate Representations and
+   Compilers]({{ '/blueprint/Intermediate-Representations-and-Compilers/' | relative_url }}): the
+   graph IR, its denotation and shape checks, and lowering.
+6. [PyTorch, JAX and StableHLO]({{ '/blueprint/PyTorch-JAX-and-StableHLO/' | relative_url }}):
+   importing and exporting computations, and the interfaces to external tools.
+7. [Floating-Point Arithmetic and Numerical
+   Analysis]({{ '/blueprint/Floating-Point-Arithmetic-and-Numerical-Analysis/' | relative_url }}):
+   real-valued specifications, executable floating-point semantics and roundoff bounds.
+8. [GPU Execution and Kernel
+   Generation]({{ '/blueprint/GPU-Execution-and-Kernel-Generation/' | relative_url }}): generated
+   kernels, custom computations, backend selection and the native runtime boundary.
+9. [Formal Verification and
+   Certificates]({{ '/blueprint/Formal-Verification-and-Certificates/' | relative_url }}): IBP,
+   CROWN, certificate checking and two-stage workflows.
 
-- Train a model: `scripts/lake.sh exe torchlean quickstart_mlp --device cpu --steps 100 --arithmetic ieee`.
+Common tasks:
+
+- Train for longer: `scripts/lake.sh exe torchlean quickstart_mlp --device cpu --steps 100 --arithmetic ieee`.
 - Train with your own operators: `scripts/lake.sh exe torchlean quickstart_custom_ops`.
 - Inspect a scientific ML run: [Scientific ML]({{ '/examples/scientific-ml/' | relative_url }}).
 - Check a certificate or bound pass: [Verification Bounds]({{ '/examples/verification/' | relative_url }}).
 - Check a PyTorch or JAX computation: [Checking a captured computation]({{ '/examples/verify/' | relative_url }}).
-- Start application code with the quickstart's three imports and `open TorchLean`.
-- Follow declaration and proof dependencies: [Formalization map]({{ '/blueprint/Formalization-Map/' | relative_url }}).
+- Follow declaration and proof dependencies: [Formalization Map]({{ '/blueprint/Formalization-Map/' | relative_url }}).
 - Explore module dependencies: [Import graphs]({{ '/graphs/' | relative_url }}).
-- Understand CUDA assumptions: [GPU and CUDA Boundaries]({{ '/blueprint/Floating-Point-and-Native-Boundaries/From-A-Tensor-Operation-To-A-GPU-Kernel/' | relative_url }}).
+- Browse all runnable examples: [Examples]({{ '/examples/' | relative_url }}).

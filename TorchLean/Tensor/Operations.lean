@@ -245,8 +245,8 @@ Concatenate at the axis immediately following a known leading shape, which is he
 
 Example:
 ```lean
--- The same join one axis further in, which is how a batch axis is kept out of the way:
--- `[4, 2, 3]` and `[4, 5, 3]` become `[4, 7, 3]`.
+-- The same join one axis further in, past a leading batch axis: `[4, 2, 3]` and `[4, 5, 3]`
+-- become `[4, 7, 3]`.
 def joined (left : Tensor Float [4, 2, 3]) (right : Tensor Float [4, 5, 3]) :
     Tensor Float [4, 7, 3] :=
   Tensor.concatAfter [4] left right

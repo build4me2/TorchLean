@@ -25,7 +25,7 @@ autograd can differentiate the objectives.
 
 ## Action Encoding
 
-We assume **categorical** (finite-action) policies parameterized by logits. A sampled action is a
+We assume categorical (finite-action) policies parameterized by logits. A sampled action is a
 `Fin nActions` index carried as non-differentiable data, so an out-of-range action is
 unrepresentable. The selected log-probability is read from the log-softmax by
 the gather of `Loss.nll` without a reduction, and the pure helpers of

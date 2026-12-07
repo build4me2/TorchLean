@@ -7,8 +7,8 @@ The audit adapts to one repository the methodology of:
   Xinze Li, Nanyun Peng, Simone Severini, Patrick Shafto,
   "The Network Structure of Mathlib", arXiv:2604.24797, 2026.
 
-Their work extracts Mathlib's module/declaration/namespace graphs at large scale.  The script here
-does no premise-level extraction. It is a cheap repository audit that keeps TorchLean's
+Their work extracts Mathlib's module/declaration/namespace graphs at large scale. This script
+does no premise-level extraction. It is a lightweight repository audit that keeps TorchLean's
 architecture map aligned with the import graph.
 
 The audit uses only the Python standard library.  It parses Lean import headers,
@@ -46,15 +46,14 @@ DECL_RE = re.compile(
 SKIP_PARTS = {".lake", "_out", ".git"}
 
 # Broad imports are fine in tests, but they are noisy in implementation files because they
-# hide what a module actually depends on.
+# hide what a module depends on.
 BROAD_IMPORTS = {
     "Mathlib",
     "Mathlib.Tactic",
 }
 
-# These are intentionally excluded from the longest-path metric. Otherwise the aggregators
-# (the test suite, the verification CLI) dominate the number and make the graph look deeper
-# than the implementation really is.
+# Excluded from the longest-path metric: otherwise the aggregators (the test suite, the
+# verification CLI) dominate the number and make the graph look deeper than the implementation.
 CRITICAL_PATH_EXCLUDE = {
     "TorchLeanExamples.Verification.CLI",
     "TorchLeanTest.Suite",

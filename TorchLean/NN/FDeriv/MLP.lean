@@ -38,7 +38,7 @@ every pre-activation coordinate is nonzero. The gradient of a scalar loss `ℓ` 
 and `MLP.vjpOp_backward_eq_fderiv` that its backward is the adjoint of the derivative of `Vec.mlp`.
 The parameter gradients of the model come from the autograd tape.
 
-## PyTorch correspondence / citations
+## PyTorch correspondence
 - MLP building blocks: `torch.nn.Linear`, `torch.nn.functional.relu`.
   https://pytorch.org/docs/stable/generated/torch.nn.Linear.html
   https://pytorch.org/docs/stable/generated/torch.nn.functional.relu.html

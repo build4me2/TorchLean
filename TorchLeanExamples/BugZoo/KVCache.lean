@@ -14,8 +14,8 @@ public import TorchLean.Tensor.Tactic.Init
 
 LLM inference-engine bug reports include cache-shift bugs, RoPE/position mismatches, shape mistakes,
 and resource or configuration errors. TorchLean does not verify a serving engine or a
-paged-attention allocator. What it can pin down is the first step: represent the cache update as a
-typed tensor operation and prove the append invariant that cached decoding relies on.
+paged-attention allocator. It covers the first step: the cache update is a typed tensor operation,
+and the append invariant that cached decoding relies on is proved.
 
 Reference:
 - Liu et al., "A First Look at Bugs in LLM Inference Engines", 2025.

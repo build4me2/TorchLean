@@ -35,15 +35,15 @@ $$`o=\frac{\sum_j e^{s_j}v_j}{\sum_j e^{s_j}}.`
 
 A direct implementation finds the largest score, exponentiates the shifted scores, sums them and
 divides. It reads every score twice and keeps the whole row of weights. FlashAttention
-{Informal.citep flashattention2022}[] reads the keys in blocks instead and keeps three running
+{Informal.citep flashattention2022}[] instead reads the keys in blocks and keeps three running
 quantities per query, so the row of weights is never stored. Over the reals the two procedures
 compute the same number. In floating point they round at different places, and their errors
 differ.
 
-The online and two-pass schedules are equal over the reals, but that equality does not bound their
-floating-point difference. The results here first prove the real equality, then derive rounding
-budgets for arbitrary IEEE formats, specialize those budgets at 4096 keys, and finally propagate
-them through a transformer block.
+The real equality therefore doesn't bound the floating-point difference between the online and
+two-pass schedules. We prove the equality first, then derive rounding bounds for both schedules in
+arbitrary IEEE formats, evaluate them at fixed sizes such as 4096 keys, and propagate rounding error
+through a whole transformer block.
 
 # The Online Softmax Schedule
 
@@ -69,12 +69,13 @@ is the update for one block:
   [Context β] → (β → β) → (β → β) → (β → β) → β × β × β → List (β × β) → β × β × β
 ```
 
-The three function arguments are the exponential and two roundings of each weight: one before
-the weight enters the normalizer and one before it multiplies its value. In exact arithmetic
-both are the identity. A later section uses them for weights stored in a narrower format.
+The three function arguments are the exponential and two roundings of each weight, one applied
+before the weight enters the normalizer and one before it multiplies its value. In exact arithmetic
+both roundings are the identity; the section on narrower formats below uses them for weights
+stored in `bfloat16` or `binary16`.
 
-The example groups five score-value pairs into blocks of two and prints the state $`(m,l,o)` after
-each block:
+The following example groups five score-value pairs into blocks of two and prints the state
+$`(m,l,o)` after each block:
 
 ```lean (name := arTrace)
 -- Pairs of (score, value). The fold starts at the first
@@ -104,8 +105,8 @@ The first block raises the maximum from `0.5` to `2`, but its sums start empty, 
 changes nothing. In the second block the scores stay below `2`, so the scale is $`e^0=1` and the
 block's terms are added. At the third block the maximum rises to `3`, so the normalizer `1.640797`
 and the weighted sum `0.326768` are multiplied by $`e^{-1}` before the last key adds $`e^0=1` and
-$`1\cdot 2`. `Softmax.onlineAverage` runs the fold and divides, and the direct formula
-gives the same number to the digits shown:
+$`1\cdot 2`. `Softmax.onlineAverage` runs the fold and divides, and the direct formula gives the
+same number to the digits shown:
 
 ```lean (name := arAverage)
 -- The online average against the direct softmax average.
@@ -150,10 +151,10 @@ def arScores : Tensor Float [5] :=
 [0.051187, 0.229406, 0.084394, 0.011421, 0.623591]
 ```
 
-Six digits hide the last bits. The online normalizer is a different sequence of roundings, so in
-general the two schedules need not agree bit for bit.
+Six printed digits don't show the last bits. The online normalizer is computed by a different
+sequence of roundings, so in general the two schedules need not agree bit for bit.
 
-# The Two Schedules Agree Over The Reals
+# Equality Over The Reals
 
 Over the reals the rescaling cancels exactly. After any prefix of blocks with maximum $`M`, the
 state is $`(M,\sum e^{s-M},\sum e^{s-M}v)`, so the quotient is the softmax average whatever the
@@ -185,9 +186,9 @@ corollaries state it for the public operators:
 ```
 
 Both equalities hold for every block size and every mask, and the attention theorem holds for every
-scale and multiplier too. A real-valued theorem about the two-pass operators (such as a derivative
-theorem of {ref "autograd-proofs"}[the autograd chapter]) carries over to the online schedule by
-rewriting with these equalities. Neither says anything about rounding.
+scale and multiplier. A real-valued theorem about the two-pass operators, such as a derivative
+theorem of {ref "autograd-proofs"}[Autograd Proofs], carries over to the online schedule by
+rewriting with these equalities. Neither equality says anything about rounding.
 
 # Rounding Error Of The Online Pass
 
@@ -217,16 +218,16 @@ $$`\exp\bigl(u(M-s)+u(B+3T-1)\bigr)-1,`
 and the remaining terms are underflow allowances. The theorem needs finite inputs, scores at most
 half the largest finite value in magnitude, values bounded by $`V`, a normalizer allowance below
 the exact normalizer, and range conditions on these input-only quantities. We proved it by hand in
-{src "TorchLean/Verify/RuntimeApprox/OnlineSoftmax.lean"}[the online-softmax proofs], because a
-closed form needs an invariant over all the keys seen, which a generated recurrence doesn't supply.
+{src "TorchLean/Verify/RuntimeApprox/OnlineSoftmax.lean"}[the online-softmax proofs]: a closed form
+needs an invariant over all the keys seen so far, which a generated recurrence doesn't provide.
 
-Started at a value at least every score, as when the maximum is computed in a first pass, the same
-fold is the blocked two-pass softmax. `ErrorLaws.onlineAverage_error_of_le` bounds it with $`B+T+1`
-and $`B+T+2` units. The uniform bounds differ by $`2u(T-1)`: a block that raises the maximum adds
-two roundings to the exponent budget of every sum accumulated before it. One block of all the keys
-is the two-pass softmax with sequential sums. `ErrorLaws.onlineAverage_blocks_error` and
-`ErrorLaws.onlineAverage_blocks_error_of_max` state both bounds in closed form for blocks of $`B`
-keys, through Gibbs' inequality $`\sum w(M-s)\le S(\log N-\log S)` (`sum_exp_mul_sub_le`). When
+Started at a value at least as large as every score, as when the maximum is computed in a first
+pass, the same fold is the blocked two-pass softmax. `ErrorLaws.onlineAverage_error_of_le` bounds
+it with $`B+T+1` and $`B+T+2` units. The uniform bounds differ by $`2u(T-1)`: a block that raises
+the maximum adds two roundings to the exponent budget of every sum accumulated before it. One block
+of all the keys is the two-pass softmax with sequential sums. `ErrorLaws.onlineAverage_blocks_error`
+and `ErrorLaws.onlineAverage_blocks_error_of_max` state both bounds in closed form for blocks of
+$`B` keys, through Gibbs' inequality $`\sum w(M-s)\le S(\log N-\log S)` (`sum_exp_mul_sub_le`). When
 every scaled shift $`u(M-s)` is at most one, the normalizer's relative error is at most
 $`(e^c-1)+2ue^c\log N` plus its underflow residual.
 
@@ -235,9 +236,9 @@ against the softmax weight of its key among the allowed keys
 (`ErrorLaws.onlineWeight_reference_eq`). It uses the closed-form normalizer allowance and one
 rounded shift, exponential and division for the key itself.
 
-# Bounds At 4096 Keys
+# Bounds At Fixed Sizes
 
-Once the sizes are fixed, the closed forms become numbers.
+At fixed sizes the closed forms evaluate to numbers.
 {src "TorchLean/Verify/RuntimeApprox/OnlineSoftmax/Binary32.lean"}[`OnlineSoftmax/Binary32.lean`]
 evaluates them for a working format with the unit roundoff and underflow allowance of `binary32`,
 values of magnitude at most one, and a largest finite value at least $`2^{100}`. Each size is
@@ -283,14 +284,14 @@ closed form hold at those sizes and bounds its conclusion:
   * `1.6e-5`
 :::
 
-Keeping a running maximum costs little: at 4096 keys in blocks of 128 the online bound is about
-thirty percent above the blocked two-pass bound. Block size matters more. One block of 4096 keys
-sums the normalizer in one sequential fold, which charges each key about 4096 unit roundoffs
+The running maximum costs little: at 4096 keys in blocks of 128 the online bound is about thirty
+percent above the blocked two-pass bound. The block size matters more. One block of 4096 keys sums
+the normalizer in a single sequential fold, which charges each key about 4096 unit roundoffs
 instead of about 128, and its bound is about seventeen times larger.
 
 `BlockedCertificate.online_output` combines an online entry with the closed-form theorem into a
-statement about the computed output, for any weight rounding within the entry's weight roundoff,
-the identity when the weights stay in the working format. At the first row: take any
+statement about the computed output, for any weight rounding within the entry's weight roundoff
+(the identity when the weights stay in the working format). For the first row it reads: take any
 IEEE format with the precision and underflow of `binary32` and a largest finite value at least
 $`2^{100}`, and any 4096 keys with finite scores of magnitude at most $`2^{23}` and finite values of
 magnitude at most one. Then the online pass in blocks of 128 is finite and within `2.9e-5` of the
@@ -303,8 +304,9 @@ FlashAttention-2 computes the weights in `binary32` but stores them in `bfloat16
 the tensor-core product with the values. Its normalizer sums the `binary32` weights, while the
 weighted sum multiplies the values by their stored copies. The numerator then uses weights that the
 denominator never saw, so the output isn't an average of the values: when every value is one, the
-output need not be one. This mismatch was reported before, in flash-attention pull request #2721.
-The two recipes therefore need separate bounds.
+output need not be one. This mismatch has been reported upstream, in
+[flash-attention pull request #2721](https://github.com/Dao-AILab/flash-attention/pull/2721). The
+two recipes therefore need separate bounds.
 
 In `onlineStep` the two roundings are `roundSum` and `round`. FlashAttention-2's recipe is
 `roundSum = id` and `round = roundTo low`, where `roundTo low x` stores `x` in the format `low` and
@@ -395,12 +397,12 @@ budgets are recurrences over the blocks, not closed forms.
 
 Online routes of `Tensor.softmax` and `Tensor.scaledDotProductAttention` fold over the allowed keys
 of a fiber (a list that the mask selects), and the analysis doesn't read that list as a loop over
-stored entries. So
+stored entries. Instead,
 {src "TorchLean/Verify/RuntimeApprox/Roundoff/Rules/OnlineSoftmax.lean"}[our online-softmax rules]
-register the hand bounds `ErrorLaws.onlineWeight_error` and `ErrorLaws.onlineAverage_error` at the
-configured values and, in absolute form, at the rounded reals and at native `Float32` as `roundoff`
-rules for the two iterators instead. The rounded rules state that the allowed scores and values are
-on the grid. The native rules read native values through their binary32 imports, and since the
+register the hand-proved bounds `ErrorLaws.onlineWeight_error` and `ErrorLaws.onlineAverage_error`
+as `roundoff` rules for the two iterators, at the configured values and, in absolute form, at the
+rounded reals and at native `Float32`. The rounded rules state that the allowed scores and values
+are on the grid. The native rules read native values through their binary32 imports, and since the
 native exponential is the host's `expf`, they take the analysis' contract of `expf` at the
 nonpositive arguments and `HostExpLaw` (there `expf` is finite, in $`[0, 1]` and one at zero) as
 premises. For the attention iterator, the rule fixes `round = id`: it covers weights kept in the
@@ -414,8 +416,8 @@ floats.
 
 # Transformer-Block Roundoff Bound
 
-Attention is one stage of a transformer block. Our
-{src "TorchLean/Verify/RuntimeApprox/TransformerBlock.lean"}[transformer-block bound] treats a
+Attention is one stage of a transformer block.
+{src "TorchLean/Verify/RuntimeApprox/TransformerBlock.lean"}[The transformer-block bound] treats a
 pre-normalization block over the reals: layer normalization, attention of every head over the keys
 of each token, an output projection and a residual sum, then a second layer normalization, a
 two-layer perceptron and a second residual sum. `Arithmetic.block` evaluates the same block with
@@ -484,7 +486,7 @@ onto a bounded grid and choose their own summation orders, so the theorem does n
 on configured IEEE floats the score and weight products replay a dot product exactly and round it
 once, which is not a fixed fold either.
 
-# Scope And Native-Kernel Boundary
+# Scope And Limitations
 
 The online-softmax theorems are statements about the Lean schedule: `onlineAverage` for one query
 and the weights of `Tensor.softmax` under `.online blocks`, in a configured IEEE format with

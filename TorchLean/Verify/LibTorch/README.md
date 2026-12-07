@@ -43,4 +43,7 @@ The tree gives `1` and the fold `0`.
 The buffers and FFI declarations these contracts describe are in
 [`TorchLean/CUDA/LibTorch`](../../CUDA/LibTorch/README.md), and
 [docs/TRUST_BOUNDARIES.md](../../../docs/TRUST_BOUNDARIES.md) lists what the native code is
-trusted for.
+trusted for. The guide's page [Float32 Soundness][guide] shows where the agreement hypothesis
+enters the binary32 proofs.
+
+[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Floating-Point-Arithmetic-and-Numerical-Analysis/Float32-Soundness/

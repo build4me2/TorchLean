@@ -1,16 +1,16 @@
 # Python binding
 
-This optional package lets `torchlean.compile` and `torchlean.verify` call the Lean IR checker
-inside Python, in place of the `verify` executable. It also returns Lean's op table
-(`_torchlean.op_table`, the JSON that `verify ir --op-table` writes), which the Python captures
-read. PyTorch or JAX runs and differentiates the model itself.
+This optional extension module, `_torchlean`, lets `torchlean.compile` and `torchlean.verify`
+call the Lean IR checker inside the Python process instead of running the `verify` executable. It
+also returns Lean's op table (`_torchlean.op_table`, the JSON that `verify ir --op-table` writes),
+which the Python captures read. PyTorch or JAX still runs and differentiates the model.
 
 ## Building it
 
 Use a virtual environment with CPython 3.14 or newer and a shared Python library, and a C
-compiler. Nerodia, the Python FFI the binding is written with, does not support free-threaded
-Python. The binding uses Lean 4.36.0 and TorchLean's CPU runtime from this checkout. From the
-TorchLean checkout, with that environment activated:
+compiler. [Nerodia](https://github.com/leanprover/nerodia), the Python FFI the binding is
+written with, does not support free-threaded Python. The binding uses Lean 4.36.0 and TorchLean's
+CPU runtime from this checkout. From the TorchLean checkout, with that environment activated:
 
 ```bash
 python -m pip install "setuptools>=82" setuptools-lean wheel

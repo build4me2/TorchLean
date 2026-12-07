@@ -10,7 +10,7 @@ public import TorchLean.NN.Layer
 public import TorchLean.NN.Functional
 
 /-!
-# TorchLean NN: Operator Layers
+# Operator layers
 
 `op o` is the parameter-free layer of one registered operator `o` with one value input, such as
 `op .square`, and `activation k` the layer of an activation kind, which `Activation.Kind.forward`

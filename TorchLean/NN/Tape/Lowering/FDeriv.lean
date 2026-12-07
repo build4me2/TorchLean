@@ -10,17 +10,17 @@ public import TorchLean.NN.Tape.RealGraph.FDeriv
 public import TorchLean.NN.Tape.Lowering.BackwardGraph
 
 /-!
-# Analytic upgrade of the runtime link: reverse mode computes `(fderiv eval)†`
+# The runtime reverse pass computes `(fderiv eval)†`
 
-Two developments meet in this file, both stated on the algebraic graphs
+This file combines two results, both stated on the algebraic graphs
 `Tape.GraphData α Δ Γ ss` (executable) and `Tape.Graph (α := α) Δ Γ ss` (proof-carrying), with
 contexts `TorchLean.TensorPack α Γ`.
 
-* The **runtime link** (`TorchLean.NN.Tape.Lowering.BackwardGraph`) proves that the
+* The runtime link (`TorchLean.NN.Tape.Lowering.BackwardGraph`) proves that the
   tape engine's dense reverse pass (`Tape.backwardDenseFrom`) agrees with the algebraic model's full
   backpropagation `backpropAllCtx`, over any commutative semiring carrier and an arbitrary
   non-differentiable environment `Δ`.
-* The **analytic tape model** (`TorchLean.NN.Tape.RealGraph.FDeriv`) proves that
+* The analytic tape model (`TorchLean.NN.Tape.RealGraph.FDeriv`) proves that
   reverse-mode accumulation computes the adjoint of the Fréchet derivative of the forward
   evaluation, at `α := ℝ` and a fixed environment `d : Δ`.
 
@@ -34,8 +34,8 @@ This file connects them:
   lemmas commute context vectorization with `cast`/`snoc`/`unsnoc`/`add`, so the `TensorPack`-level
   graph semantics coincide with the Euclidean `CtxVec` semantics (`GraphData.evalVec_flattenCtx`,
   `GraphData.jvpVec_flattenCtx`, `GraphData.backpropVec_flattenCtx`).
-* **The composed endpoints.** `backpropCtx_eq_fderiv` upgrades the algebraic backpropagation at `ℝ`
-  to the Fréchet-adjoint characterization. `backwardDenseFrom_eq_fderiv` combines it with the
+* **The composed endpoints.** `backpropCtx_eq_fderiv` identifies the algebraic backpropagation at
+  `ℝ` with the adjoint of the Fréchet derivative. `backwardDenseFrom_eq_fderiv` combines it with the
   runtime link: on a lowered graph at `α := ℝ`, the tape model's dense reverse pass succeeds with
   the full backpropagation context, whose input prefix is `(fderiv ℝ eval x)† seed`. Both theorems
   assume differentiability only at the actual execution point (`GraphData.FDerivCorrectAt`), which

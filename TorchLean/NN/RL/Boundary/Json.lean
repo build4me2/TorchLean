@@ -31,7 +31,7 @@ open Lean
 open Lean.Json
 
 /-!
-## JSON loading (one simple interchange format)
+## JSON loading
 
 The schema is small and easy to emit from Python:
 
@@ -51,8 +51,8 @@ The schema is small and easy to emit from Python:
 }
 ```
 
-The schema is one supported integration path, a practical “lowest common denominator” that is easy
-to diff and validate.
+The schema is one supported integration path. It is plain JSON, so a rollout file can be diffed
+and validated outside Lean.
 
 We wrote the schema by hand around the values of Gymnasium's `Env.step`
 (https://gymnasium.farama.org/api/env/), minus `info`, and `scripts/rl/gymnasium_server.py`

@@ -1,17 +1,16 @@
 // Native side of `TorchLean.Kernel.Arena.Device`. Lean packs the columns of an arena into two
-// blocks of little-endian words and proves that reading the blocks back gives the columns. Here we
-// keep the words block as int64 columns (the tag column, then each index column) and the scalar
-// block as float, double or byte columns in device memory, and return the same bytes on download.
-// A handle remembers the scalar storage, width and precision descriptor it was uploaded with and
-// refuses to be read with any other. A fold runs one generated row kernel per level, from the
+// blocks of little-endian words and proves that reading the blocks back gives the columns. This
+// file keeps the words block as int64 columns (the tag column, then each index column) and the
+// scalar block as float, double or byte columns in device memory, and returns the same bytes on
+// download. A handle records the scalar storage, width and precision descriptor it was uploaded
+// with, and a read with any other fails. A fold runs one generated row kernel per level, from the
 // deepest level up, each launch reading the results of the level below. An expansion builds the
 // levels of the calls of a hylomorphism from the roots down, with one generated row kernel for
 // the numbers of calls, a prefix sum, and one generated row kernel per slot of the calls. With
 // node kernels it builds the arena of the values of an unfold instead, one generated row kernel
-// per column of the nodes of a level. LibTorch
-// and CUDA failures, device out-of-memory included, come back as IO errors. Lean objects are
-// allocated by the Lean runtime, which aborts when the host is out of memory, as it does
-// everywhere else.
+// per column of the nodes of a level. LibTorch and CUDA failures, device out-of-memory included,
+// come back as IO errors. Lean objects are allocated by the Lean runtime, which aborts when the
+// host is out of memory, as it does everywhere else.
 #include "torchlean_libtorch.h"
 
 #include <cstring>

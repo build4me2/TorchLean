@@ -38,6 +38,7 @@ step-size hypothesis is missing.
 
 [docs/AUTOGRAD.md](../../../docs/AUTOGRAD.md) describes each tactic with examples: derivatives of
 every order, tensor-node and graph certificates, backward passes and convergence.
-The guide's page [Autograd Proofs][proofs] walks through the proofs.
+The guide's page [Autograd Proofs][proofs] proves derivatives with `autograd` and a backward pass
+with `op_deriv`.
 
-[proofs]: https://lean-dojo.github.io/TorchLean/blueprint/Verification-and-Certificates/Autograd-Proofs/
+[proofs]: https://lean-dojo.github.io/TorchLean/blueprint/Automatic-Differentiation/Autograd-Proofs/

@@ -27,8 +27,8 @@ last. A call that reads device data on the host, such as a download, or that cop
 between devices (`Buffer.toDevice`) is an island: a segment also ends there, and a later region
 launches the segment before the island, runs the island as usual, and goes on with the next
 segment. A call that disagrees (also by the device selected when it is made), or anything else that
-reaches the region (an export the replay does not know, a host read the replay does not know, a
-setting), makes the replay compute the current segment's calls so far eagerly from the log, with
+reaches the region (an export or a host read that the replay does not recognize, a setting),
+makes the replay compute the current segment's calls so far eagerly from the log, with
 this region's inputs and the earlier segments' results, give the handles it gave out those values,
 and the region goes on as usual. A replay that fails twice in a row stops. A replay keeps its
 graphs, its copies of the outside buffers and the device memory of its values until the last

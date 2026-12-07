@@ -443,7 +443,7 @@ inductive Op : List Port → List Port → Type where
   | leakyReLU {s : Shape} : Op [.value s, .frozen []] [.value s]
   /-- Softmax along `dim`. Torch's `_softmax_backward_data` reads the saved output, and
   `Tensor.softmaxBackward` recomputes it from the logits and centers `g` at a maximal logit first
-  (`Softmax.pivot`). The Jacobian `diag y - y yᵀ` is symmetric, so one map serves as the pullback
+  (`Softmax.pivot`). The Jacobian `diag y - y yᵀ` is symmetric, so one map is both the pullback
   and the forward-mode rule. -/
   | softmax {s : Shape} (dim : Fin s.rank) : Op [.value s] [.value s]
   /-- Log-softmax along `dim`. The pullback and the tangent read the output `y`, as torch's

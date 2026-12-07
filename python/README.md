@@ -1,9 +1,10 @@
 # The `torchlean` Python package
 
-This package brings a computation written for another framework into TorchLean's IR, where Lean
-checks its types, runs it with FloatLib arithmetic and proves properties of it. Install it from the
+This package imports a computation written in another framework into TorchLean's IR. Lean then
+checks the graph's structure and types, can run it and compare the result with the framework's
+outputs on the same inputs, and can export it as a Lean module for proofs. Install it from the
 checkout with `python -m pip install -e python` and build the checker once with
-`scripts/lake.sh build verify`; `TORCHLEAN_VERIFY` names another checker executable.
+`scripts/lake.sh build verify`. `TORCHLEAN_VERIFY` names another checker executable.
 
 | Module | What it reads |
 | --- | --- |
@@ -14,8 +15,10 @@ checkout with `python -m pip install -e python` and build the checker once with
 | `torchlean.onnx` | the static fragment of an ONNX model |
 | `torchlean.state` | a PyTorch `state_dict` |
 
-The [PyTorch guide](../TorchLean/NN/PyTorch/README.md) and the
-[JAX page](../home_page/examples/jaxpr/index.md) have worked examples.
+A comparison covers the inputs it ran on. It doesn't prove that the graph matches the Python
+program on every input. The [PyTorch guide](../TorchLean/NN/PyTorch/README.md) and the
+[JAX page](../home_page/examples/jaxpr/index.md) have worked examples, and
+[`docs/IR.md`](../docs/IR.md) describes the IR and its artifacts.
 
 ## StableHLO
 

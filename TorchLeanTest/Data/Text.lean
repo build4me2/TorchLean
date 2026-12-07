@@ -14,7 +14,7 @@ public import TorchLeanExamples.Verification.ODE.TextCursor
 public import TorchLeanTest.Harness
 
 /-!
-# Text Data Boundaries
+# Text data boundaries
 
 Regression checks for the one decimal parser and its users (CSV cells, CLI float flags and
 certificate numbers), the CSV final newline and the PPM writer. The decimal parser rounds once,

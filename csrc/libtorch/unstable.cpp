@@ -165,7 +165,8 @@ void reset_peak_stats(std::int32_t device) {
 }
 
 void record_stream(void* tensor, void* stream) {
-  // A handle of the Stable ABI points at an `at::Tensor` (torch's `tensor_handle_to_tensor_pointer`).
+  // A handle of the Stable ABI points at an `at::Tensor`
+  // (torch's `tensor_handle_to_tensor_pointer`).
   const auto& value = *static_cast<const at::Tensor*>(tensor);
   value.record_stream(c10::cuda::getStreamFromExternal(static_cast<device_stream>(stream),
                                                        value.device().index()));

@@ -62,10 +62,10 @@ kernel `Expr` within a depth of `4096`, and a tactic proof of `Fold.Case` relate
 step selected by the tag agrees with `f` on every layer. The proof evaluates the step by `dsimp`
 (`Expr.eval`, the reads of the environment and the binds of `Except`), then unfolds the equation,
 pulls `Except.ok` out of every `if` (`Fold.ite_ok`), and closes the goal by `rfl`, so that its cost
-is linear in the size of the case. Only a `match` on a `Bool` needs a case split. Evaluated by
-`simp` alone, the step met the scalar operations of the function in conversions that the kernel
-checked by unfolding the operations, `Float.add` to its bit model, 8 to 15 seconds for each case
-that adds.
+is linear in the size of the case. Only a `match` on a `Bool` needs a case split. When the step
+was evaluated by `simp` alone, the kernel checked the resulting conversions by unfolding the scalar
+operations of the function (`Float.add` to its bit model), which took 8 to 15 seconds for each
+case that adds.
 -/
 
 public section
@@ -163,7 +163,7 @@ private def recursiveHead (body : Lean.Expr) : TermElabM (Lean.Expr × Array Nam
   throwError "Fold.of: we unfolded the function nine times without reaching a recursive \
     definition or a definition by cases on the tree:{indentExpr body}"
 
-/-- Write `a > b` as `b < a` and `a ≥ b` as `b ≤ a`, the comparisons that `reify` knows. -/
+/-- Write `a > b` as `b < a` and `a ≥ b` as `b ≤ a`, the comparisons that `reify` accepts. -/
 private partial def flipComparisons (e : Lean.Expr) : Lean.Expr :=
   e.replace fun e =>
     if e.isAppOfArity ``GT.gt 4 || e.isAppOfArity ``GE.ge 4 then
@@ -174,7 +174,7 @@ private partial def flipComparisons (e : Lean.Expr) : Lean.Expr :=
     else none
 
 /-- Write a dependent `if` whose branches do not use the proof as an `if`, the form that `reify`
-knows. -/
+accepts. -/
 private partial def plainIte (e : Lean.Expr) : Lean.Expr :=
   e.replace fun e =>
     if e.isAppOfArity ``dite 5 then

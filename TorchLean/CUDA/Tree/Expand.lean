@@ -303,7 +303,7 @@ variable {m s : Nat} [Inhabited α]
 `scalar`, whose arithmetic `_native` requires to be the expansion's, and the rendered node kernels
 `nodes` of `nodeIndexSlots` index and `nodeScalarSlots` scalar columns, none for the levels of the
 calls. -/
--- `_native` ties the device's arithmetic to the expansion's; the body has no use for it, which is
+-- `_native` ties the device's arithmetic to the expansion's. The body does not use it, which is
 -- what unusedArguments reports.
 @[nolint unusedArguments]
 private def launch [scalar : Kernel.Scalar α] (E : Expansion α m s) (capacity : Nat)

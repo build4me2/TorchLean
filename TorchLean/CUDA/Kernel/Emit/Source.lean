@@ -148,7 +148,7 @@ theorem Guard.isAccepted_extentChecks (bound : UInt64) (need : Array UInt64) (si
 
 /-- Under the guard of a direct-read kernel, a thread below the logical count is below `bound`,
 and the reader that `hRead` describes is the checked reader of inputs at least as long as `need`
-asks. -/
+requires. -/
 theorem checked_of_isWithinExtents {α : Type} {read : Reader α} {bound : UInt64}
     {need : Array UInt64}
     {size : Nat → UInt64} {load : Nat → UInt64 → α}

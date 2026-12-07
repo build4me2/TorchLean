@@ -17,7 +17,7 @@ FloatLib owns the `MathFunctions` class of transcendental operations and its `Fl
 instances, and its elementary capability module imports real analysis. Files that name the class
 open it with `open FloatLib.Numerics (MathFunctions)`. This module supplies TorchLean's native
 binary32 instance of that class, compensated `log1p`/`expm1` formulas, and input-based sigmoid/tanh
-slopes and weighted pullbacks. It knows nothing about tensors, model composition or runtimes.
+slopes and weighted pullbacks. It does not depend on tensors, model composition or runtimes.
 
 Most formulas run their ordinary arithmetic through the checked operations of
 `QuotientArithmetic`. When an intermediate loses range, a rational expression is replayed over

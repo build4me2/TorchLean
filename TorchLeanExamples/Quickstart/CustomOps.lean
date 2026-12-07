@@ -13,7 +13,7 @@ public import TorchLean.NN.CLI.Trainer
 public import TorchLean.NN.Data.Dataset
 
 /-!
-# Quickstart: your own operators
+# Quickstart: Custom Operators
 
 `custom_op` declares an operator from its formula on one scalar (`TorchLean.NN.CustomOp`). This
 example declares softsign `x / (1 + |x|)` and the gate `x * y + x` of two arguments with its

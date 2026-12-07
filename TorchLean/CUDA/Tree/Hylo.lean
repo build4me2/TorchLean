@@ -48,7 +48,7 @@ both. It runs a hylomorphism only with a `Scalar` instance whose arithmetic is t
 (the premise `native`). The device is assumed to compute the arithmetic of the format of the
 instance, as every kernel of `Kernel.Launch` is, and the class relates it to the arithmetic of the
 instance (`Scalar.isHom_arithmetic`). `Hylo.run` uses the device when LibTorch and a usable
-device are present, and `Hylo.results` on the host otherwise or when the device gives up.
+device are present, and `Hylo.results` on the host otherwise or when the device run returns `none`.
 -/
 
 @[expose] public section

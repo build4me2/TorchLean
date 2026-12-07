@@ -5,10 +5,10 @@
 # device's runtime compiler and kernel launches (`device_check.py`), fetch Mathlib's build cache,
 # build the LibTorch bridge, build `gpu_checks` (`TorchLeanTest.GPU.Main`) and the modules it
 # imports with the examples' `torchlean`, run each check of `gpu_checks list` in its own process,
-# run each example of TL_MODELS on the device, and write the summary. Each
-# stage prints its time and leaves a marker in <work>/stages when it ends; a rerun, after the
-# container stopped say, starts at the first stage without one, so it loses at most the stage it
-# interrupted (Lake resumes an interrupted build at the modules it had not finished). The checks and
+# run each example of TL_MODELS on the device, and write the summary. Each stage prints its time
+# and leaves a marker in <work>/stages when it ends; a rerun, for example after the container
+# stopped, starts at the first stage without one, so it loses at most the stage it interrupted
+# (Lake resumes an interrupted build at the modules it had not finished). The checks and
 # the examples run again on every run and skip each name with a result. A new work directory has no
 # <work>/stages: with the results directory of an earlier run on the same GPUs copied to
 # <work>/results, it builds again and runs only the checks that results/checks.tsv does not list. A
@@ -213,8 +213,8 @@ stage_unpack() {
   rm -rf "$tree"
   tar -xzf "$tarball" -C "$work"
   cat "$tree/PACKED.txt"
-  # Each package unpacked here with its repository at the revision the manifest pins, wholly under
-  # its own `.git`, as `pack.sh` checked it before packing: Lake would otherwise fetch it, and a
+  # Check that each unpacked package has its repository at the revision the manifest pins, wholly
+  # under its own `.git`, as `pack.sh` checked before packing: otherwise Lake would fetch it, and a
   # repository read from elsewhere on the node is not the one packed.
   python3 - "$tree" <<< "$checker_source"
 }
@@ -462,8 +462,8 @@ PY
   echo "lease.sh: results in $work/results.tar.gz"
 }
 
-# The container runs as root while the unpacked tree belongs to the node's user; without this, git refuses
-# the packages ("dubious ownership") and Lake's cache fetch fails.
+# The container runs as root while the unpacked tree belongs to the node's user; without this, git
+# refuses the packages ("dubious ownership") and Lake's cache fetch fails.
 git config --global --add safe.directory '*'
 # Mathlib's cache decompresses with one thread per processor; on a 236-processor node the default
 # open-file limit runs out ("No file descriptors available").

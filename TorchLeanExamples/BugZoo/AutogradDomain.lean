@@ -20,15 +20,15 @@ public import TorchLean.Tensor.Layers.Softmax
 /-!
 # BugZoo: autograd domains before masks
 
-PyTorch's autograd notes document a sharp footgun. If a program computes $x/0$ and masks the bad
-value afterward, the forward loss can look masked while the backward graph contains the undefined
-division, and the documented example gives a `nan` gradient for the masked-out entry:
+PyTorch's autograd notes document the following pitfall. If a program computes $x/0$ and masks
+the bad value afterward, the forward loss can look masked while the backward graph contains the
+undefined division, and the documented example gives a `nan` gradient for the masked-out entry:
 
 https://docs.pytorch.org/docs/main/notes/autograd.html#division-by-zero-in-autograd
 
-What TorchLean offers here is a graph-level contract. The safe-domain choice is a spec node of
-its own: use `Op.safeDiv` in the recorded computation, then mask or weight the resulting tensor.
-Proofs and importers downstream can then see the protected division in the graph.
+TorchLean makes the safe-domain choice a graph-level contract, a spec node of its own: use
+`Op.safeDiv` in the recorded computation, then mask or weight the resulting tensor. Downstream
+proofs and importers then see the protected division in the graph.
 
 Here `Op.safeDiv` divides by `denominator + epsilon` and does not clamp the denominator away from
 zero, so a denominator equal to `-epsilon` makes that sum zero. The theorem unfolds the formula

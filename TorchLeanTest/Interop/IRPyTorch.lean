@@ -14,7 +14,7 @@ public import TorchLean.NN.Subprocess
 public import TorchLeanTest.Harness
 
 /-!
-# IRPyTorch Parity at Special Values
+# PyTorch parity of emitted modules at special values
 
 Runs the module that `TorchLean.PyTorch.emit` writes for SiLU and both GELU formulas in binary64 at
 `±∞`, `±0`, a NaN and four finite points. It compares the result with the graph's evaluation in

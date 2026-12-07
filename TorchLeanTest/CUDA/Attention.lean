@@ -20,9 +20,9 @@ public import TorchLean.NN.Trainer.Constructor
 public import TorchLean.NN.Trainer.Session
 
 /-!
-# CUDA Kernel Coverage: Multi-Head Attention
+# Multi-head attention on CUDA against the CPU tape
 
-Compares CPU eager tape vs CUDA eager tape for `multi_head_attention` (forward + backward).
+Compares the CPU and CUDA eager tapes on `multi_head_attention`, forward and backward.
 A NaN beside finite entries of a native score cotangent must request the host replay. A
 coefficient that the buffer format rounds to `0` or `∞` is refused before any native call. Over
 two heads, each head's scores, output and gradients are those of the head alone. Under the causal

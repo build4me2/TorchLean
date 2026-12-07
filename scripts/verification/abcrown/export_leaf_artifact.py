@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Export TorchLean alpha-beta-CROWN-style leaf artifacts.
 
-The script is the producer-side bridge for TorchLean's `abcrown_leaf_artifact_v0_1` checker. It
+This script writes the artifacts that TorchLean's `abcrown_leaf_artifact_v0_1` checker reads. It
 does not run alpha-beta-CROWN. It converts a small raw leaf/domain dump from an external verifier
 into the JSON schema read by:
 
@@ -374,9 +374,9 @@ def build_abcrown_leaf_artifact(
         leaves_value = _get_optional(top, LEAF_LIST_FIELDS, "top-level")
         if leaves_value is not _MISSING:
             # A dump that carries a domain list is a branch-and-bound run, even when the top
-            # level also carries x_L/x_U: those are the root box, which is what we want to read
-            # from there.  Checking the list first matters because alpha-beta-CROWN
-            # writes both, and the single-leaf reading would silently drop every domain.
+            # level also carries x_L/x_U, which are then read as the root box. alpha-beta-CROWN
+            # writes both, so the list is read first: the single-leaf reading would silently drop
+            # every domain.
             if not isinstance(leaves_value, list):
                 raise ArtifactExportError("top-level leaves/domains field must be a list")
             leaves_raw = [_as_object(item, f"leaf[{i}]") for i, item in enumerate(leaves_value)]

@@ -26,12 +26,12 @@ trips return every word, payloads included.
 points of `csrc/libtorch/tree.cpp`, `Arena.Handle.ofBlocks`, `Arena.Handle.sizes`,
 `Arena.Handle.words` and `Arena.Handle.scalars`. The handle keeps the level sizes it was made with,
 and a download and a fold read the levels by them, so no other partition can be given for its rows.
-They are trusted native code, and the tests check that a round trip
-through the device returns the same bytes. Builds without LibTorch link stubs that fail with an
-`IO` error. The type of a device arena records the `Scalar` instance its scalars were encoded
-with, so a download and a fold read them with the same encoding: only `Arena.upload` and the
-device expansions of `Tree.Expansion` make one. The native handle also keeps the storage and the
-full description of the precision, and refuses to be read with any other.
+The four entry points are trusted native code, and the tests check that a round trip through the
+device returns the same bytes. Builds without LibTorch link stubs that fail with an `IO` error.
+The type of a device arena records the `Scalar` instance its scalars were encoded with, so a
+download and a fold read them with the same encoding: only `Arena.upload` and the device
+expansions of `Tree.Expansion` make one. The native handle also keeps the storage and the full
+description of the precision, and a read with any other fails.
 -/
 
 @[expose] public section

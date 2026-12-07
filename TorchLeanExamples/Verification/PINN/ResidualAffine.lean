@@ -9,7 +9,7 @@ module
 public import TorchLean.Verify.CROWN.Op.ExecCROWN
 
 /-!
-# ResidualAffine
+# Affine Bounds for PDE Residuals
 
 Affine relaxations for assembling PDE residual bounds: CROWN bounds on the network output `u(x)`,
 from the box of every node (`crownOutputBoundsNodewise`) or from one objective

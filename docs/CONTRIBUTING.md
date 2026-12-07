@@ -4,14 +4,30 @@ I'm always happy to hear from people who want to contribute to TorchLean :) Smal
 operators, examples, runtime work, and clearer documentation are all welcome. If you're unsure
 where an idea fits, open an issue before putting a lot of work into it.
 
-Use the pinned Lean 4.36.0 toolchain and Mathlib, and keep each change focused. Paths are relative
-to the repository root. `lakefile.lean` requires FloatLib's `main` branch, and `lake-manifest.json`
-locks one of its commits. To update it, run `scripts/lake.sh update floatlib`, rebuild, test and
-lint, then commit the manifest with any fixes.
+Keep each change focused. Paths are relative to the repository root.
+
+## Toolchain and Dependencies
+
+Use the pinned Lean 4.36.0 toolchain and Mathlib. `lakefile.lean` requires FloatLib's `main`
+branch, and `lake-manifest.json` locks one of its commits. To update it, run
+`scripts/lake.sh update floatlib`, rebuild, test and lint, then commit the manifest with any fixes.
 
 The guide has its own manifest. After updating FloatLib, refresh its inherited dependencies with
 `TORCHLEAN_PACKAGE_ROOT="$PWD/home_page/blueprint" scripts/lake.sh update TorchLean` and check the
 guide build against the same revision.
+
+## Libraries
+
+Each library holds the modules of one directory:
+
+| Library | Contents |
+| --- | --- |
+| `TorchLean.Tensor` | Tensors, shapes, scalar formats, the operator table and its specifications, CPU kernels and proofs |
+| `TorchLean.CUDA` | The LibTorch bridge, the GPU kernel compiler and tree folds on the GPU |
+| `TorchLean.NN` | Autograd, runtimes, the application API, the operator IR, interoperability and proofs |
+| `TorchLean.Verify` | CROWN and IBP, certificates, roundoff proofs and LibTorch contracts |
+| `TorchLeanExamples` | Runnable examples, model commands and worked proofs |
+| `TorchLeanTest` | Test modules |
 
 ## Build and Check
 
@@ -21,21 +37,27 @@ scripts/lake.sh test
 scripts/lake.sh lint
 ```
 
+`scripts/lake.sh build` builds the four `TorchLean` libraries. After a change to the public API or
+to proofs, also run `scripts/lake.sh build TorchLeanExamples TorchLeanTest`. Large proofs may
+elaborate for a while without printing progress.
+
 CI (`.github/workflows/ci.yml`) runs these three commands on the CPU profile on pushes and pull
 requests to `main`. A newer push to `main` replaces a run still waiting, and a newer commit to a
-pull request cancels its running one. It has no GPU and no interoperability packages, so run the
-CUDA checks yourself before merging a runtime change.
+pull request cancels its running one. CI has no GPU and no interoperability packages, so run the
+GPU checks yourself before merging a runtime change.
 
 `scripts/lake.sh` needs Bash and Python 3.12 or later. It keeps separate `cpu`, `cuda-libtorch` and
-`rocm-libtorch` caches for each pinned toolchain and holds a checkout lock and a lock on the cache
-it builds, which plain `lake` doesn't take, so use the wrapper for every build when you switch
-profiles. Blueprint builds use the parent library's CPU cache through `.lake/build-cpu`, even after
-a CUDA build, and leave the parent's `.lake/build` alone. They hold the parent's checkout lock, so a
-guide build waits for a CUDA build of the same checkout, whatever symlinks its path is spelled
-through. A second worktree builds beside it.
+`rocm-libtorch` build caches for each pinned toolchain. It also holds a lock on the checkout and
+one on the cache it builds, which plain `lake` doesn't take, so use the wrapper for every build
+when you switch profiles. Builds of the guide and of the Python binding use the parent package's
+CPU cache through `.lake/build-cpu`, even after a CUDA build, and leave the parent's `.lake/build`
+alone. They hold the parent's checkout lock, so a guide build waits for a CUDA build of the same
+checkout, even when the two reach it through different symlinked paths. A build in a second
+worktree runs alongside.
 
-For GPU checks, select a CUDA-enabled LibTorch SDK of torch 2.13 or later and require a visible
-device:
+### GPU Checks
+
+Select a CUDA-enabled LibTorch SDK of torch 2.13 or later and require a visible device:
 
 ```bash
 export TORCHLEAN_LIBTORCH_HOME=/path/to/torch
@@ -51,34 +73,21 @@ devices `cuda`. We run the GPU checks on AMD with `gpu_checks`, a subset of the 
 native entry, run the checks of `gpu_checks list` and record the run in `Backend.Admission.runs`
 (`TorchLean/NN/Backend/Admission.lean`).
 
-The GPU implementation lives in `csrc/libtorch`. TorchLean owns the tape and calls ATen for each
-forward operation and its VJP. The
+The C++ side of the LibTorch bridge lives in `csrc/libtorch`. TorchLean owns the tape and calls
+ATen for each forward operation and its VJP. The
 [native build instructions](../scripts/README.md#libtorch-cuda-build) cover SDK selection and
 compiler requirements. The CPU checks don't exercise the GPU backend.
 
-Custom scalar computations go through the checked `Kernel` frontend and the runtime compiler (NVRTC,
-or hipRTC in a ROCm build) instead of ATen's operator catalogue. Its [reference](KERNEL.md) covers
-the supported source and precision, the derivatives, the tables and what is proved about the
-generated code.
+Custom scalar computations go through the checked `Kernel` frontend and the runtime compiler
+(NVRTC, or hipRTC in a ROCm build) instead of ATen's operator catalogue.
+[docs/KERNEL.md](KERNEL.md) covers the supported source and precision, the derivatives, the tables
+and what is proved about the generated code.
 
-Each library holds the modules of one directory:
-
-| Library | Contents |
-| --- | --- |
-| `TorchLean.Tensor` | Tensors, shapes, scalar formats, operator specifications, and proofs |
-| `TorchLean.CUDA` | The LibTorch bridge, the CUDA kernel compiler, and tree folds on the GPU |
-| `TorchLean.NN` | Autograd, runtimes, the application API, the operator IR, interop, and proofs |
-| `TorchLean.Verify` | CROWN and IBP, certificates, roundoff proofs, and LibTorch contracts |
-| `TorchLeanExamples` | Runnable examples, model commands, and worked proofs |
-| `TorchLeanTest` | Test modules |
-
-`scripts/lake.sh build` builds the four libraries. After a change to the public API or to proofs,
-also run `scripts/lake.sh build TorchLeanExamples TorchLeanTest`. Large proofs may elaborate for a
-while without printing progress.
+### Tests
 
 Express mathematical behavior with Lean's types and proofs. Run development checks, tactic
 experiments and broad input sweeps in scratch files outside the repository, and delete them
-afterwards. Keep a permanent test only for a specific numerical, parser, or CUDA/FFI gap not covered
+afterwards. Keep a permanent test only for a specific numerical, parser or GPU/FFI gap not covered
 by the proofs or the other tests. Prefer extending a focused check over adding another test module.
 Teaching examples belong in `TorchLeanExamples` and aren't copied into the test tree.
 
@@ -109,7 +118,7 @@ Keep fixtures small. Document external data requirements and record provenance i
 ## Module Boundaries
 
 Import the module that defines a declaration you use, not a parent module that imports it. The
-Torch runtime keeps its `Ops` interface (`TorchLean.NN.Ops`), `Session` internals and trainer
+runtime keeps its `Ops` interface (`TorchLean.NN.Ops`), `Session` internals and trainer
 contract (`TorchLean.NN.ScalarTrainer`) apart from backend construction
 (`TorchLean.NN.ScalarTrainer.Construction`). Keep `TorchLean.NN.Session.Config` free of
 typed-graph and operation imports. Eager operation files import the CPU and CUDA primitives they
@@ -140,24 +149,29 @@ which may have relied on a dependency arriving indirectly. Module structure foll
   module imports only modules of its own layer or of lower ones. `TorchLeanExamples` ranks above
   the four layers, and `TorchLeanTest` may import any library.
 
-The layering gate in `scripts/checks/dependency_audit.py` checks the first, second, and fourth
+The layering gate in `scripts/checks/dependency_audit.py` checks the first, second and fourth
 rules. It also checks Lake's glob ownership, where `@[extern]` declarations live and their
 agreement with the C sources, and the imports of the library check `scripts/checks/Library.lean`,
 which must reach every module of the libraries but the root modules of the executables.
-`scripts/lake.sh lint` builds the libraries and then runs the `torchlean_lint` executable, which
+`scripts/lake.sh lint` builds the six libraries and then runs the `torchlean_lint` executable, which
 runs `scripts/checks/repo_lint.py`, the gate, the LibTorch ABI check
 `scripts/checks/libtorch_abi.py` and the library check. The ABI check fails unless the LibTorch
 bridge's sources call exactly the ATen operators of
 [the trust boundaries](TRUST_BOUNDARIES.md#libtorch-stable-abi) and only C shims listed there. The
 library check runs the environment linters of Batteries and Mathlib over the modules under
 `TorchLean/`, and fails unless every theorem of the libraries depends on at most `propext`,
-`Classical.choice` and `Quot.sound`. Its coverage check fails unless every public operator
-specification and tape constructor under `TorchLean/` is registered with `#roundoff_coverage`,
-every operator of the table with a rule has its equation lemma and, when one of its ports holds the
-scalar and its rule has a rounding to bound (`Op.Rule.numerical`), a route analyzed for the
-configured scalar, the gradient of each value input of such an operator has a `derivative`
-certificate unless its rule's backward is a surrogate (`Op.Rule.surrogate`), and every `op_cert`
-certificate speaks about a route of its operator. Run the gate alone with:
+`Classical.choice` and `Quot.sound`. Its coverage check fails unless:
+
+- every public operator specification and tape constructor under `TorchLean/` is registered with
+  `#roundoff_coverage`;
+- every operator of the table with a rule has its equation lemma and, when one of its ports holds
+  the scalar and its rule has a rounding to bound (`Op.Rule.numerical`), a route analyzed for the
+  configured scalar;
+- the gradient of each value input of such an operator has a `derivative` certificate, unless its
+  rule's backward is a surrogate (`Op.Rule.surrogate`);
+- every `op_cert` certificate speaks about a route of its operator.
+
+Run the layering gate alone with:
 
 ```bash
 python3 scripts/checks/dependency_audit.py --fail-on-error
@@ -232,8 +246,7 @@ its arm.
 
 A runtime-only or verifier-only operation must say so in its documentation. Theorems, conditional
 contracts, checker acceptance and native execution carry different assumptions, set out in
-[trust boundaries](TRUST_BOUNDARIES.md). AI assistance is disclosed in
-[AI usage](#ai-usage-disclosure).
+[trust boundaries](TRUST_BOUNDARIES.md).
 
 ## Names and Proof Style
 
@@ -291,7 +304,9 @@ Lean file outside the repository.
 The build treats warnings as errors. Check an individual module with
 `scripts/lake.sh env lean -DwarningAsError=true TorchLean/NN/Path/To/File.lean`.
 
-- Relevant build, proof, numerical, and lint checks pass.
+Before you ask for review, check that:
+
+- Relevant build, proof, numerical and lint checks pass.
 - Temporary refactor tests and exploratory code are removed.
 - Public documentation matches the final implementation and states remaining assumptions.
 - Dataset and third-party provenance is recorded in `docs/THIRD_PARTY_NOTICES.md`.

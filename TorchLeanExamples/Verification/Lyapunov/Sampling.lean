@@ -15,7 +15,7 @@ public import TorchLean.Tensor.ConfiguredBinary
 
 Executable support for the all-in-Lean pipeline (`AllInLean.lean`).
 
-The pipeline executes “inside Lean” using `α = ExecFloat.Binary 8 23` (FloatLib's executable
+The pipeline executes inside Lean using `α = ExecFloat.Binary 8 23` (FloatLib's executable
 IEEE-754 binary32). To keep the workflow reproducible, we provide:
 - a deterministic sampler `UInt64 → (x ∈ [-rad, rad]^2)` that does not use `Float` anywhere, and
 - a simple clamp routine for keeping PGD samples inside the training box.

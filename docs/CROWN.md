@@ -4,6 +4,79 @@ This is the reference for `TorchLean/Verify/CROWN`, whose
 [README](../TorchLean/Verify/CROWN/README.md) has a first example. File names that do not start with
 `TorchLean/` are relative to `TorchLean/Verify/CROWN`.
 
+## Mathematical setting
+
+Let `G` be a graph of registered operators with a designated input node, and let `v_k(x)` be the
+flat value of node `k` in a successful real run of `G` at the input `x`. The input ranges over a box
+`𝒳 = {x : l ≤ x ≤ u}`, ordered coordinatewise. For a node `k`, a bound pass computes either a box
+`[ℓ_k, υ_k]` or a pair of affine forms in the input, such that for every `x ∈ 𝒳`
+
+```text
+ℓ_k ≤ v_k(x) ≤ υ_k        or        A_L x + c_L ≤ v_k(x) ≤ A_U x + c_U.
+```
+
+A verification property is a predicate on node values, and a bound pass establishes it from these
+bounds. For logits `v(x)` and an intended class `y`, local classification robustness on `𝒳` is
+`∀ x ∈ 𝒳, v(x)_y - v(x)_j > 0` for every `j ≠ y`, and it follows from a positive lower bound on each
+objective `(e_y - e_j)ᵀ v(x)`. The backward pass bounds such a matrix objective `C v_k(x)` directly
+(`Op.affineBounds?`, `Op.backwardObjectiveBox?`).
+
+**Interval bound propagation.** IBP (Gowal et al. 2018) computes the box of a node from the boxes of
+its inputs. For an affine layer `z = W x + b` on the box `[l, u]`,
+
+```text
+z_i ∈ [ Σ_j min(W_ij l_j, W_ij u_j) + b_i ,  Σ_j max(W_ij l_j, W_ij u_j) + b_i ],
+```
+
+which over `ℝ` is `[W⁺ l + W⁻ u + b, W⁺ u + W⁻ l + b]` with `W⁺ = max(W, 0)` and `W⁻ = min(W, 0)`
+entrywise (`IBP.matPos`, `IBP.matNeg`). `IBP.linear` computes the endpoint products, the lower ones
+rounded down and the upper ones rounded up by the endpoint operations of `BoundOps`, and sums them
+in the same directions. The transfers of the other operators are listed under
+[Tensor geometry](#tensor-geometry) and [`Op/` modules](#op-modules).
+
+**Backward CROWN.** For one objective row `c` at node `k`, the backward pass (the backward mode of
+Xu et al. 2020, Sec. 3.1) sweeps the graph in decreasing node order with an interval coefficient
+`λ_j` per node and a two-sided constant, starting from `λ_k = c`. Each rule trades a node's
+coefficient for coefficients of its inputs and a constant. Over `ℝ`, at `z = W x + b` with constant
+`W` and `b`, the coefficient `λ_z` becomes `Wᵀ λ_z` at `x` and adds `λ_zᵀ b` to the constant. At the
+input the sweep ends with an affine form `aᵀ x + d`, whose minimum over `𝒳` is `a⁺ᵀ l + a⁻ᵀ u + d`
+and whose maximum is `a⁺ᵀ u + a⁻ᵀ l + d` (`AffineBounds.evalOnBox`). In a product `x·y` with a point
+operand, the scaled coefficient passes to the other operand. Otherwise a term whose coefficient has
+one sign is replaced by a McCormick plane of the operand boxes (Shi et al. 2020, after McCormick
+1976): the lower plane `ly·x + lx·y - lx·ly` or the upper plane `uy·x + lx·y - lx·uy`, chosen by
+direction and sign. A term whose coefficient interval contains both signs is bounded by the product
+of the operand boxes. The backward rules relax no activation. A ReLU, a layer norm, a softmax, a
+constant and every other operator without a coefficient rule, apart from those that end the sweep
+(gather, scatter, pad, flip, contraction, log-softmax, the cumulative and sorting operators and
+custom operators), discharge their coefficient against the node's interval box: the term `λ_jᵀ v_j`
+is replaced by its bound over `[ℓ_j, υ_j]`. `Op.outputBoxCROWN?` is the combination that Xu et al.
+call IBP+Backward: `Op.runIBP` gives every intermediate box, and one query runs at the output.
+Coefficients and constants are rounded outward through `BoundOps`.
+
+**Forward α-CROWN.** The forward pass (Xu et al. 2020, Algorithm 1, with the ReLU lines of α-CROWN,
+Xu et al. 2021) gives each node affine lower and upper forms in the input from the forms of its
+inputs. A ReLU reads its pre-activation box `[l, u]` from the interval table. Its lower line
+`ReLU.alphaRelaxLowerScalar` is `α x` with a slope `α ∈ [0, 1]` when `l ≤ 0 < u`. Its upper line is
+the triangle relaxation `ReLU.relaxUpperScalar`. Both are the identity when `l > 0` and zero when
+`u ≤ 0`, and otherwise the upper line is the chord through `(l, 0)` and `(u, u)`, `s (x - l)` with
+`s = u / (u - l)`. `ReLU.relaxUpperScalar_sound` proves the upper line over `ℝ`. A ReLU phase that
+the interval box proves fixes a neuron's relaxation instead. A certificate supplies the slopes, a
+ReLU whose slopes are not a vector of its width in `[0, 1]` gets no forms (`ReLU.slopes?`), and
+`Op.runAlphaCROWN` takes CROWN's adaptive slope `ReLU.defaultAlphaVector`, `1` when `u > -l` and `0`
+otherwise. TorchLean does not optimize the slopes. The forward rules reassociate the scalar's own
+arithmetic, so the pass runs only at an ordered field with `LawfulContext α`.
+
+**Soundness.** Each pass has an enclosure theorem about successful real runs of the graph:
+`Op.Directed.encloses_of_run` for interval propagation and
+`CROWN.BoundRun.outputBox_encloses_of_run` (with its siblings) for the backward queries, both at
+every scalar with lawful endpoint operations, and `Op.Alpha.encloses_of_run` for the forward pass at
+`ℝ`. Their premises are that the seed boxes or the interval table enclose the run, for the rounded
+passes that the payload of the real run holds the reals of the rounded constants, and for the
+forward pass that the designated input's value is the input point. A bound therefore holds at every
+input of the box for the graph it was computed on. It says nothing about a source model that no
+theorem relates to that graph, or about a native execution. The theorems and their premises are
+listed file by file under [`Op/` modules](#op-modules).
+
 ## Files
 
 The root module `TorchLean.Verify.CROWN` (`TorchLean/Verify/CROWN.lean`) holds
@@ -60,24 +133,22 @@ the CROWN linear rule (`AffineBounds.linear`) uses.
    the bit-level `ExecFloat.Binary 8 23` and rejects complex arithmetic.
 10. `Widget.lean`: the infoview panels `#crown_view` and `#bounds_tightness_view`.
 
-## Bound Computation And Proofs
+## Scope of a claim
 
-CROWN-style code has three distinct jobs:
+The code under `TorchLean/Verify/CROWN` does three things:
 
-- represent bounds and affine relaxations,
-- compute or check transfer rules over supported operators,
-- prove that accepted bounds imply a semantic property of the graph or model.
+- it represents bounds and affine relaxations,
+- it computes or checks transfer rules over the supported operators,
+- it proves that accepted bounds imply a semantic property of the graph or model.
 
-Theorem coverage differs between passes. The proof files name the fragments with Lean support,
-and outside them the executable workflows and JSON checkers serve as diagnostics or artifact
-checks. When writing a claim, cite the strongest support available: a runtime report, a checked
-certificate, a transfer-rule assumption or a theorem.
+Theorem coverage differs between passes. The proof files name the fragments with Lean support.
+Outside them, the executable workflows and JSON checkers are diagnostics or artifact checks. A
+claim should cite the strongest support available: a runtime report, a checked certificate, a
+transfer-rule assumption or a theorem.
 
 Support depends on the IR operation, tensor geometry, parameter payload and scalar backend, and a
 model that builds or lowers may get no box from a pass. The guide's page [Neural Network
 Verification][guide] states the theorem fragments and their premises. Runtime support is broader.
-
-## Claim Shapes
 
 The same graph supports several levels of claim, and a claim should say which one it makes.
 
@@ -97,7 +168,7 @@ of a branch-and-bound run, each with its box, lower bounds, thresholds and an op
 index and margin. A claim about the network also needs provenance for the external run that
 produced the leaves.
 
-## Bound Passes And Proofs
+## Bound passes on operator graphs
 
 The passes run on graphs of registered operators (`IR.Graph`). A lowered model reaches them as the
 lowered graph that `IR.lowerForward` returns (`IR.LoweredGraph`), and a loaded artifact of format
@@ -161,6 +232,8 @@ otherwise the normalized axes must hold at least one coordinate. The elementwise
 (`mapMinmax`, which sigmoid and tanh use, and `midpoint`, which sine and cosine use) apply the same
 scalar formula at every coordinate and keep the input shape.
 
+### Convolution and LayerNorm
+
 A convolution node (`Op.conv`) in any layout is bounded in PyTorch's layout: its input box and
 kernel are permuted into the order of the positions of its dimension numbers, and the result is
 permuted back (`Op.permuteBox?`, `Tensor.convBias_atPositions` in
@@ -209,6 +282,8 @@ certificate's soundness (`Op.encloses_of_certFixpoint`) and of `Op.Directed.encl
 directed sum and count of the mean, encloses `Tensor.layerNorm` under the endpoint and nonlinear
 operation laws, with zero and one interpreted exactly.
 
+### Endpoint arithmetic
+
 `BoundOps` holds the executable lower and upper operations, and `LawfulBoundOps` reads their
 endpoints as real numbers and proves each lower result below the exact operation and each upper
 result above it. An enclosure lemma needs both, since executable operations alone prove nothing.
@@ -256,6 +331,8 @@ Softmax can use the coarse coordinate ranges of the geometry table on either bac
 backend also leaves sigmoid and tanh unresolved, and the `ieee` backend bounds sigmoid by `[0, 1]`
 and tanh by `[-1, 1]`, their global codomain bounds.
 
+### The backward pass and the soundness theorems
+
 `Op.outputBoxCROWN?` runs the backward pass on every backend. At a node without a coefficient
 rule, such as ReLU, layer norm, softmax or MSE loss, the pass bounds its active objective against
 the node's IBP box and propagates no coefficients to the parents. Binary products take their
@@ -269,12 +346,14 @@ The backward sweep uses no per-neuron ReLU slopes, since the α slopes belong to
 Relating a rounded result to a separate native execution also needs the finite-precision bridge
 of [`TorchLean/Verify/RuntimeApprox`](../TorchLean/Verify/RuntimeApprox/README.md).
 
-Use this split when adding operators:
+### Adding an operator
+
+An operator is added to the passes in four steps:
 
 1. Add the executable interval/affine transfer rule.
 2. State the shape and payload assumptions it needs.
-3. Add or extend the proof layer soundness theorem when the operator supports formal
-   graph-certificate claims.
+3. Add or extend its soundness theorem when the operator is to support graph-certificate
+   claims.
 4. Add a small verifier example or fixture if the rule is exposed through `lake exe verify`.
 
 ### Certificate acceptance
@@ -376,11 +455,12 @@ every verdict and the path it uses.
   (`Op.Directed.layerNormBox?_encloses`, `Op.Directed.layerNormRange_encloses`).
 - `Op/Alpha.lean`: the forward pass (`Op.alphaStep?`) at `ℝ`. Every affine bound it gives a node
   encloses, at the input point, the node's flat value in a successful real run
-  (`Op.Alpha.encloses_of_run`). The theorem assumes that the interval table encloses the run, that
-  the designated input's value is the point and that the slopes lie in `[0, 1]`.
+  (`Op.Alpha.encloses_of_run`). The theorem assumes that the interval table encloses the run and
+  that the designated input's value is the point. The slopes need no premise: a ReLU whose slopes
+  are not a vector of its width in `[0, 1]` gets no forms (`ReLU.slopes?`).
   `CROWN.Op.alphaRule?_encloses` is the rule of one node, and `CROWN.Op.runAlphaCROWN_encloses`
   covers the engine's own table. `FlatBox/Affine/Real.lean` holds the real relaxation lemmas the
-  alpha-CROWN and phased alpha-CROWN proofs share (the sign-split linear rule, the ReLU and phase
+  α-CROWN and phased α-CROWN proofs share (the sign-split linear rule, the ReLU and phase
   relaxations) and the reading of affine bounds at an input point (`EnclosesAtInput`).
 - `Op/ExecCROWN.lean`: CROWN on graphs of registered operators from an interval table. The backward
   pass (`Op.backwardObjective?`, `Op.affineBounds?`, `Op.nodeBounds?`, `Op.outputBoxCROWN?`,
@@ -409,7 +489,8 @@ every verdict and the path it uses.
   ReLU slopes and phases, and bounds such a sum by its 0/1 fiber matrix (`Op.sumMatrix`). It
   reassociates the scalar's own arithmetic, so `Op.runAlphaCROWN` and `Op.outputBoxAlphaCROWN?` ask
   for an ordered field with the evidence `LawfulContext α`, which no rounded scalar has. The
-  verification API's `alphaCROWN` algorithm runs `Op.outputBoxCROWN?`, and its report names `crown`.
+  verification API's `alphaCROWN` algorithm runs `Op.outputBoxCROWN?`, and its report records the
+  algorithm `crown`, printed `CROWN`.
 - `Op/Backward.lean`, `Op/BackwardProduct.lean`: the backward pass of `Op/ExecCROWN.lean` at a
   scalar with lawful endpoint operations. The theorems hold at a supplied
   real point of the graph (`CROWN.Op.GraphPoint`) at which every operator node satisfies its real
@@ -468,7 +549,7 @@ In `FlatBox/Refinement.lean`, `Graph.Refinement.splitAt_covers` proves that ever
 parent box belongs to at least one child. The enclosure procedure also needs sound transfer rules:
 subdivision proves nothing about rounded LayerNorm or other backend operations.
 
-## Infoview Panels
+## Infoview panels
 
 The panels of `Widget.lean` show CROWN and IBP bound propagation over a graph of registered
 operators (`IR.Graph`): which nodes got bounds, the shapes and flattened dimensions the
@@ -484,4 +565,21 @@ Import `TorchLean.Verify.CROWN.Widget`. The [widget
 gallery](../TorchLeanExamples/DeepDives/WidgetGallery.lean) runs both commands on a small
 graph.
 
-[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Verification-and-Certificates/Neural-Network-Verification/
+## References
+
+- Gowal, Dvijotham, Stanforth, Bunel, Qin, Uesato, Arandjelović, Mann and Kohli (2018), "On the
+  Effectiveness of Interval Bound Propagation for Training Verifiably Robust Models",
+  arXiv:1810.12715.
+- Zhang, Weng, Chen, Hsieh and Daniel (2018), "Efficient Neural Network Robustness Certification
+  with General Activation Functions", NeurIPS 2018, arXiv:1811.00866.
+- Xu, Shi, Zhang, Wang, Chang, Huang, Kailkhura, Lin and Hsieh (2020), "Automatic Perturbation
+  Analysis for Scalable Certified Robustness and Beyond", NeurIPS 2020, arXiv:2002.12920.
+- Xu, Zhang, Wang, Wang, Jana, Lin and Hsieh (2021), "Fast and Complete: Enabling Complete Neural
+  Network Verification with Rapid and Massively Parallel Incomplete Verifiers", ICLR 2021,
+  arXiv:2011.13824.
+- Shi, Zhang, Chang, Huang and Hsieh (2020), "Robustness Verification for Transformers", ICLR 2020,
+  arXiv:2002.06622.
+- McCormick (1976), "Computability of global solutions to factorable nonconvex programs: Part I.
+  Convex underestimating problems", Mathematical Programming 10(1), 147-175, doi:10.1007/BF01580665.
+
+[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Formal-Verification-and-Certificates/Neural-Network-Verification/

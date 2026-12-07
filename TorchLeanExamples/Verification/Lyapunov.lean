@@ -11,7 +11,7 @@ public import Mathlib.Data.Nat.Factorial.DoubleFactorial
 public import TorchLean.NN.Functional
 
 /-!
-# TwoStage Core
+# Neural Lyapunov Model and Loss
 
 Shared core of the TwoStage neural-controller and neural-Lyapunov workflow in this directory
 (`TorchLeanExamples/Verification/Lyapunov/`). The workflow is the all-in-Lean pipeline (iii) of

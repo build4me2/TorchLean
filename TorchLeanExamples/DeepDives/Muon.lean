@@ -10,7 +10,7 @@ public import TorchLean.NN.Optimizer.Muon.QR
 public import TorchLean.Tensor.Literal
 
 /-!
-# What a Muon Step Certificate Says
+# Muon Step Certificates
 
 A Muon update first forms a momentum buffer, then chooses a matrix direction `Q`, and finally
 updates parameters by `P' = P - lr * Q`. An **exact step certificate** proves that the

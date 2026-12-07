@@ -11,7 +11,7 @@ public import TorchLeanTest.Harness.Gradient
 public import TorchLean.NN.Tape.CPU
 
 /-!
-# CUDA Runtime Test Utils
+# CUDA runtime test helpers
 
 Helpers for the CUDA kernel-coverage tests. They compare results of the CPU eager tape
 (`Tape` over `Float`) with those of the CUDA eager tape

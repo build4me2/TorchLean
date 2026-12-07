@@ -33,12 +33,12 @@ node ids differ from their positions among the parents of the node:
 `clamp` is checked in eight forms, frozen and tensor bounds, one or both, at both ties, with the
 input at a bound in some entries.
 
-`checkAdmission` checks `Backend.Admission`: the MI355X run of HIP 7.2 with torch 2.13.0 refuses
-LibTorch's cross-entropy and names the check that failed, the A100 run of CUDA 13.0 refuses
-nothing, an unrecorded HIP release takes the refusals of HIP's runs, the linked backend gets the
-refusals of its run or, unrecorded, of its runtime's runs (`Backend.Admission.current`), so these
-checks run on a backend before its run is recorded, and a CUDA session with HIP 7.2's refusals fails
-to select cross-entropy with the check named.
+`checkAdmission` checks `Backend.Admission`: neither recorded run, the MI355X run of HIP 7.2 and
+the A100 run of CUDA 13.0, both with torch 2.13.0, refuses a LibTorch capsule; an unrecorded HIP
+release takes the refusals of HIP's runs; the linked backend gets the refusals of its run or,
+unrecorded, of its runtime's runs (`Backend.Admission.current`), so these checks run on a backend
+before its run is recorded; and a CUDA session given a refusal of cross-entropy's capsule fails to
+select it, with the check named.
 
 `run.checkCount` checks that a kernel at a shape of `2 ^ 64 + 1` elements is refused on an input of
 one element, whose launch count once wrapped to one.

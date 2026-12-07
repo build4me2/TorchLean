@@ -18,9 +18,9 @@ boundary bugs across real serving stacks:
 
 https://arxiv.org/abs/2506.09713
 
-TorchLean does not model every production RoPE kernel. What it can do is make the position
-schedule a tensor that Lean can inspect. A KV-cache or decode importer should hand over that
-schedule and never infer positions from ambient mutable state.
+TorchLean does not model every production RoPE kernel. It represents the position schedule as a
+tensor that Lean can inspect. A KV-cache or decode importer should hand over that schedule and
+never infer positions from ambient mutable state.
 -/
 
 @[expose] public section

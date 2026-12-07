@@ -15,7 +15,7 @@ public import TorchLean.NN.Widget.Tensor
 import ProofWidgets.Component.HtmlDisplay
 
 /-!
-# Autograd
+# Autograd panels
 
 Infoview panels for the tapes and gradients of TorchLean's eager-mode autograd:
 

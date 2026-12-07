@@ -64,7 +64,7 @@ namespace TorchLeanExamples.Reveal.Order
 open TorchLean TorchLean.Reveal TorchLean.LibTorch
 open TorchLean.Tensor (ReduceOrder)
 
-/-- What the command line asks for. -/
+/-- The options parsed from the command line. -/
 structure Options where
   /-- The counts of entries. -/
   counts : List Nat := [List.range' 1 64, [100, 127, 128, 129, 256, 1000, 1024, 4096]].flatten

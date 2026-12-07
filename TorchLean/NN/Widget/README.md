@@ -41,5 +41,7 @@ checking a model.
 ## Documentation
 
 The [widget gallery](../../../TorchLeanExamples/DeepDives/WidgetGallery.lean) shows the commands
-on small examples. The CROWN and IBP panels are in
-[`TorchLean/Verify/CROWN`](../../Verify/CROWN/README.md).
+on small examples, and the guide's page [Widgets][guide] explains how to use them. The CROWN and
+IBP panels are in [`TorchLean/Verify/CROWN`](../../Verify/CROWN/README.md).
+
+[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Modern-Architectures-and-Applications/Widgets/

@@ -12,14 +12,13 @@ public import TorchLean.Tensor.OfFn
 /-!
 # Algorithmic stability (learning theory)
 
-The definitions here are a small, reusable vocabulary for algorithmic stability: datasets as
-tensors, replace-one and remove-one perturbations, empirical error, deterministic replace-one
-uniform stability (`UniformStableReplace`) and IID sampling of datasets. The stability definition
-is the standard inequality of the literature, at each test point.
+This module defines the basic objects of algorithmic stability: datasets as tensors, replace-one
+and remove-one perturbations, empirical error, deterministic replace-one uniform stability
+(`UniformStableReplace`) and IID sampling of datasets. The stability definition is the standard
+inequality of the literature, at each test point.
 
-The definitions commit to no particular hypothesis-class structure. Stability serves classical ERM
-analyses and modern training procedures alike, and the right ambient structure depends on the
-application.
+The definitions assume no structure on the hypothesis class, since the appropriate structure
+depends on the learning algorithm under study.
 
 ## Scope and design notes
 
@@ -47,8 +46,7 @@ For sampling, we assume `[MeasurableSpace Z]` and use mathlib's `ProbabilityMeas
 
 ## References
 
-Algorithmic stability is a standard toolbox for generalization bounds. Classic and modern
-references include:
+Algorithmic stability is a standard method for proving generalization bounds. References:
 
 - Bousquet & Elisseeff (2002), “Stability and Generalization”.
 - Shalev-Shwartz et al. (2010), “Learnability, Stability and Uniform Convergence”.

@@ -1,8 +1,8 @@
 # `TorchLean/NN/Optimizer`
 
-The optimizer updates and the proofs about them. `Update.lean` writes SGD, momentum SGD, AdaGrad,
+The optimizer updates and the proofs about them. `Update.lean` defines SGD, momentum SGD, AdaGrad,
 RMSProp, Adam, AdamW, Adadelta, GaLore-style projected SGD and Muon as pure functions on
-`Tensor α s`, and `SOAP.lean` writes SOAP. Each update returns the next state and parameters.
+`Tensor α s`, and `SOAP.lean` defines SOAP. Each update returns the next state and parameters.
 
 ## An example
 
@@ -38,16 +38,17 @@ The proofs:
 - `TensorOptimizer.lean`: the laws of a stream of steps, and
   `optim.GaLore.update_parameters_eq_sgd`, which says that projected SGD with the identity
   projector is SGD.
-- `SOAP/Rotation.lean`: SOAP's bases stay orthogonal, and after its first step, without weight
-  decay, its step in the basis it stepped in is Adam's.
+- `SOAP/Rotation.lean`: over `ℝ`, SOAP's bases stay orthogonal, and after its first step, with
+  zero weight decay, its new parameters rotated into its basis are Adam's update of the rotated
+  parameters and gradient (`rotate_update_parameters`).
 - `Muon.lean` and `Muon/`: what an orthogonalization backend of Muon must satisfy, the
   Newton-Schulz and QR backends that meet it, and that a Muon step commutes with orthogonal changes
   of a layer's bases.
 
 ## Documentation
 
-The guide's chapter "Optimization Theory", in [Verification and Certificates][guide], says when
-the updates make progress. The docstrings of `Update.lean` and `Muon.lean` give each update's
-equation and each backend's contract.
+The guide's page [Optimization Theory][guide] covers the update equations, the Muon and GaLore
+contracts and the convergence of gradient descent. The docstrings of `Update.lean` and `Muon.lean`
+give each update's equation and each backend's contract.
 
-[guide]: https://lean-dojo.github.io/TorchLean/blueprint/
+[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Mathematical-Foundations-of-Machine-Learning/Optimization-Theory/

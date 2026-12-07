@@ -553,8 +553,8 @@ def Tensor.logCoshLossBackward {s : Shape} (predicted : Tensor α s) (target : T
 
 /--
 Binary cross-entropy of one predicted probability against its target, with `predicted` clipped
-into `[epsilon, 1 - epsilon]` so that no logarithm sees zero. It is the formula behind PyTorch's
-`BCELoss`, which takes `predicted` as a probability:
+into `[epsilon, 1 - epsilon]` so that no logarithm is taken at zero. It is the formula behind
+PyTorch's `BCELoss`, which takes `predicted` as a probability:
 
 $$
 \operatorname{BCE}(p,y)

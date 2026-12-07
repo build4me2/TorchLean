@@ -60,7 +60,7 @@ probe puts units at one run, and the label is `n` minus the units counted over t
   is `t` with its leaves from `n` on removed, so the fold is revealed as that tree without the
   leaves of the start value, up to the order of children. For any other `t` the order's tree is
   the start value beside a left fold of the entries, and the probes reveal that left fold. The
-  start value adds zero units to every probe, so no probe sees where it enters, or that it enters
+  start value adds zero units to every probe, so no probe detects where it enters, or that it enters
   more than once: the revealed tree may be shallower than the order's.
 - `Probe.check`: whether every probe counts, run by run, the units outside the meet that a
   revealed tree gives its two entries, a node of more than two children counting as one meet.

@@ -76,8 +76,8 @@ one-hot conversion. The resulting sample shape is part of `Data.Dataset input ta
 ## Documentation
 
 [`TorchLean/NN/Data`](../../TorchLean/NN/Data/README.md) describes the data API and its source
-types, and the guide's [data chapter][data] walks from files to typed minibatches. Public datasets
+types, and the guide's [data page][data] walks from files to typed minibatches. Public datasets
 and third-party artifacts are listed in
 [docs/THIRD_PARTY_NOTICES.md](../../docs/THIRD_PARTY_NOTICES.md).
 
-[data]: https://lean-dojo.github.io/TorchLean/blueprint/Building-Models/From-Files-To-Typed-Minibatches/
+[data]: https://lean-dojo.github.io/TorchLean/blueprint/Machine-Learning-and-Training/Data-and-Loaders/

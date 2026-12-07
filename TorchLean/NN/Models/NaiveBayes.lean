@@ -31,15 +31,13 @@ References:
   `_update_class_log_prior` in `sklearn/naive_bayes.py`.
   https://scikit-learn.org/1.9/modules/naive_bayes.html
 
-## What "training" means here
+## Fitting and inference
 
-Naive Bayes is a *counting* model: training collects label and feature counts from the dataset.
-The API keeps fitting and inference separate, so examples can show where counts are learned and
-where predictions are made.
-
-The API has a `fit` step that produces a `NaiveBayes`, plus:
-- `predict` for inference using the fitted counts
-- `negLogLikelihood` as a standard training objective (useful for evaluation/comparison)
+Naive Bayes is a counting model: `fit` collects label and feature counts from a dataset and
+returns a `NaiveBayes`. Inference on the fitted model is separate:
+- `predict` returns the label with the highest score under the fitted counts,
+- `negLogLikelihood` sums the conditional loss `-log P(y | x)` over a dataset, for evaluation and
+  comparison.
 
 ## Implementation status
 

@@ -1,13 +1,14 @@
 # `TorchLean/CUDA/Kernel`
 
-The compiler behind custom tensor computations. `Program.of` recognizes a supported Lean scalar
-function while Lean elaborates it, keeps the function with a typed expression and a proof that the
-two agree, and lowers the expression to CUDA source, which NVRTC (on NVIDIA) or hipRTC (on AMD)
-compiles at run time.
+The compiler for custom tensor computations. `Program.of` recognizes a supported Lean scalar
+function during elaboration and returns a `Program`: the function, a typed kernel expression and a
+kernel-checked proof that the two agree at every output index. The expression is lowered to CUDA
+source, which NVRTC (on NVIDIA) or hipRTC (on AMD) compiles at run time. Unsupported functions
+are rejected during elaboration.
 
 ## An example
 
-A program's gradient is another program, so a custom operation gets its derivative without a
+The gradient of a program is another program, so a custom operation gets its derivative without a
 hand-written backward pass:
 
 ```lean
@@ -28,15 +29,21 @@ def gradientInA (a b cot : Tensor Float32 [16]) : IO (Tensor Float32 [16]) :=
   (quotient.gradient 2 0 16).run (.cons a (.cons b (.cons cot .nil))) [16]
 ```
 
-At `a = -2`, `b = 2` and a cotangent of one, the entry of `gradientInA` is `-0.24000001`, and the
-real gradient is `b (1 - a²) / (a² + 1)² = -0.24`. Read as reals, the gradient kernels of a
-program compute the adjoint of the derivative of its map at every length, at every point near
-which its outputs evaluate and where its expression is `Regular`, with no zero divisor and no tie
-in a comparison (`Expr.map_gradient_eq_adjoint_withInputs` in `Map.lean`). The divisor `a² + 1` of
-`quotient` is never zero, and the adjoint for `(a, b) ↦ a b / (a² + 1)` is `b (1 - a²) / (a² + 1)²`
-in input 0 and `a / (a² + 1)` in input 1 times the cotangent
-(`adjoint_fderiv_mul_div_mul_self_add_one_apply`). `run` takes `(device := .cuda)` to run the same
-program on the GPU.
+When every entry of `a` is `-2`, of `b` is `2` and of `cot` is `1`, every entry of the result of
+`gradientInA` is `-0.24000001` in `Float32`, and the exact derivative is
+`b (1 - a²) / (a² + 1)² = -0.24`. `run` takes
+`(device := .cuda)` to run the same program on the GPU.
+
+`Expr.map_gradient_eq_adjoint_withInputs` in `Map.lean` concerns the real-arithmetic reading of a
+program, with its constants read as reals by a map that keeps `0` and `1`. Suppose that near the
+point the outputs are the entries of a map `F`, and that the expression is `Regular` there: no
+division by zero, and no tie in a comparison unless both operands are constant. Then `F` is
+differentiable at the point, and for any number of outputs the gradient kernel of each input
+computes the corresponding block of the adjoint of the derivative applied to the cotangent. The
+divisor `a² + 1` of `quotient` is never zero, and `adjoint_fderiv_mul_div_mul_self_add_one_apply`
+computes the adjoint for `(a, b) ↦ a b / (a² + 1)`: `b (1 - a²) / (a² + 1)²` times the cotangent
+in input 0 and `a / (a² + 1)` times the cotangent in input 1. These theorems concern real
+arithmetic and say nothing about the rounding of a `Float32` run.
 
 ## Building and using it
 
@@ -47,10 +54,10 @@ or `-Krocm=true` links the runtime compilation. The modules:
 - `Program.lean` and `Expr.lean`: a program, its typed expression and the proof that they agree.
 - `Target.lean`, `Emit.lean` and `Emit/`: the lowering to CUDA source and its proofs.
   `Thread.lean` and `Block.lean` describe kernels that compute several outputs per thread or
-  share values across a block.
+  share values across a thread block.
 - `Launch.lean`: a generated kernel in a scalar format, run from host bytes or on resident buffers.
-- `Scalar.lean`: the scalar encodings, and `Raw.lean`: scalars held as their words, NaN payloads
-  included.
+- `Scalar.lean`: the scalar encodings, and `Raw.lean`: scalars held as their bit patterns, NaN
+  payloads included.
 - `Tangent.lean`, `Gradient.lean` and `Map.lean`: the derivative programs and their proofs.
 - `Table.lean`: unary functions computed inside a kernel by checked table searches.
 - `Matmul.lean` and `Matmul/`: the reproducible matrix product as a kernel.
@@ -60,8 +67,10 @@ and recursion over trees is in [`TorchLean/CUDA/Tree`](../Tree/README.md).
 
 ## Documentation
 
-[docs/KERNEL.md](../../../docs/KERNEL.md) describes the precision and the source the compiler
-accepts, the derivatives, the tables, and what is proved about the generated kernels. The site's
-[custom computations example][site] walks through writing one.
+[docs/KERNEL.md](../../../docs/KERNEL.md) describes the supported precisions and source forms, the
+derivatives, the tables, and what is proved about the generated kernels. The guide page
+[Custom Tensor Computations][guide] and the site's [custom computations example][site] show how
+to write one.
 
+[guide]: https://lean-dojo.github.io/TorchLean/blueprint/GPU-Execution-and-Kernel-Generation/Custom-Tensor-Computations/
 [site]: https://lean-dojo.github.io/TorchLean/examples/custom-computations/

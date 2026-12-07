@@ -52,45 +52,47 @@ open TorchLean.optim.GD FirstOrderStrongConvex
 -- rewrapped to fit this file's line budget without changing what is being asserted.
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 
-/-! Guide page: when optimizer updates make progress. -/
+/-! Guide page: optimizer update equations, their algebraic laws, and convergence of gradient
+descent under smoothness and strong convexity. -/
 
 #doc (Manual) "Optimization Theory" =>
 %%%
 tag := "optimization-theory"
 %%%
 
-One optimizer step produces a new parameter value. Repeating the update approaches a minimum only
-when the update equation, loss geometry, and step size satisfy the needed hypotheses. Calling the
-optimizer `SGD` does not supply those assumptions.
+Training a model means iterating an update map on its parameters. Whether the iteration converges
+depends on the objective (its convexity and smoothness), on the update rule and on the step size,
+and a convergence theorem has to state all three. This page covers the first-order optimizers
+TorchLean runs (SGD, momentum, Adam and AdamW, Muon and GaLore-style projected updates), the
+algebraic laws relating them, and the convergence of gradient descent under strong monotonicity
+and Lipschitz continuity of the gradient, with the bridge from strong convexity of the objective.
 
-Even two updates that print the same parameter can differ: Adam's epsilon changes its recurrence
-by less than the six-decimal display reveals. We can expose that difference on a single parameter
-before asking which identities hold for arbitrary states.
+# Overview
 
-# The Optimization Contract
+The results separate three layers:
 
-An optimizer proof separates three layers:
-
-- *Runtime update*: the concrete operation that writes new values into parameter tensors, such as
-  one SGD, momentum, or Adam-style step.
-- *Ideal update*: the mathematical map the runtime update is intended to approximate, for example
+- *Runtime update*: the executable operation that writes new parameter tensors, such as one SGD,
+  momentum or Adam step.
+- *Ideal update*: the mathematical map the runtime update is meant to compute, for example
   $`x\mapsto x-\eta g(x)`.
-- *Convergence theorem*: the conditional theorem saying that iterating the ideal map makes progress
-  under assumptions such as strong monotonicity, Lipschitzness, and a safe step size.
+- *Convergence theorem*: a conditional statement that iterating the ideal map makes progress,
+  under hypotheses such as strong monotonicity, Lipschitz continuity and a bound on the step size.
 
 A decreasing loss curve describes one run. A contraction theorem compares the update at arbitrary
-pairs of states, so it needs more information than that curve supplies.
+pairs of states, which is information a single curve doesn't contain.
 
-# First Order Updates
+# First-Order Optimizers
 
-Start a single parameter at $`1`, supply the constant gradient $`1` at every step, and use a
-learning rate of $`0.1`. SGD subtracts the same amount each time. Momentum and Adam also carry
-state from one update to the next. Holding the gradient fixed lets us see what that state and
-weight decay do over three steps.
+## Three Steps With A Constant Gradient
+
+Start a single parameter at $`1`, supply the constant gradient $`1` at every step, and use the
+learning rate $`0.1`. SGD subtracts the same amount each time, while momentum and Adam carry state
+from one step to the next. Holding the gradient fixed isolates the effect of that state and of
+weight decay over three steps:
 
 ```lean (name := otRuns)
--- Feed three identical gradients through each optimizer
--- while retaining its state.
+-- Three identical gradients through each optimizer, with
+-- its state carried along.
 def otParams : Tensor Float [1] := [1.0]
 
 def otGrad : Tensor Float [1] := [1.0]
@@ -141,28 +143,25 @@ def otRun (opt : optim.TensorOptimizer Float) :
 [0.572125]
 ```
 
-You can check each number without a computer: plain SGD subtracts $`0.1` three times, giving
-$`0.7`. Momentum accumulates the buffer $`1`, then $`1.9`, then $`2.71`, and subtracting $`0.1`
-times each of those from $`1` gives $`0.439`. Adam divides the gradient by the square root of its
-bias-corrected second moment plus epsilon. With this constant gradient the update is close to
-$`0.1`, so the result rounds to $`0.7` at six decimals (epsilon keeps it from being exact). AdamW
-at zero weight decay is the same run again, while AdamW at weight decay $`0.5` differs from Adam
-because it subtracts $`\eta\lambda p` from the parameter on top of the Adam step.
+Each number can be checked by hand. SGD subtracts $`0.1` three times, giving $`0.7`. Momentum
+accumulates the buffer $`1`, $`1.9`, $`2.71`, and subtracting $`0.1` times each from $`1` gives
+$`0.439`. Adam divides the gradient by the square root of its bias-corrected second moment plus
+epsilon; with a constant gradient each step is close to $`0.1`, and the result rounds to $`0.7` at
+six decimals. AdamW at zero weight decay repeats the Adam run. At weight decay $`0.5` it also
+subtracts $`\eta\lambda p` from the parameter, which, ignoring epsilon, gives the recurrence
+$`p_{t+1}=0.95p_t-0.1` with values $`0.85`, $`0.7075`, $`0.572125`. The decay acts on the current
+parameter at each step; it isn't a fixed subtraction of $`0.05`.
 
 Because of the buffers, the parameter alone isn't enough to resume these runs. At the third
-momentum step the update uses the accumulated value $`2.71`, although the supplied gradient is
-still $`1`. Restarting momentum from its zero buffer at the same parameter would instead subtract
-$`0.1`. Adam carries two buffers and a step count because bias correction depends on how many
-updates those buffers have seen. `otRun` passes the entire `state` forward through the array, so
-the comparison includes that history.
+momentum step the update uses the accumulated $`2.71` although the gradient is still $`1`, and
+restarting momentum from a zero buffer at the same parameter would subtract $`0.1` instead. Adam
+carries two moment buffers and a step count, since bias correction depends on how many updates the
+buffers have seen. `otRun` passes the whole `state` forward.
 
-For the decay example, ignoring epsilon's small correction gives the recurrence
-$`p_{t+1}=0.95p_t-0.1`, whose first three values are $`0.85`, $`0.7075`, and $`0.572125`. Each
-step's shrinkage acts on the current parameter: it isn't one subtraction of $`0.05` repeated
-independently of the parameter.
+## Comparison With PyTorch
 
-We recorded the PyTorch comparison in double precision to match Lean's `Float` format
-{Informal.citep pytorch2019}[]:
+We recorded the same runs in PyTorch {Informal.citep pytorch2019}[] in double precision, which
+matches Lean's `Float`:
 
 ```
 SGD                     [0.7000000000000001]
@@ -173,21 +172,21 @@ AdamW weight_decay=0.5  [0.5721250028525007]
 Adam  weight_decay=0.5  [0.7003815249719783]
 ```
 
-The first five lines agree at the displayed precision, but the sixth uses coupled decay, which
-`optim.TensorOptimizer.adam` doesn't expose. PyTorch's `Adam(weight_decay=0.5)` adds $`\lambda p`
-to the gradient before the moment estimates see it, so the decay is then divided by the adaptive
-denominator along with everything else. Three steps of coupled decay leave the parameter at
-$`0.7003815`, whereas decoupled decay reaches $`0.5721250`. Adam's adaptive normalization changes
-how an L2 gradient penalty affects the step. Here the public tensor Adam API exposes no
-weight-decay argument, while AdamW exposes separate decoupled decay {Informal.citep adamw2019}[].
+The first five lines agree with Lean at the displayed precision. The sixth uses coupled weight
+decay, which `optim.TensorOptimizer.adam` doesn't expose: PyTorch's `Adam(weight_decay=0.5)` adds
+$`\lambda p` to the gradient before the moment estimates see it, so the adaptive denominator
+divides the decay along with everything else. Three steps of coupled decay leave the parameter at
+$`0.7003815`, against $`0.5721250` for decoupled decay. Adam's adaptive normalization changes how
+an L2 gradient penalty affects the step, which is the reason AdamW exposes decoupled decay as a
+separate parameter {Informal.citep adamw2019}[].
 
-The formatter shows six decimals, and $`0.7000000030` rounds to `0.700000` at that precision. To
-expose the hidden difference, `otAdamEq` compares Adam with its zero-decay AdamW counterpart and
-measures the residual from `0.7` (it does not compare PyTorch bits):
+## Adam And Zero-Decay AdamW
+
+At six decimals the Adam result prints as `0.700000`, while its value is about $`0.7000000030`.
+Comparing full values shows the difference (this compares Lean values only, not PyTorch bits):
 
 ```lean (name := otAdamEq)
--- Compare full values to expose the Adam difference hidden
--- by six-decimal printing.
+-- Compare full values, not the six-decimal rendering.
 def otAdamResult : Tensor Float [1] :=
   otRun (optim.TensorOptimizer.adam
     { lr := 0.1, betas := (0.9, 0.999), eps := 1e-8 })
@@ -216,21 +215,15 @@ false
 3.000001
 ```
 
-Adam and AdamW at zero decay compare equal numerically on this input. Neither is equal to $`0.7`:
-the residual is about $`3\times 10^{-9}` (consistent with the scale of the PyTorch residual shown
-above). In the denominator, $`\varepsilon = 10^{-8}` causes the leading difference: even in exact
-arithmetic, each Adam step is slightly smaller than the SGD step. Floating arithmetic adds its own
-rounding error. So the discrepancy from `0.7` isn't solely a rounding residual.
+Adam and zero-decay AdamW agree on this input, and neither equals $`0.7`: the residual is about
+$`3\times 10^{-9}`, on the scale of the PyTorch residual above. Most of it comes from
+$`\varepsilon = 10^{-8}` in the denominator, which makes each Adam step slightly smaller than the
+SGD step even in exact arithmetic; rounding adds the rest.
 
-## Adam And Zero-Decay AdamW
-
-`update_parameters_eq_adam` (in the `AdamW` namespace) states the Adam/zero-decay AdamW
-agreement at every scalar type. It quantifies over the state and parameters for a single update.
-Extending the equality across steps also requires relating the evolving optimizer states.
+The agreement holds in general. `update_parameters_eq_adam` (in the `AdamW` namespace) states it
+for one update at every scalar type, quantified over the state and the parameters:
 
 ```lean (name := otAdamwThm)
--- Compare one AdamW step with the corresponding Adam state
--- when decay is zero.
 open TorchLean.optim.AdamW in
 #check @update_parameters_eq_adam
 ```
@@ -243,33 +236,27 @@ open TorchLean.optim.AdamW in
 ```
 
 `state.toState` is the Adam state that the AdamW state extends: the same hyperparameters, moments,
-step counter and bias-correction powers, without the decay field. That tells us which two updates
-are compared: same parameters, same gradients, same moment history, same hyperparameters, with
-AdamW's decay field set to zero. With the braces in `{α : Type}` and `{s : Shape}`, Lean can infer
-the scalar type and the tensor shape from those arguments. Since the statement quantifies over
-`state`, it applies to an intermediate state as well as an initialized one, provided its weight
-decay passes the zero test `Algebraic.isZero`.
+step counter and bias-correction powers, without the decay field. Both updates therefore see the
+same parameters, gradients and moment history. Since the statement quantifies over `state`, it
+applies at any intermediate step, provided the weight decay passes the zero test
+`Algebraic.isZero`. Extending the equality across several steps also requires relating the
+evolving states, and the conclusion concerns `.parameters`, not the whole state or the loss curve
+of a training run.
 
 The statement holds for `Float` and `Float32` as well as `ℝ` because AdamW skips the decay when
-the weight decay is zero (`optim.Optimizer.decoupledDecay`) instead of subtracting
-`p * (lr * 0)`. In IEEE arithmetic that product is a NaN at an infinite parameter or learning
-rate, and `-0 - (-0)` is `+0`, so the subtraction would not keep `p`. `otRuns` checks the agreement
-on one finite input. {ref "runtime-approximation"}[*Runtime Approximation*] bounds the gap between
-a rounded AdamW step and its real spec, with or without decay.
-
-The conclusion is about `.parameters`, not equality of the whole state or the loss curve of a
-training run. Generalization would require a separate statistical theorem.
+the weight decay is zero (`optim.Optimizer.decoupledDecay`) instead of subtracting `p * (lr * 0)`.
+In IEEE arithmetic that product is a NaN at an infinite parameter or learning rate, and
+`-0 - (-0)` is `+0`, so the subtraction wouldn't preserve `p`.
+{ref "runtime-approximation"}[*Runtime Approximation*] bounds the distance between a rounded AdamW
+step and its real specification, with or without decay.
 
 ## Optimizer State And Update Laws
 
-For tensor optimizers with richer state, the
-{src "TorchLean/NN/Optimizer/TensorOptimizer.lean"}[optimizer laws API] exposes the same
-pattern. An optimizer is a record with a state type, an initializer, and an update, so "which
-optimizer" is a value that theorems can quantify over, not a string in a config file:
+In the {src "TorchLean/NN/Optimizer/TensorOptimizer.lean"}[optimizer laws API] an optimizer is a
+record with a state type, an initializer and an update, so the choice of optimizer is a value that
+theorems can quantify over:
 
 ```lean (name := otLaws)
--- Inspect state-preserving stream composition and the
--- generic recurrence bridge.
 #check @optim.TensorOptimizer.sgd
 #check @optim.TensorOptimizer.adamW
 #check @optim.TensorOptimizer.runSteps_append
@@ -307,50 +294,42 @@ optimizer" is a value that theorems can quantify over, not a string in a config 
 ```
 
 `optim.TensorOptimizer.sgd` takes SGD's options record, whose momentum is `none` (plain SGD) by
-default and `some μ` for heavy-ball momentum with coefficient `μ`, and
-`optim.TensorOptimizer.adamW` takes AdamW's, Adam's learning rate, `betas` and `eps` with the
-decoupled weight decay. The trainer's `optim.sgd` and `optim.adamW` configurations extend the same
-records at `Float` with PyTorch's defaults, and every field is named, so each `otRun` call shows
-which setting its experiment uses.
+default and `some μ` for heavy-ball momentum with coefficient `μ`. `optim.TensorOptimizer.adamW`
+takes AdamW's: Adam's learning rate, `betas` and `eps`, plus the decoupled weight decay. The
+trainer's `optim.sgd` and `optim.adamW` configurations extend the same records at `Float`, with
+PyTorch's defaults for AdamW.
 
-`optim.TensorOptimizer.runSteps_append` is the associativity of running a stream of gradients,
-and it applies to every packaged optimizer at once, because the optimizer is an argument. It is the
-lemma that lets a proof about an epoch be assembled from proofs about batches.
+`optim.TensorOptimizer.runSteps_append` says that running a stream of gradients is associative
+under concatenation, for every packaged optimizer at once. It lets a proof about an epoch be
+assembled from proofs about batches. On its right-hand side the inner call's result, including the
+updated moment buffers and counter, is the starting point for `right`; reinitializing the
+optimizer in between would be a different computation. Gradient order is preserved, so the theorem
+permits splitting a stream, not shuffling it. In a trainer that recomputes gradients from the
+current parameters, showing that two executions produce the same gradient stream is a separate
+obligation, since the stream is an input to the law.
 
-On the right of `runSteps_append`, the nested call matters. Its initial value is the complete
-result of running `left` (including the updated moment buffers and counter), and reinitializing the
-optimizer before `right` would describe a different computation. Gradient order is preserved too:
-the theorem permits splitting a stream, not shuffling it. In a trainer that recomputes gradients
-from the current parameters, you also have to show that the two executions produce the same
-gradient stream. That stream is an input to the append law, which doesn't generate it from a loss
-function.
+`StepLaw` covers the stronger situation in which a separately stated mathematical recurrence is
+proved equal to an executable update, and `StepLaw.runSteps_eq` lifts that equality to a stream
+of gradients. The concrete update equations are in `TorchLean.NN.Optimizer.Update`; the
+optimizer-specific theory files prove algebraic invariants and comparisons, not restatements of
+those definitions.
 
-`StepLaw` is reserved for the stronger situation in which a separately stated mathematical
-recurrence is proved equal to an executable update, and its generic run theorem then lifts that
-agreement over a stream of gradients. Concrete optimizer equations live in
-`TorchLean.NN.Optimizer.Update`, while optimizer-specific theory files establish algebraic
-invariants and comparisons that aren't restatements of those definitions.
+# Muon And GaLore
 
-GaLore-style projected SGD follows the same rule, and its executable projection interface lives in
-{src "TorchLean/NN/Optimizer/Update.lean"}[TorchLean.NN.Optimizer.Update]. Choosing the identity
-projector recovers the ordinary SGD parameter update by definition, and
-`optim.GaLore.update_parameters_eq_sgd` states that equality at every scalar type. An arbitrary
-learned low-rank projector needs its own contract.
+Several recent optimizers combine a familiar base update with a specialized backend: an
+orthogonalization routine for Muon, a projector for GaLore. The runtime layer gives the executable
+update equation, and the theory layer states what must hold of the backend's output before the
+update can be used in a proof.
 
-# Optimizer Extension Points: Muon And GaLore-Style Updates
+## Gram Certificates
 
-Modern optimizer work often mixes a familiar base update with a specialized backend. The runtime
-layer gives the executable update equation, while the theory layer states what must hold of the
-backend output before that update can be cited in a proof.
-
-Muon is represented as momentum followed by an orthogonalization backend. One step first updates the
-momentum buffer
+Muon is momentum followed by an orthogonalization backend. One step updates the momentum buffer
 
 $$`m_{t+1}=\beta m_t+g_t,`
 
-then asks a backend for the direction used in the parameter update. With the identity backend and
-`nesterov := false`, Muon's parameter update is exactly momentum SGD. With a certified matrix
-backend, the claim is about the actual direction returned by that backend: exact column
+then applies the backend to obtain the direction used in the parameter update. With the identity
+backend and `nesterov := false`, Muon's parameter update is exactly momentum SGD. With a matrix
+backend, the claim is about the direction $`Q` the backend actually returns: exact column
 orthogonality
 
 $$`Q^\top Q = I`
@@ -359,7 +338,7 @@ or an approximate Gram-residual bound
 
 $$`\max_{i,j}|(Q^\top Q-I)_{ij}| \le \varepsilon.`
 
-Those two predicates, and the residual matrix that separates them, are the whole vocabulary:
+These two predicates and the residual matrix are defined as follows:
 
 ```lean (name := otGramApi)
 -- The Gram matrix records column lengths and pairwise
@@ -384,28 +363,30 @@ Those two predicates, and the residual matrix that separates them, are the whole
   m n → MatrixTensor α n n
 ```
 
-`MatrixTensor α m n` is a rank-two tensor with `m` rows and `n` columns. `columnGramResidual Q` is
-$`Q^\top Q-I`, so `HasExactColumnGram` says that residual is zero and `HasApproxColumnGram eps`
-says every entry of it is within `eps`.
+`MatrixTensor α m n` is a rank-two tensor with `m` rows and `n` columns. `columnGramResidual Q`
+is $`Q^\top Q-I`; `HasExactColumnGram` says it's zero, and `HasApproxColumnGram eps` says every
+entry is within `eps`.
 
-Each diagonal entry of $`Q^\top Q` is a column's squared length, and each off-diagonal entry is the
-dot product of two distinct columns. So an approximate entrywise Gram certificate controls two
-things at once: the error in unit length and the failure of pairwise orthogonality. It doesn't
-choose a preferred direction relative to the objective gradient. For a Muon update, this is useful
-geometric information about the backend's matrix, but an objective-descent theorem would still need
-to connect that direction to the loss. Shapes matter too: $`m` rows and $`n` orthonormal columns
-require enough ambient coordinates to accommodate those columns.
+The diagonal entries of $`Q^\top Q` are squared column lengths and the off-diagonal entries are
+inner products of distinct columns, so an entrywise Gram bound controls both the deviation from
+unit length and the failure of pairwise orthogonality. It says nothing about the direction relative
+to the objective's gradient: a descent theorem for Muon would still have to connect the
+orthogonalized direction to the loss. $`n` orthonormal columns also need $`m\ge n` ambient
+coordinates.
 
 ## Newton-Schulz Iteration
 
 TorchLean's Newton-Schulz iteration `iter`, the one Muon's orthogonalizer runs, takes each step
-through the smaller Gram matrix: for a tall $`Q` it forms $`G=Q^\top Q` and evaluates
-$`aQ+Q(bG+cG^2)`, and otherwise $`A=QQ^\top` and $`aQ+(bA+cA^2)Q`. Over the reals both are the
-odd polynomial $`aQ+b\,QG+c\,(QG)G`, but the evaluation orders need not agree in floating
-arithmetic. Compare `otQuintic` with the classical cubic
-$`\tfrac32 Q-\tfrac12 QQ^\top Q`. For exact Gram preservation, the library's theorem
-`columnStep_hasExactColumnGram` needs $`(a+b+c)^2=1`,
-so start by asking whether each coefficient set even qualifies:
+through the smaller Gram matrix. For a tall $`Q` it forms $`G=Q^\top Q` and evaluates
+$`aQ+Q(bG+cG^2)`; otherwise it forms $`A=QQ^\top` and evaluates $`aQ+(bA+cA^2)Q`. Over the reals
+both are the odd polynomial $`aQ+b\,QG+c\,(QG)G`, but the evaluation orders can differ in
+floating-point arithmetic.
+
+We compare the quintic coefficients `otQuintic` with the classical cubic
+$`\tfrac32 Q-\tfrac12 QQ^\top Q`. If the columns are already orthonormal, the Gram matrix is the
+identity, so one step multiplies the matrix by $`a+b+c` and its Gram matrix by $`(a+b+c)^2`. The
+theorem `columnStep_hasExactColumnGram`, which says one step preserves an exact Gram certificate,
+therefore needs $`(a+b+c)^2=1`:
 
 ```lean (name := otMuonSums)
 -- An exactly orthonormal input is rescaled by the sum of
@@ -424,13 +405,9 @@ def otCubic : Coeffs Float :=
 (0.701000, 1.000000)
 ```
 
-Only the cubic coefficients satisfy that condition. When the columns are already orthonormal, the
-Gram matrix is the identity, so one polynomial step scales the whole matrix by the sum of the
-coefficients and its Gram matrix by the square of that sum. That explains the theorem's hypothesis
-and why it doesn't apply to the displayed quintic coefficients.
-
-The next calculation tracks the residual of `otRaw` after dividing it by its Frobenius norm (Muon
-does the same to its momentum buffer before orthogonalizing):
+Only the cubic coefficients satisfy the condition. The next calculation tracks the Gram residual
+of `otRaw` after dividing it by its Frobenius norm, which is what Muon does to its momentum buffer
+before orthogonalizing:
 
 ```lean (name := otCubicRun)
 -- Track the Gram residual after several cubic iterations,
@@ -488,23 +465,20 @@ def otResidualMax {m n : ℕ}
 false
 ```
 
-In that run the residual falls from $`0.556` to $`0.331` to $`0.023`, and by six steps it prints as
-zero. At ten steps the Gram matrix prints as the identity (negative zeros in the off-diagonal
-included).
+The residual falls from $`0.556` to $`0.331` to $`0.023` and prints as zero after six steps. After
+ten steps the Gram matrix prints as the identity, with negative zeros off the diagonal, but the
+equality test returns `false`: the residual is nonzero and below the six-decimal display. An
+approximate certificate needs a chosen `eps` and a proof that every residual entry is within it,
+and printed output supplies neither that nor an exact certificate. A finite trace also says
+nothing about later iterates, which depending on the input can settle, cycle, or reach an exact
+representable solution. The {ref "floats"}[floating-point chapter] makes the same point with
+Flocq's treatment of rounding {Informal.citep flocq2011}[]: a decimal rendering can hide the
+difference between a small error and zero.
 
-But the final equality test returns `false`: the computed residual is nonzero, but too small for
-the six-decimal display. An approximate certificate would need a chosen `eps` and a proof that
-every residual entry is within it, and printed output alone doesn't supply that proof or an exact
-Gram certificate. Nor does this finite trace establish what every later iterate does: depending on
-the input, floating iterations can settle, cycle, or reach an exact representable solution. That's
-the same lesson the {ref "floats"}[floating point chapter] draws from Flocq's treatment of rounding
-{Informal.citep flocq2011}[]: a decimal rendering can conceal the difference between a small error
-and zero.
-
-On an unnormalized matrix, the quintic coefficients do something worse than converge slowly:
+On an unnormalized matrix the quintic coefficients diverge:
 
 ```lean (name := otQuinticRun)
--- Compare the quintic iteration on the raw matrix and its
+-- The quintic iteration on the raw matrix and on its
 -- normalized version.
 #eval otResidualMax (iter otQuintic 1 otRaw)
 
@@ -525,35 +499,31 @@ On an unnormalized matrix, the quintic coefficients do something worse than conv
 0.318189
 ```
 
-Starting from `otRaw` (whose largest singular value exceeds one), the residual grows from $`0.568`
-to $`6182.9` in two more steps, in the displayed finite run. On the normalized input the residual
-after five steps is about $`0.32`, an observation that establishes neither eventual convergence nor
-stalling. Since the polynomial doesn't control arbitrary singular values, its input scaling
-matters.
+From `otRaw`, whose largest singular value exceeds one, the residual grows from $`0.568` to
+$`6182.9` in two more steps. On the normalized input it is about $`0.32` after five steps, which
+establishes neither convergence nor stalling.
 
-A scalar picture explains the sensitivity to normalization. Along a singular direction with
-singular value $`s`, the matrix polynomial applies $`s\mapsto as+bs^3+cs^5` in real arithmetic. For
-the cubic coefficients, this is $`s\mapsto(3s-s^3)/2` (with a fixed point at $`s=1`). For large
-$`s`, the highest-degree term can dominate instead of moving the value toward one. Dividing by the
-Frobenius norm limits the initial singular values, but that alone isn't a proof of convergence for
-an arbitrary coefficient choice. `columnStep_hasExactColumnGram` answers the narrower algebraic
-question of what one step does when the Gram matrix is already exactly the identity.
+A scalar picture explains the sensitivity to scaling. Along a singular direction with singular
+value $`s`, the matrix polynomial acts as $`s\mapsto as+bs^3+cs^5` in exact arithmetic. For the
+cubic coefficients this is $`s\mapsto(3s-s^3)/2`, with a fixed point at $`s=1`. For large $`s` the
+highest-degree term dominates and drives the value away from one. Dividing by the Frobenius norm
+bounds the initial singular values, but that alone doesn't prove convergence for an arbitrary
+choice of coefficients. `columnStep_hasExactColumnGram` answers the narrower algebraic question of
+what one step does when the Gram matrix is already exactly the identity.
 
-`iter` leaves normalization to the caller; Muon's `newtonSchulz` normalizes first, and its
-`orthogonalizer` then multiplies the result by the shape scale $`\sqrt{\max(1,m/n)}`. The
-residual-checked backend checks the direction that `newtonSchulz` returns, before that scale. Input
+`iter` leaves normalization to the caller. Muon's `newtonSchulz` normalizes first, and its
+`orthogonalizer` multiplies the result by the shape scale $`\sqrt{\max(1,m/n)}`. The
+residual-checked backend checks the direction `newtonSchulz` returns, before that scale, so input
 normalization and output certification are separate obligations.
 
 ## Muon Backend Contracts
 
-In {src "TorchLean/NN/Optimizer/Muon.lean"}[the Muon contract file] and the
-{srcDir "TorchLean/NN/Optimizer/Muon"}[Muon theory directory], these cases are packaged as exact,
-approximate, and checked-backend contracts. QR-backed directions give an exact
-path under positive-pivot hypotheses. This QR backend is a noncomputable real-valued specification,
-and a floating-point QR kernel would need its own bridge. Newton-Schulz directions give a
-residual-checked approximate path.
-
-These theorems consume checked-backend and QR hypotheses:
+{src "TorchLean/NN/Optimizer/Muon.lean"}[The Muon contract file] and the
+{srcDir "TorchLean/NN/Optimizer/Muon"}[Muon theory directory] package three cases: exact,
+approximate and checked-backend contracts. A QR backend gives an exact path under positive-pivot
+hypotheses. It is a noncomputable specification over the reals, and a floating-point QR kernel
+would need its own bridge. Newton-Schulz gives a residual-checked approximate path. These
+theorems consume the checked-backend and QR hypotheses:
 
 ```lean
 -- These consumers require evidence for the backend used by
@@ -563,8 +533,8 @@ These theorems consume checked-backend and QR hypotheses:
 #check @exists_exactCertifiedStep
 ```
 
-The next theorem derives a Gram bound from the success predicate of a
-`CheckedApproxOrthogonalizer`, whose contract connects success to that bound:
+For a `CheckedApproxOrthogonalizer`, whose contract connects its success predicate to a Gram
+bound, the next theorem derives that bound for the direction used in the update:
 
 ```lean (name := otChecked)
 -- Success must be established for the freshly updated
@@ -584,20 +554,17 @@ The next theorem derives a Gram bound from the success predicate of a
   parameters gradients).state.momentumBuffer)
 ```
 
-`backend.Success` appears to the left of the arrow, applied to the *post-momentum* buffer (the
-matrix the orthogonalizer actually receives). A backend may be fast, randomized, iterative, or
-external, and Lean only uses it as an orthogonalizing step after that predicate has been proved for
-that buffer (using the backend's contract). Executing the update alone doesn't discharge the
-success premise.
+The premise `backend.Success` is about the *post-momentum* buffer, the matrix the orthogonalizer
+actually receives. The backend may be fast, randomized, iterative or external; the theorem uses
+its output as an orthogonalized direction only once that premise has been proved for that buffer,
+and running the update doesn't discharge it.
 
-The consumer side of the boundary is in
-{src "TorchLeanExamples/DeepDives/Muon.lean"}[
-TorchLeanExamples.DeepDives.Muon], where the certificates are combined with the
-update equation to say something about a parameter step. Start with its `Concrete` namespace: the
-direction is the column $`Q=(3/5,4/5)^\mathsf{T}`, whose Gram condition reduces to $`9/25+16/25=1`.
-The column $`(1,1)^\mathsf{T}` is rejected because its squared length is two. With zero momentum,
-parameters $`(2,3)^\mathsf{T}`, and learning rate $`1/10`, the certified update is
-$`(97/50,73/25)^\mathsf{T}`:
+{src "TorchLeanExamples/DeepDives/Muon.lean"}[TorchLeanExamples.DeepDives.Muon] combines the
+certificates with the update equation to make statements about a parameter step. In its
+`Concrete` namespace the direction is the column $`Q=(3/5,4/5)^\mathsf{T}`, whose Gram condition
+reduces to $`9/25+16/25=1`; the column $`(1,1)^\mathsf{T}` would be rejected because its squared
+length is two. With zero momentum, parameters $`(2,3)^\mathsf{T}` and learning rate $`1/10`, the
+certified update is $`(97/50,73/25)^\mathsf{T}`:
 
 ```lean
 -- The unit column supplies both a Gram certificate and a
@@ -616,16 +583,15 @@ example :
   updated_parameters_eq
 ```
 
-That concrete case supplies the whole certificate without an unproved backend hypothesis. Its
-identity backend works because the chosen buffer already has a unit column, but it doesn't
-orthogonalize arbitrary gradients or establish convergence. Build the tutorial with
-`scripts/lake.sh build TorchLeanExamples.DeepDives.Muon` and inspect
-`Concrete.step_certified` in the Infoview. For general QR and Newton–Schulz backends, the later
-wrappers explain how to consume certificates:
+This case supplies the whole certificate with no unproved backend hypothesis. The identity backend
+works because the chosen buffer is already a unit column; it doesn't orthogonalize arbitrary
+gradients, and nothing here concerns convergence. `Concrete.step_certified` can be inspected in
+the Infoview after `scripts/lake.sh build TorchLeanExamples.DeepDives.Muon`. For a general QR
+backend the certificate comes with a hypothesis:
 
 ```lean (name := otQrCert)
--- Read the shared direction witness, then inspect the
--- theorem’s logical dependencies.
+-- The shared direction witness, then the theorem's
+-- logical dependencies.
 open TorchLeanExamples.DeepDives.Muon in
 #check @qr_hasExactColumnGram
 
@@ -648,55 +614,51 @@ open TorchLeanExamples.DeepDives.Muon in
   axioms: [propext, Classical.choice, Quot.sound]
 ```
 
-In the QR theorem, the conclusion supplies a direction with orthonormal columns and identifies the
-updated parameters as the old parameters minus the learning rate times that direction.
-`HasPositivePivots`, its hypothesis, is the admissibility condition for the QR path, and it's
-stated on the momentum buffer, not on the raw gradient. Its axiom list is the usual classical trio
-and nothing library-specific: the proof uses `Classical.choice`, propositional extensionality, and
-quotient soundness.
-
-In `∃ direction`, the existential binds one matrix shared by both conjuncts. A caller receives
-orthonormality of that matrix and the equation showing that it was used in the parameter step.
-Keeping the same witness in both places rules out proving a Gram fact about an unrelated matrix.
+The conclusion supplies a direction with orthonormal columns and identifies the updated parameters
+as the old ones minus the learning rate times that direction. The existential binds one matrix
+for both conjuncts, so the orthonormality fact is about the matrix actually used in the step. The
+hypothesis `HasPositivePivots` is the admissibility condition for the QR path, and it is stated on
+the momentum buffer, not on the raw gradient. The axioms are Lean's standard three, explained in
+the gradient descent section below.
 
 ## GaLore Projection Contracts
 
-GaLore-style code is different. GaLore is a gradient-projection strategy, not a single optimizer
-name, and its runtime object is a projector/lift pair around a base update:
+GaLore is a gradient-projection strategy rather than a single optimizer, and its runtime object is
+a projector/lift pair around a base update:
 
 $$`p_{t+1}=p_t-\eta\,\mathrm{lift}(\mathrm{project}(g_t)).`
 
-With the identity projector, the projected parameter update is ordinary SGD by definition. A
-low-rank projector or refresh policy can optimize memory and matrix structure, but it has to state
-its own projection contract instead of being hidden inside the word "optimizer."
+The projection interface is in
+{src "TorchLean/NN/Optimizer/Update.lean"}[TorchLean.NN.Optimizer.Update]. With the identity
+projector the update is ordinary SGD by definition, and `optim.GaLore.update_parameters_eq_sgd`
+states that equality at every scalar type. A low-rank projector or refresh policy can save memory
+and exploit matrix structure, and it has to state its own projection contract.
 
-You can see this naming in the trainer API. Standard trainer configs use names such as `optim.sgd`,
-`optim.adamW`, `optim.adadelta` and `optim.muon`. Runtime-level extension points take the backend
-from the caller: `optim.Optimizer.muon` with `(orthogonalizer := .custom backend)` takes the
-orthogonalizer, and `optim.Optimizer.galoreSGD` the projector, because those calls must record
-their backend or projection as part of the mathematical object.
+The trainer API reflects this. Standard trainer configurations have names such as `optim.sgd`,
+`optim.adamW`, `optim.adadelta` and `optim.muon`. The runtime-level extension points take the
+backend from the caller: `optim.Optimizer.muon` with `(orthogonalizer := .custom backend)` takes
+the orthogonalizer and `optim.Optimizer.galoreSGD` the projector, so the backend or projection is
+part of the mathematical object being stated about.
 
-# Gradient Descent As A Contractive Map
+# Gradient Descent As A Contraction
 
-The core convergence theorem studies the ideal deterministic update
-`step eta g x = x - eta * g x`.
-
-In mathematical notation:
+The convergence theorem is about the deterministic update `step eta g x = x - eta * g x`, that is,
 
 $$`x_{t+1}=x_t-\eta g(x_t).`
 
-Before reading the general theorem, run the recurrence for
+## A Worked Example
 
-$$`f(x)=x^2,\qquad \nabla f(x)=2x,\qquad \eta=\frac14.`
+For
 
-We chose this example so that the three constants the abstract theorem asks for are all known
-exactly. Its gradient $`x\mapsto 2x` is strongly monotone with $`\mu=2` and Lipschitz with $`L=2`,
-so the contraction factor $`q=1-2\eta\mu+\eta^2L^2` can be computed, not estimated. We use
-rationals so that every printed iterate is exact:
+$$`f(x)=x^2,\qquad \nabla f(x)=2x,\qquad \eta=\frac14,`
+
+the three constants of the general theorem are known exactly. The gradient $`x\mapsto 2x` is
+strongly monotone with $`\mu=2` and Lipschitz with $`L=2`, so the contraction factor
+$`q=1-2\eta\mu+\eta^2L^2` can be computed directly. Rational arithmetic keeps every iterate exact:
 
 ```lean (name := gdDemo)
--- Use rational arithmetic to display the contraction factor
--- and iterates exactly.
+-- Rational arithmetic shows the contraction factor and
+-- the iterates exactly.
 def demoGrad (x : ℚ) : ℚ := 2 * x
 
 def demoStep (x : ℚ) : ℚ :=
@@ -751,42 +713,18 @@ example (x : ℚ) : demoStep x = x / 2 := by
 true
 ```
 
-Here the contraction factor is $`1/4`, and the step size condition $`\eta L^2<2\mu` reads $`1<4`
-(the second output), so this step size is inside the safe range with room to spare. Successive
-iterates are `4, 2, 1, 1/2, 1/4`, halving as the `example` at the end of the block proves they
-must, and their squared distances to the minimizer are `16, 4, 1, 1/4, 1/16`, each one a factor of
-$`1/4` below the last.
+The contraction factor is $`1/4`, and the step-size condition $`\eta L^2<2\mu` reads $`1<4`. The
+iterates `4, 2, 1, 1/2, 1/4` halve at each step, as the `example` proves, and their squared
+distances to the minimizer, `16, 4, 1, 1/4, 1/16`, fall by the factor $`1/4`. The last output
+compares the run with the theorem's bound $`\|x_k-x^\star\|^2\le q^k\|x_0-x^\star\|^2`: at $`k=2`
+the two sides are equal. Since every step halves the iterate, the rate is attained at
+$`\mu=L=2` and $`\eta=1/4`, so no uniformly better rate holds at these values. That doesn't show
+the formula is optimal for every $`\mu<L`.
 
-Finally, the fifth output compares the run with the library theorem's bound,
-$`\|x_k-x^\star\|^2\le q^k\|x_0-x^\star\|^2`. On this example the two sides are *equal* at $`k=2`
-(the rational equality test checks it). And the symbolic example proves that every step halves the
-iterate. So the rate is attained, which rules out a uniform strict improvement at these particular
-values $`\mu=L=2` and $`\eta=1/4`, but attainment here doesn't show that the formula is optimal for
-every $`\mu<L`.
+## Strong Monotonicity And Lipschitz Gradients
 
-For the general theorem, assumptions on an abstract gradient map replace this one-dimensional
-calculation, and the exponent $`k` survives the generalization.
-
-If `g` is strongly monotone with parameter $`\mu`, Lipschitz with parameter $`L`, and the step size
-$`\eta` is in the safe range, then one step is contractive:
-
-> the squared distance between `step eta g x` and `step eta g y` is at most $`q` times the squared
-> distance between $`x` and $`y`, and the distance itself has factor $`\sqrt q`.
-
-Strong monotonicity is the predicate `StrongMonotone mu g` in the
-{src "TorchLean/NN/Optimizer/GD.lean"}[linear convergence API].
-Informally, it says that the inner product of $`g(x)-g(y)` with $`x-y` dominates
-$`\mu\lVert x-y\rVert^2`.
-
-`E` doesn't have to be a scalar. `NormedAddCommGroup E` supplies vector addition, subtraction, and
-a norm, while `InnerProductSpace ℝ E` supplies the real inner product used in the cross term. A
-finite collection of real model parameters can be viewed in such a space once its chosen
-representation and norm are connected to this interface. `L : NNReal` carries nonnegativity in its
-type (`↑L` is the coercion to a real number in `contractionFactor`). Strong monotonicity is a
-global comparison of two inputs of `g`, so checking a positive gradient at one point wouldn't
-establish it.
-
-Written out, the two analytic hypotheses read:
+The {src "TorchLean/NN/Optimizer/GD.lean"}[linear convergence API] defines strong monotonicity as
+`StrongMonotone mu g`. With Lipschitz continuity the two analytic hypotheses are
 
 $$`\langle g(x)-g(y),x-y\rangle\ge \mu\|x-y\|^2`
 
@@ -794,11 +732,21 @@ and
 
 $$`\|g(x)-g(y)\|\le L\|x-y\|.`
 
-The signatures separate the one-step bound, its iteration, and the step-size conditions:
+If $`g` satisfies both and the step size is small enough, one step is a contraction:
+
+> the squared distance between `step eta g x` and `step eta g y` is at most $`q` times the squared
+> distance between $`x` and $`y`, and the distance itself has factor $`\sqrt q`.
+
+The parameter space `E` is any real inner product space: `NormedAddCommGroup E` supplies addition,
+subtraction and a norm, and `InnerProductSpace ℝ E` the inner product in the cross term. Model
+parameters can be viewed in such a space once their representation and norm are connected to
+this interface. `L : NNReal` carries nonnegativity in its type (`↑L` is its coercion to a real
+number). Strong monotonicity compares $`g` at every pair of inputs, so a positive gradient at one
+point doesn't establish it.
+
+## The Convergence Theorems
 
 ```lean (name := otGdThms)
--- Follow the one-step bound through iteration and the
--- explicit step-size conditions.
 #check @StrongMonotone
 #check @step_norm_sq_le
 #check @dist_sq_iterate_le_of_contractionFactor_nonneg
@@ -845,50 +793,42 @@ contractionFactor_lt_one_of_mul_sq_lt : ∀ (η μ : ℝ) (L : NNReal), 0 < η �
   Classical.choice, Quot.sound]
 ```
 
-`step_norm_sq_le` is the one-step inequality, with the factor $`1-2\eta\mu+\eta^2L^2` written out
-in the conclusion (not abbreviated). To obtain it, expand the squared norm of the difference
-between two updates: the expansion has the original squared distance, a cross term with coefficient
-minus twice the step size, and the squared gradient difference. Strong monotonicity bounds the
-cross term from above because its coefficient is nonpositive, and Lipschitzness bounds the squared
-gradient difference. Combining the three coefficients gives the displayed factor. Then the
-{src "TorchLean/NN/Optimizer/GD/Convergence.lean"}[strongly convex gradient descent
-API] iterates it with `dist_sq_iterate_le_of_contractionFactor_nonneg`:
+`step_norm_sq_le` is the one-step inequality, with the factor $`1-2\eta\mu+\eta^2L^2` written out.
+The proof expands the squared norm of the difference of two updates into the original squared
+distance, a cross term with coefficient $`-2\eta`, and $`\eta^2` times the squared gradient
+difference. Strong monotonicity bounds the cross term (its coefficient is nonpositive) and
+Lipschitz continuity bounds the squared gradient difference.
 
-> If the contraction factor $`q(\eta,\mu,L)` is nonnegative and strictly below one, then after
-> $`k` gradient descent steps the squared distance to the root is at most $`q^k` times the initial
-> squared distance.
+The {src "TorchLean/NN/Optimizer/GD/Convergence.lean"}[strongly convex gradient descent API]
+iterates this bound in `dist_sq_iterate_le_of_contractionFactor_nonneg`:
 
-For the bound itself, $`q\ge 0` is enough. When $`q<1`, its right-hand side tends to zero, and
-`tendsto_iterate_of_contractionFactor_lt_one` proves that the iterates converge to the supplied
+> If the contraction factor $`q(\eta,\mu,L)` is nonnegative, then after $`k` gradient descent
+> steps the squared distance to the root is at most $`q^k` times the initial squared distance.
+
+`(step η g)^[k]` is Mathlib's function iteration {Informal.citep mathlib2020}[], so "after $`k`
+steps" is literal. The caller supplies the root through the hypothesis `g xStar = 0`; the theorem
+doesn't prove that a root exists, and it doesn't require $`g` to be the gradient of an objective.
+The root equation makes $`x^\star` a fixed point,
+$`T_\eta(x^\star)=x^\star-\eta g(x^\star)=x^\star`. At $`k=0` the estimate is an equality,
+and the inductive step multiplies the previous bound by $`q`,
+which preserves the inequality because $`q\ge0`. That's why $`0\le q` is a separate hypothesis
+from $`q<1`: the first supports the induction, and the second makes the bound decrease. When
+$`q<1`, `tendsto_iterate_of_contractionFactor_lt_one` proves that the iterates converge to the
 root.
 
-In that theorem the factor $`q^k` is in the conclusion, not only in the prose, and `(step η g)^[k]`
-is Mathlib's function iteration, so "after $`k` steps" is literal {Informal.citep mathlib2020}[].
-Through the hypothesis `g xStar = 0`, the caller supplies a root. The theorem neither proves that a
-root exists nor requires `g` to have been identified as the gradient of an objective.
-
-In the axiom report, Lean lists the logical dependencies of this proof. `propext` identifies
-logically equivalent propositions, `Classical.choice` supplies classical choice, and `Quot.sound`
-supports reasoning with quotients. The report names these foundations, not an added assumption that
-gradient descent converges. The mathematical conditions on the update map remain premises stated in
-the theorem signature.
-
-In the iteration proof, the root equation identifies a fixed point:
-$`T_\eta(x^\star)=x^\star-\eta g(x^\star)=x^\star`. At step zero, the estimate is an equality
-because function iteration is the identity and $`q^0=1`. For the inductive step, the one-step
-inequality multiplies the previous squared-error bound by $`q`, whose nonnegativity preserves the
-inequality. Repeating this argument produces the exponent. That's why $`0\le q` is listed separately
-from $`q<1`: one condition supports induction, while the other makes the geometric bound decrease
-with the number of steps.
-
-Two companions turn the abstract condition on $`q` into a condition on the step size.
+Two companions turn the condition on $`q` into a condition on the step size.
 `contractionFactor_lt_one_of_mul_sq_lt` shows $`q<1` whenever $`0<\eta` and $`\eta L^2<2\mu`, and
-`dist_sq_iterate_le_of_step_size` packages the geometric bound together with $`q<1` under
-$`0\le\mu\le L` and that step-size inequality, so a caller checks numbers, not an inequality about
-$`q`. Those are the numbers checked by `gdDemo`: $`\eta L^2=1` against $`2\mu=4`.
+`dist_sq_iterate_le_of_step_size` packages the geometric bound with $`q<1` under $`0\le\mu\le L`
+and that step-size inequality, so a caller checks numbers instead of an inequality about $`q`.
+These are the numbers in `gdDemo`: $`\eta L^2=1` against $`2\mu=4`.
 
-The scalar specialization `optim.ScalarGD.abs_step_sub_target_lt` is closest to the rational
-calculation in `gdDemo`:
+The axiom report lists the logical dependencies of the proof: `propext` (propositional
+extensionality), `Classical.choice` and `Quot.sound` (quotient soundness), the standard axioms of
+Lean and Mathlib. Every mathematical condition on the update map is a premise in the theorem
+statement.
+
+The scalar specialization `optim.ScalarGD.abs_step_sub_target_lt` is the closest result to the
+rational calculation in `gdDemo`:
 
 ```lean
 -- The scalar result isolates the error multiplier for a
@@ -896,29 +836,21 @@ calculation in `gdDemo`:
 #check @optim.ScalarGD.abs_step_sub_target_lt
 ```
 
-Mathematically, the result is the standard smooth/strongly-monotone contraction argument found in
-convex optimization texts such as Nesterov's [*Introductory Lectures on Convex
-Optimization*](https://link.springer.com/book/10.1007/978-1-4419-8853-9). TorchLean attaches this
-familiar rate to the exact update map and assumptions used by its training theorems.
+Mathematically this is the standard contraction argument for smooth, strongly monotone gradients
+found in convex optimization texts such as Nesterov's [*Introductory Lectures on Convex
+Optimization*](https://link.springer.com/book/10.1007/978-1-4419-8853-9). TorchLean states it for
+the update map `optim.GD.step` on an arbitrary real inner product space.
 
 # Smoothness And Strong Convexity
 
-Most papers state convergence using smoothness and strong convexity of an objective `f`, not
-strong monotonicity of an abstract gradient map. TorchLean keeps both vocabularies and proves the
-bridge between them.
-
-Informally, first order strong convexity says that `f y` lies above the tangent model at $`x` plus
-a quadratic term with coefficient $`\mu/2`.
-
-In the {src "TorchLean/NN/Optimizer/GD/StrongConvexity.lean"}[smooth strong
-convex bridge API], that objective level statement becomes a gradient map statement. The theorem to
-recognize is `strongMonotone_gradient`: under the first order strong
-convexity hypothesis, the gradient is strongly monotone. That bridge lets a training theorem move
-from "the loss has these analytic assumptions" to "the update map is contractive."
+Most papers state convergence in terms of smoothness and strong convexity of an objective $`f`,
+not strong monotonicity of a gradient map. TorchLean has both vocabularies and proves the bridge.
+First-order strong convexity says that $`f(y)` lies above the tangent model at $`x` plus a
+quadratic term with coefficient $`\mu/2`. In the
+{src "TorchLean/NN/Optimizer/GD/StrongConvexity.lean"}[smooth strong convex bridge API],
+`strongMonotone_gradient` shows that under this hypothesis the gradient is strongly monotone:
 
 ```lean (name := otBridge)
--- Convert the objective’s first-order inequality into
--- strong monotonicity.
 #check @FirstOrderStrongConvex
 #check @strongMonotone_gradient
 ```
@@ -934,73 +866,64 @@ from "the loss has these analytic assumptions" to "the update map is contractive
   FirstOrderStrongConvex μ f → StrongMonotone μ fun x => gradient f x
 ```
 
-In the bridge theorem, the conclusion is `StrongMonotone μ fun x => gradient f x`, which is
-precisely the hypothesis `step_norm_sq_le` wants (with the same $`\mu`). `FirstOrderStrongConvex`
-carries an extra `[CompleteSpace E]` instance because `gradient` is Mathlib's
-Fréchet-derivative-based gradient, which needs the inner product space to be complete for the Riesz
-identification to be available. The proof applies first-order strong convexity in both directions
-and adds the two inequalities: the objective values cancel, leaving the required lower bound on the
-gradient inner product. Applying the convergence theorem still requires a Lipschitz bound, a root,
-and the step-size hypotheses.
+The conclusion `StrongMonotone μ fun x => gradient f x` is exactly the hypothesis of
+`step_norm_sq_le`, with the same $`\mu`. `FirstOrderStrongConvex` needs `[CompleteSpace E]`
+because `gradient` is Mathlib's gradient, defined from the Fréchet derivative through the Riesz
+representation, which requires a complete inner product space. The proof applies first-order
+strong convexity in both directions and adds the two inequalities: the objective values cancel and
+leave the lower bound on the gradient inner product. Applying the convergence theorem still needs
+a Lipschitz bound on the gradient, a root, and the step-size hypotheses.
 
-That first-order inequality itself mentions Mathlib's `gradient f x`. To obtain it from a usual
-convex-analysis specification, the same source provides a pointwise bridge from `StrongConvexOn` on
-the whole space and differentiability at the base point, and differentiability everywhere supplies
-the global first-order hypothesis. This supplies the mathematical justification for treating the
-named gradient as the tangent term, but not the separate Lipschitz bound.
+The first-order inequality is stated with Mathlib's `gradient f x`. To obtain it from the usual
+convex-analysis definition, the same file proves a pointwise bridge from `StrongConvexOn` on the
+whole space and differentiability at the base point, and differentiability everywhere then gives
+the global first-order hypothesis. This justifies using the gradient as the tangent term; the
+Lipschitz bound remains a separate hypothesis. Autograd theorems concern derivatives of a loss and
+convergence theorems concern a gradient map, and this bridge connects the two.
 
-Autograd theorems usually speak about derivatives of a loss, while convergence theorems often speak
-about a gradient map, and that's what makes the bridge useful. The theorem connects those two
-vocabularies without treating "gradient" as an informal word.
+# Optimization And Training
 
-# Verified Training
+Autograd theorems state that the gradient path computes the intended derivative, runtime
+approximation theorems bound the distance between a rounded update and the ideal update, and the
+results on this page state what the ideal update does as an algorithm. A convergence statement for
+a training run would compose three facts:
 
-TorchLean's autograd theorems explain why the gradient path computes the intended derivative.
-Runtime approximation theorems explain how close a rounded update is to the ideal update.
-Optimization theory is where we state what that update means as an algorithm.
-
-For example, a theorem about a full training run can be read as a composition of three facts:
-
-- an autograd theorem saying the gradient is the adjoint derivative of the loss
-- a runtime approximation theorem saying the executable update is close to the ideal update
+- an autograd theorem saying the computed gradient is the adjoint derivative of the loss;
+- a runtime approximation theorem saying the executable update is close to the ideal update;
 - an optimization theorem saying the ideal update contracts under smoothness and strong convexity
   hypotheses.
 
-Those hypotheses matter. The optimization layer avoids turning a loss curve into a convergence
-claim: convexity, smoothness, strong monotonicity, and step size conditions remain visible in the
-theorem statement.
+The hypotheses of the last step (convexity, smoothness, strong monotonicity, the step size) stay
+visible in the theorem statement, and a loss curve doesn't supply any of them.
 
-The examples distinguish algorithmic effects from numerical ones: the real AdamW theorem compares
-two update rules, while the Adam result's difference from $`0.7` (about $`3\times10^{-9}`) comes
-primarily from epsilon in the recurrence. Separately, the Newton-Schulz residual prints as zero
-while its equality test returns false. A runtime error theorem must compare an execution with the
-same ideal recurrence, including its epsilon and backend choices.
+The examples above separate algorithmic effects from numerical ones. The AdamW theorem compares
+two update rules; the Adam result's distance of about $`3\times10^{-9}` from $`0.7` comes mostly
+from epsilon in the recurrence; and the Newton-Schulz residual prints as zero while the equality
+test returns `false`. A runtime error theorem has to compare an execution with the same ideal
+recurrence, epsilon and backend included.
 
-There's also a state boundary between these equations and a native trainer. Runtime Adam-family
-optimizers maintain moment buffers and a step counter for each parameter, while checkpoints must
-restore those states with the same parameter identity and ordering. Each runtime optimizer lifts a
-`TensorOptimizer` over the parameter list (`optim.Optimizer.ofTensorOptimizer`), so its host update
-at a trainable storage is that record's `update`. The pure `TensorOptimizer` and `StepLaw` theorems
-prove the recurrence they state, but by themselves they don't prove allocation, aliasing,
-checkpoint restoration, or the mutable runtime state machine. An end-to-end optimizer
-claim needs a bridge showing that the trainer's stored state implements the same recurrence.
+There is also a state boundary between these equations and a native trainer. Runtime Adam-family
+optimizers keep moment buffers and a step counter for each parameter, and checkpoints must restore
+them with the same parameter identity and order. Each runtime optimizer lifts a `TensorOptimizer`
+over the parameter list (`optim.Optimizer.ofTensorOptimizer`), so its update of a trainable tensor
+is that record's `update`. The `TensorOptimizer` and `StepLaw` theorems prove the recurrences they
+state; they don't cover allocation, aliasing, checkpoint restoration or the mutable runtime state
+machine, and an end-to-end claim needs a proof that the trainer's stored state implements the same
+recurrence.
 
-For a rounded implementation, the next useful equation is a one-step comparison with the ideal map,
-such as $`\|\widehat T(x)-T(x)\|\le e`. Combined with a distance contraction factor $`r=\sqrt q`,
-the triangle inequality gives an error recurrence of the form $`d_{t+1}\le e+r d_t` when those
-bounds apply at the relevant iterates. That recurrence explains why repeated small execution errors
-need to be accumulated through training, not checked only at the final step, and it also identifies
-the necessary inputs to such an argument: a uniform or stepwise numerical error bound and an ideal
-contraction theorem for the same update.
+For a rounded implementation the natural next statement is a one-step comparison with the ideal
+map, $`\|\widehat T(x)-T(x)\|\le e`. With a distance contraction factor $`r=\sqrt q`, the
+triangle inequality gives the error recurrence $`d_{t+1}\le e+r d_t` wherever those bounds apply.
+Small per-step errors accumulate through training and have to be tracked at every step, not
+checked only at the end, and the argument needs a stepwise numerical error bound and a contraction
+theorem for the same update.
 
-A theorem about a particular training run must identify the gradient, scalar semantics, step-size
-condition, and any backend contract (such as a Muon orthogonalizer certificate or a projector law).
-The results here supply selected components, while the trainer must satisfy their premises and
-connect its mutable state to the stated recurrence.
+A theorem about a particular training run has to identify the gradient, the scalar semantics, the
+step-size condition and any backend contract (a Muon orthogonalizer certificate or a projector
+law). The results here supply some of the components; the trainer has to satisfy their premises
+and connect its mutable state to the stated recurrence.
 
-# Sources
-
-Source map:
+# Source Files
 
 - {src "TorchLean/NN/Optimizer/AdamW.lean"}[AdamW.lean], the zero-decay
   AdamW/Adam agreement theorem.

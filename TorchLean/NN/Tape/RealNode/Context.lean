@@ -142,7 +142,7 @@ theorem getBlockCLM_apply {Γ : List Shape} (i : Fin Γ.length) (x : CtxVec Γ) 
           | zero =>
               rfl
           | succ k =>
-              -- We apply the induction hypothesis to the tail context.
+              -- The induction hypothesis on the tail context.
               exact ih (i := ⟨k, Nat.lt_of_succ_lt_succ isLt⟩)
                 (x := (EuclideanSpace.finAddEquivProd (𝕜 := ℝ) (n := Shape.size s)
                   (m := Tape.contextSize ss) x).2)
@@ -157,7 +157,7 @@ def getCLM {Γ : List Shape} {s : Shape} (idx : Idx Γ s) : CtxVec Γ →L[ℝ] 
 /-- `getCLM` applied to a context agrees with `get`. -/
 @[simp] theorem getCLM_apply {Γ : List Shape} {s : Shape} (idx : Idx Γ s) (x : CtxVec Γ) :
     getCLM (Γ := Γ) (s := s) idx x = get (Γ := Γ) (s := s) idx x := by
-  -- We reduce to `getBlockCLM_apply` under the coordinate cast.
+  -- `getBlockCLM_apply` under the coordinate cast.
   exact congrArg
     (LinearIsometryEquiv.piLpCongrLeft 2 ℝ ℝ (finCongr (congrArg Shape.size idx.get_eq)))
     (getBlockCLM_apply (Γ := Γ) (i := idx.pos) (x := x))

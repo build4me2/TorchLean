@@ -37,7 +37,7 @@ of a finite conversion down (`Model.abs_roundAt_sub_le_unitRoundoffAt`), the exa
 
 Write the order in which the kernel adds the widened products as a `ReduceOrder`, with `ofTree` if
 no composition gives it and the start value at every leaf where a lane or a block starts from zero.
-Give the kernel's conversions as `up` and `down` with their equations to `Model.cast` (`hup`,
+State the kernel's conversions as `up` and `down` with their equations to `Model.cast` (`hup`,
 `hdown`), prove that the kernel computes `down` of the order's fold from zero of `up (a i * b i)`,
 and `abs_fold_wide_sub_le` bounds its finite results at the depth of the order's tree.
 -/

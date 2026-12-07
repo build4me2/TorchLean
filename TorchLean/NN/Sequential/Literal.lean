@@ -43,8 +43,8 @@ the next. A single entry is converted to a `Sequential` model with
 
 Example:
 ```lean
--- As close to `torch.nn.Sequential(...)` as a shape-indexed model can get: the entries are
--- builders, they run in order, and the shapes have to line up or the model does not compile.
+-- The counterpart of `torch.nn.Sequential(...)`: the entries are builders, they run in order,
+-- and adjacent shapes must agree or the model does not elaborate.
 def model : nn.Builder (nn.Sequential [2] [1]) :=
   nn.Sequential![
     nn.linear 2 8,
@@ -63,7 +63,7 @@ every entry must match the input shape of the next. A single entry is returned u
 
 Example:
 ```lean
--- The same list spelling for models that are already built, with no monad in the way.
+-- The same list syntax for models that are already built, without a builder monad.
 def stack (first : nn.Sequential [4] [8]) (second : nn.Sequential [8] [2]) :
     nn.Sequential [4] [2] :=
   nn.compose![first, second]

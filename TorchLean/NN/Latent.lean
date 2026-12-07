@@ -18,7 +18,7 @@ Shared spec-layer vocabulary for latent generative models:
 - continuous latent variables, as used in variational autoencoders (VAEs), and
 - discrete codebook latents, as used in vector-quantized VAEs (VQ-VAEs).
 
-The definitions are **model-agnostic**, so a VAE, VQ-VAE, latent diffusion model or
+The definitions are model-agnostic, so a VAE, VQ-VAE, latent diffusion model or
 normalizing-flow model can use these primitives with any backbone.
 
 Both Gaussian helpers are written by hand from Kingma and Welling (2014), once, over any

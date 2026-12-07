@@ -44,7 +44,7 @@ variable [BoundOps α]
 /--
 Which end of the objective enclosure a backward sweep is computing.
 
-Every relaxation choice below branches on this, because a lower bound wants the pessimistic
+Every relaxation choice below branches on this, because a lower bound takes the pessimistic
 endpoint of each local relaxation and an upper bound the optimistic one.
 -/
 inductive BoundDirection where

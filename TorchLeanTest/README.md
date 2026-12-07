@@ -1,12 +1,52 @@
 # TorchLean tests
 
 `TorchLeanTest` holds the checks of TorchLean's executable code against references outside Lean's
-proofs: recorded PyTorch and JAX outputs and captures, ONNX, LibTorch on CUDA, the C kernels in
+proofs: recorded PyTorch and JAX outputs and captures, ONNX, LibTorch on a GPU, the C kernels in
 `csrc/`, CPython, mpmath, numpy and scikit-learn, the host's floating point, and files in the NPY,
 CSV, PPM and certificate formats. It also holds checks of bugs fixed in executable code, of the
 refusals of the PyTorch exporter and of the metaprograms of `roundoff`, and one short training of
 each model family. `Suite.lean` is the root of the `nn_tests_suite` executable, which
 `scripts/lake.sh test` runs.
+
+## Running the tests
+
+```bash
+scripts/lake.sh build TorchLeanTest
+scripts/lake.sh test
+```
+
+`scripts/lake.sh exe nn_tests_suite` runs the suite directly. It runs the checks on
+`TORCHLEAN_TEST_JOBS` threads (by default the hardware threads, at most 8): the CUDA checks, when
+they run, one at a time on one of them, each after the host runs it compares with, and the host
+checks on the others (`TorchLeanTest.Harness.runChecks`); each check's output is printed whole
+when it ends, with its time. Without LibTorch it prints
+`CUDA kernels: skipped (LibTorch not linked)`. Two variables turn a skip into a failure:
+`TORCHLEAN_REQUIRE_INTEROP=1` when a Python package a check needs is missing, and
+`TORCHLEAN_REQUIRE_CUDA=1` when LibTorch is not linked. A suite built with LibTorch (`-Kcuda=true`
+or `-Krocm=true`) fails when no usable GPU device is visible. The CUDA rules hold for every
+selector (`examples`, `checks`) and for `tree_tests` (`TorchLeanTest.Harness.Runtime.cudaChecks`).
+The Python rule holds in the suite's checks that need `numpy` and `onnx`, `gymnasium` or `torch`
+(`TorchLeanTest.Harness.checkInteropDependency`), and in the cases of
+`scripts/checks/test_python_boundary.py`, which the suite runs, that need PyTorch or JAX and the
+built `verify`. A PyTorch before 2.13.0 or a JAX before 0.12.1 counts as missing in both.
+`tree_tests` calls no Python.
+
+```bash
+TORCHLEAN_REQUIRE_INTEROP=1 scripts/lake.sh -Kcuda=false test
+TORCHLEAN_REQUIRE_CUDA=1 scripts/lake.sh -Kcuda=true test
+```
+
+The first command needs the Python packages listed in [CPU checks](../scripts/README.md#cpu-checks)
+and the second the SDK described in [LibTorch CUDA build](../scripts/README.md#libtorch-cuda-build).
+`TORCHLEAN_RGEMM_PROBE` names one refused call of the reproducible product,
+`TORCHLEAN_DEVICE_PROBE` one refused operation on buffers of two devices and `TORCHLEAN_GRAPH_PROBE`
+one refused host computation on configured buffers of incompatible storage or one refused pooling
+whose positions overflow a native size; the suite then makes only that call, and
+`CUDA/Matmul.lean`, `CUDA/Devices.lean` and `CUDA/Graph.lean` start each refusal this way in a
+fresh process. CI (`.github/workflows/ci.yml`) runs `lake test` on the CPU profile without either
+requirement, so the interoperability cases whose packages it lacks and every CUDA check skip there.
+
+## What each directory checks
 
 - `CUDA/`: the LibTorch CUDA kernels and runtime against the CPU tape, the host's scalar
   operations or the bits of a specification: softmax, attention, elementwise operators, gather,
@@ -41,8 +81,9 @@ each model family. `Suite.lean` is the root of the `nn_tests_suite` executable, 
   and in `Binary32` and compares them bit for bit.
 - `GPU/`: `Main.lean` is the root of the `gpu_checks` executable, which runs a subset of the device
   checks of `nn_tests_suite` and `tree_tests` one per process, for a GPU node that runs only them
-  (`scripts/amd/lease.sh`). The other CUDA checks, among them the CUDA trainings of the models and
-  the CUDA steps of the model families against their host runs, run only in `nn_tests_suite`.
+  (`scripts/amd/lease.sh`), and needs a build with `-Kcuda=true` or `-Krocm=true`. The other CUDA
+  checks, among them the CUDA trainings of the models and the CUDA steps of the model families
+  against their host runs, run only in `nn_tests_suite`.
   `gpu_checks list` prints the names of the checks, and `gpu_checks <name>` runs one.
 - `Harness.lean` and `Harness/`: the assertions, the tolerance comparisons, the runner of the
   checks on several threads (`Harness.runChecks`), the CPU and CUDA tape comparisons
@@ -160,41 +201,3 @@ each model family. `Suite.lean` is the root of the `nn_tests_suite` executable, 
 `TorchLeanExamples/DeepDives/Floats/RoundingBugs.lean`. In a build without LibTorch its
 `runUnlinked` checks the backend that `csrc/libtorch/unavailable.c` generates from `abi.h`: device,
 counter and setting readings of zero, and IO actions, a CUDA session among them, refused.
-
-## Running the tests
-
-```bash
-scripts/lake.sh build TorchLeanTest
-scripts/lake.sh test
-```
-
-`scripts/lake.sh exe nn_tests_suite` runs the suite directly. It runs the checks on
-`TORCHLEAN_TEST_JOBS` threads (by default the hardware threads, at most 8): the CUDA checks, when
-they run, one at a time on one of them, each after the host runs it compares with, and the host
-checks on the others (`TorchLeanTest.Harness.runChecks`); each check's output is printed whole
-when it ends, with its time. Without LibTorch it prints
-`CUDA kernels: skipped (LibTorch not linked)`. Two variables turn a skip into a failure:
-`TORCHLEAN_REQUIRE_INTEROP=1` when a Python package a check needs is missing, and
-`TORCHLEAN_REQUIRE_CUDA=1` when LibTorch is not linked. A suite built with `-Kcuda=true` fails when
-no CUDA device is visible. The CUDA rules hold for every selector (`examples`, `checks`) and for
-`tree_tests` (`TorchLeanTest.Harness.Runtime.cudaChecks`). The Python rule holds in the suite's
-checks that need `numpy` and `onnx`, `gymnasium` or `torch`
-(`TorchLeanTest.Harness.checkInteropDependency`), and in the cases of
-`scripts/checks/test_python_boundary.py`, which the suite runs, that need PyTorch or JAX and the
-built `verify`. A PyTorch before 2.13.0 or a JAX before 0.12.1 counts as missing in both.
-`tree_tests` calls no Python.
-
-```bash
-TORCHLEAN_REQUIRE_INTEROP=1 scripts/lake.sh -Kcuda=false test
-TORCHLEAN_REQUIRE_CUDA=1 scripts/lake.sh -Kcuda=true test
-```
-
-The first command needs the Python packages listed in [CPU checks](../scripts/README.md#cpu-checks)
-and the second the SDK described in [LibTorch CUDA build](../scripts/README.md#libtorch-cuda-build).
-`TORCHLEAN_RGEMM_PROBE` names one refused call of the reproducible product,
-`TORCHLEAN_DEVICE_PROBE` one refused operation on buffers of two devices and `TORCHLEAN_GRAPH_PROBE`
-one refused host computation on configured buffers of incompatible storage or one refused pooling
-whose positions overflow a native size; the suite then makes only that call, and
-`CUDA/Matmul.lean`, `CUDA/Devices.lean` and `CUDA/Graph.lean` start each refusal this way in a
-fresh process. CI (`.github/workflows/ci.yml`) runs `lake test` on the CPU profile without either
-requirement, so the interoperability cases whose packages it lacks and every CUDA check skip there.

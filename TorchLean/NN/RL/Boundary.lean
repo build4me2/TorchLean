@@ -18,7 +18,7 @@ environment such as Python Gymnasium crosses a trust boundary. TorchLean does no
 cannot, prove that the environment satisfies Markov, measurability or boundedness assumptions, or
 that its runtime returns numerically well-behaved floating-point values.
 
-The middle ground is a strict **contract** for externally provided rollouts (`Contract`) and a
+TorchLean instead states a strict contract for externally provided rollouts (`Contract`), with a
 checker that turns those assumptions into checked preconditions. A transition that passes the check
 is a `CheckedTransition c`: a `TorchLean.RL.ObservedTransition`, the type `TorchLean.RL.Env.rollout`
 produces for Lean-native environments, with the proof `holds` that it meets the contract `c`.

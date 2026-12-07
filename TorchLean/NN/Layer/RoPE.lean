@@ -11,7 +11,7 @@ public import TorchLean.NN.Functional
 public import TorchLean.Tensor.Layers.PositionalEncoding
 
 /-!
-# TorchLean NN: rotary position embedding
+# Rotary position embedding
 
 `nn.Layer.RoPE.rotate` rotates the feature pairs of the `(sequenceLength × headWidth)` suffix of a
 tensor by the angles of their positions (Su et al., "RoFormer: Enhanced Transformer with Rotary

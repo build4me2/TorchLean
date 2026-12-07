@@ -16,7 +16,7 @@ public import Mathlib.Algebra.Order.Algebra
 public import Mathlib.Analysis.SpecialFunctions.Pow.Real
 
 /-!
-# Tensor
+# Tensor widgets
 
 Infoview widgets for inspecting tensor values, built on ProofWidgets' `#html` command. Import
 `TorchLean.NN.Widget.Tensor` to use them. The previews read bounded prefixes and leading

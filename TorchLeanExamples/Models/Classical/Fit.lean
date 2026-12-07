@@ -13,11 +13,12 @@ public import TorchLean.NN.Trainer.Train
 /-!
 # Full-batch fitting on synthetic data
 
-The famous-model examples train on a small dataset written in Lean, so each runs in seconds with no
-download and its test (`TorchLeanTest.Models.Learning`) can state a loss threshold. They train
-with `Trainer.Session.fullBatch`, full-batch optimizer steps that return the mean loss before and
-after. `main` parses the run flags (`--device`, `--seed`, ...), trains and prints the two losses.
-`mix` is the deterministic hash that draws the data of BERT and Word2Vec.
+The examples that call `main` (the perceptron, k-means, LeNet-5, AlexNet, VGG-11, MobileNetV2,
+EfficientNet-B0 and DenseNet-121) train on a small dataset written in Lean, so each runs in seconds
+with no download. They train with `Trainer.Session.fullBatch`, full-batch optimizer steps that
+return the mean loss before and after. `main` parses the run flags (`--device`, `--seed`, ...),
+trains and prints the two losses. `mix` is the deterministic hash that draws the data of BERT and
+Word2Vec; the word2vec check of `TorchLeanTest.Models.Learning` states a loss threshold for it.
 -/
 
 @[expose] public section

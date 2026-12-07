@@ -210,18 +210,17 @@ end optim.GD
 namespace optim.ScalarGD
 
 /-!
-## Scalar quadratic warm-up
+## The scalar quadratic case
 
-The facts below are compact, and none of them holds by unfolding alone. They prove algebraic
-behavior of gradient descent on the one-dimensional quadratic objective
+The lemmas below describe gradient descent on the one-dimensional quadratic objective
 
 $$
 L(x)=\frac12(x-\mathrm{target})^2,
 $$
 
-whose gradient is $x-\mathrm{target}$. The scalar case is the simplest executable bridge from
-TorchLean's optimizer equations to familiar convergence facts, and the inner-product-space
-theorems above are the reusable version for tensor and vector models.
+whose gradient is $x-\mathrm{target}$. In this case TorchLean's optimizer equations reduce
+directly to the standard convergence facts. The inner-product-space theorems above are the general
+version for tensor and vector models.
 -/
 
 /-- Gradient of $\frac12(x-\mathrm{target})^2$. -/

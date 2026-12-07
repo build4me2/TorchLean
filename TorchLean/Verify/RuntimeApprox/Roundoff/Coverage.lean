@@ -2090,7 +2090,7 @@ definition and the types of its constructors when it is an inductive type, mixed
 partial def meaningHash (cache : IO.Ref (Std.HashMap Name UInt64))
     (name : Name) : MetaM UInt64 := do
   if let some hash := (← cache.get)[name]? then return hash
-  -- a constant whose meaning uses itself, which only unsafe code does, sees `0` for itself
+  -- A constant whose meaning uses itself, which only unsafe code does, hashes itself as `0`.
   cache.modify (·.insert name 0)
   let some info := (← getEnv).find? name | return 0
   let (parts, block) : Array Expr × Array Name ← match info with
@@ -3091,8 +3091,7 @@ def elabCoverage : CommandElab
       for family in families, group in entries do
         for entry in group.getElems do
           -- One `if let` for each alternative of `roundoffCoverageTargetStx`: a `match` over the
-          -- two
-          -- quotations recognises the first alternative only.
+          -- two quotations recognises the first alternative only.
           if let `(roundoffCoverageTargetStx| every $root:ident) := entry then
             let unimported ← unimportedModules root.getId
             unless unimported.isEmpty do

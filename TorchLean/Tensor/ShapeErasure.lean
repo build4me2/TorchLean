@@ -122,7 +122,6 @@ theorem mem_eraseIndexed_lt :
       simp [eraseIndexed_cons] at hmem
       cases hmem with
       | inl h =>
-          -- head element: `pid = start`
           have hpid : pid = start := h.1
           cases hpid
           -- After rewriting `(_ :: ss).length`, this is `start < start + Nat.succ ss.length`.

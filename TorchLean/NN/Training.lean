@@ -23,7 +23,7 @@ Three compact structures carry the data:
 
 For W&B-style workflows, `ExperimentLog` adds run metadata, config entries, tags, and artifact
 references, and it lowers to the same `TrainLog` JSON that the TorchLean widgets render. Examples
-get one clean local artifact format and a straightforward bridge to hosted trackers.
+write one local artifact format, whose fields follow the vocabulary of hosted trackers.
 
 Metric values are `Float` on purpose. A logged loss or accuracy is a reporting scalar that has
 already left the generic `α` optimizer layer: it is converted once at the call site and then only

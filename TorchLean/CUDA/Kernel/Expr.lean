@@ -263,7 +263,7 @@ def Reader.Checked {α : Type} (read : Reader α) (need : Array UInt64) (size : 
     read operand index = if index ≥ size operand then
       .error (.bounds operand index (size operand).toNat) else .ok (load operand index)
 
-/-- The checked reader of inputs at least as long as `need` asks. -/
+/-- The checked reader of inputs at least as long as `need` requires. -/
 theorem Reader.Checked.of {α : Type} {read : Reader α} {need : Array UInt64}
     {size : Nat → UInt64} {load : Nat → UInt64 → α}
     (hRead : ∀ operand, operand < need.size → ∀ index,
@@ -696,7 +696,7 @@ theorem Var.skip_eq_lift {s t : Ty} {Γ : List Ty} : ∀ (n : Nat) (v : Var Γ t
   funext s t Γ n v
   exact Var.skip_eq_lift n v _
 
-/-- A checked read at an address below what `need` asks of its input gives the input's value. -/
+/-- A checked read at an address below what `need` requires of its input gives the input's value. -/
 theorem Reader.Checked.read_lt {α : Type} {read : Reader α} {need : Array UInt64}
     {size : Nat → UInt64} {load : Nat → UInt64 → α} (h : read.Checked need size load)
     {operand n x : Nat} (hn : need[operand]? = some n.toUInt64) (hx : x < n) (hnb : n < 2 ^ 64) :

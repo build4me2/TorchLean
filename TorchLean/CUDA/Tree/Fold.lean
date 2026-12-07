@@ -21,7 +21,7 @@ expression, any `Kernel.Arithmetic`, and its results and their theorems hold in 
 device runs a step only with a `Kernel.Scalar` instance of that arithmetic
 (`TorchLean.Tree.Step.runDevice`). Compiled code computes the rows of a level in runs, each run
 after the first in a task of its own (`Step.level_eq_levelFast`), so the rows of a large level are
-spread over the cores. A step knows only the numbers of index and scalar slots of its rows, not the
+spread over the cores. A step uses only the numbers of index and scalar slots of its rows, not the
 signature, so levels that other recursion schemes build run through the same passes.
 
 `Fold.eval_eq_reference` is a certificate about one layer: if input `inputs` holds the reference

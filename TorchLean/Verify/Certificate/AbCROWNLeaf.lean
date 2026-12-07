@@ -39,9 +39,9 @@ A leaf is an input box with its claimed `lb` and `threshold`, and it carries non
 per-neuron split constraints, so the cover check is about splits of the input domain. Schema and
 checks are both hand-written.
 
-This is useful for:
-- regression testing JSON export/import paths, and
-- reviewer-friendly validation of the leaf data that TorchLean actually checks.
+Uses:
+- regression tests of the JSON export and import paths, and
+- a readable check of the leaf data that TorchLean validates.
 
 References:
 - beta-CROWN: Wang, Zhang, Xu, Lin, Jana, Hsieh and Kolter, "Beta-CROWN: Efficient Bound

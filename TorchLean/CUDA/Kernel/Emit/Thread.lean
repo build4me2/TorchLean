@@ -24,7 +24,7 @@ direct-read thread kernels, for every store, and takes the program's certificate
 that certificate alone, and `denotes_ofExpr` is its case of one expression (`Program.ofExpr`): the
 text writes the expression's value at the thread's index. `source`, the launch builder into a fresh
 output, is that text for a program with a certificate of a fresh output as well
-(`Kernel.Thread.Program.Owns`), and `launch_owns` gives a launcher what both certificates promise:
+(`Kernel.Thread.Program.Owns`), and `launch_owns` gives a launcher what both certificates state:
 under the launch they cover, the guard passes and every output index is stored once.
 -/
 

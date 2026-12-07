@@ -12,7 +12,7 @@ public import TorchLean.NN.Softmax
 /-!
 # Softmax
 
-Fréchet-derivative facts for **axis softmax** on Euclidean vectors. These statements over
+Fréchet-derivative facts for axis softmax on Euclidean vectors. These statements over
 $\mathbb R$ justify the attention-style row softmax nodes (`Vec n → Vec n`) in the tape and DAG
 autograd proofs.
 

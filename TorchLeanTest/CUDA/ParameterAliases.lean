@@ -14,7 +14,7 @@ public import TorchLeanTest.Harness
 import Std.Data.TreeMap.Basic -- shake: keep
 
 /-!
-# Parameter Storage Aliases
+# Parameter storage aliases
 
 Parameters on LibTorch's CUDA backend, and the residency and storage identity of a parameter on the
 host. A recording snapshots the parameter's value, tied AdamW parameters follow an independent run

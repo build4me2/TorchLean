@@ -40,7 +40,7 @@ that carrier. The online schedule is not covered: it rescales its running sums a
 the IEEE and native carriers, where `Attention.scaledProductsSlice` and
 `Softmax.normalizeWeights` may compute a dot product exactly and round it once.
 
-Both statements share the plumbing, stated over any carrier: the residual add, the affine map as a
+Both statements share these parts, stated over any carrier: the residual add, the affine map as a
 left fold with the bias added last, the split of the heads and their merge, and on a carrier
 without quotient arithmetic the two-pass attention of a head as the product of the row softmax
 `Softmax.innermost` of its scores, under the optional mask, with its values.

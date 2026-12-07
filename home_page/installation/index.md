@@ -46,15 +46,16 @@ Run a small model to check the executable path:
 scripts/lake.sh exe torchlean quickstart_mlp --device cpu --steps 10
 ```
 
-If those commands succeed, TorchLean is installed. You can inspect the available examples and
-verification commands with:
+If it prints the model's prediction before and after training, the installation works. Both
+executables list their entry points:
 
 ```bash
 scripts/lake.sh exe torchlean --help
 scripts/lake.sh exe verify --help
 ```
 
-For GPU execution, build with LibTorch as described below (the Lean model stays the same).
+GPU execution goes through LibTorch, set up as described below. The Lean model code is the same on
+every device.
 
 | Platform | CPU | NVIDIA GPU | AMD GPU | Status |
 | --- | --- | --- | --- | --- |
@@ -63,14 +64,13 @@ For GPU execution, build with LibTorch as described below (the Lean model stays 
 | Windows with WSL2 | &#10003; Linux path | &#10003; CUDA on WSL2 | Not validated | Recommended Windows setup |
 | Native Windows | Unsupported | Not validated | Not validated | Unsupported (use WSL2) |
 
-LibTorch is the standard GPU backend: build with `-Kcuda=true` (or `-Krocm=true` on an AMD GPU)
-and run with `--device cuda`. You can also request `--device gpu` (or `device := .cuda` in Lean),
-which selects the GPU through LibTorch and fails if that GPU runtime is unavailable instead of
-falling back to CPU. A plain build uses the portable CPU runtime and doesn't link LibTorch. On the
-GPU, TorchLean uses ATen (LibTorch's tensor library) but retains its own tape, backward traversal,
-and optimizer state. Native operations compute tensor values and local gradients with LibTorch
-autograd recording disabled, and TorchLean's own generated kernels compile at run time with NVRTC
-on NVIDIA GPUs or hipRTC on AMD GPUs. The CPU build remains independent of LibTorch.
+LibTorch is the GPU backend: build with `-Kcuda=true` (or `-Krocm=true` on an AMD GPU) and run
+with `--device cuda`. `--device gpu` (or `device := .cuda` in Lean) also selects the GPU through
+LibTorch, and fails instead of falling back to the CPU if that GPU runtime is unavailable. A plain
+build uses the portable CPU runtime and doesn't link LibTorch. On the GPU, TorchLean calls ATen
+(LibTorch's tensor library) for tensor values and local gradients, with LibTorch's autograd
+recording disabled, and keeps its own tape, backward traversal and optimizer state. TorchLean's
+generated kernels compile at run time with NVRTC on NVIDIA GPUs and hipRTC on AMD GPUs.
 
 ## Linux
 
@@ -171,7 +171,7 @@ Our maintained CUDA profile uses attention composed in Lean from matrix products
 and a local VJP. LibTorch supplies the numerical primitives, while TorchLean's tape owns Q/K/V and
 the saved probabilities. The full score matrices require quadratic memory in sequence length. The
 [backend
-chapter]({{ '/blueprint/Runtime___-Autograd___-and-Interop/Inside-The-Backend-Planner/' | relative_url }})
+chapter]({{ '/blueprint/GPU-Execution-and-Kernel-Generation/Backend-Selection/' | relative_url }})
 explains its per-operation selection and backward boundary.
 
 ### AMD ROCm
@@ -223,7 +223,7 @@ quietly running the CPU implementation.
 
 ### Recommended: WSL2
 
-Ubuntu under WSL2 is the most reliable Windows setup. Open an administrator PowerShell prompt:
+Ubuntu under WSL2 is the supported Windows setup. In an administrator PowerShell prompt:
 
 ```powershell
 wsl --install -d Ubuntu
@@ -322,8 +322,8 @@ rounded from exact rationals directly into the selected format. `ExecFloat.Binar
 width, and wider software formats use the same public arithmetic interface, but selecting one
 doesn't add arbitrary-precision hardware support to CUDA or cuBLAS.
 
-See the [floating-point guide]({{ '/blueprint/Floating-Point-and-Native-Boundaries/Floating-Point-Semantics/' | relative_url }})
-for other formats, elementary functions, and numerical proofs.
+The [floating-point chapter]({{ '/blueprint/Floating-Point-Arithmetic-and-Numerical-Analysis/Floating-Point-Semantics/' | relative_url }})
+covers other formats, elementary functions and numerical proofs.
 
 For development against a neighboring checkout, use a path dependency:
 
@@ -333,10 +333,10 @@ require TorchLean from "../TorchLean"
 
 ## From A Model To A Kernel
 
-When you change devices, the model API stays the same. Before each operation runs, the backend
-planner checks its provider, device, and contract evidence against the selected profile.
-Unavailable providers fail rather than changing the request. Add `--show-backend` to a model
-command to see the selected implementations.
+The model API is the same on every device. Before each operation runs, the backend planner checks
+its provider, device and contract evidence against the selected profile. An unavailable provider
+fails rather than changing the request. `--show-backend` on a model command prints the selected
+implementations.
 
 The default `libtorch_cuda` profile uses LibTorch numerical operations and TorchLean's tape.
 Operations without retained CUDA parity checks record a LibTorch trust boundary, and the strict
@@ -344,12 +344,13 @@ Operations without retained CUDA parity checks record a LibTorch trust boundary,
 LibTorch kernels. Reduction order remains part of each operation's numerical policy: an
 implementation-defined CUDA reduction can't inherit a certificate for fixed-left accumulation.
 
-Read [Inside the Backend
-Planner]({{ '/blueprint/Runtime___-Autograd___-and-Interop/Inside-The-Backend-Planner/' | relative_url }})
-for capsules, provider preference, VJP ownership, assurance policies, and backend reports. Read
-[From a Tensor Operation to a GPU
-Kernel]({{ '/blueprint/Floating-Point-and-Native-Boundaries/From-A-Tensor-Operation-To-A-GPU-Kernel/' | relative_url }})
-for native CUDA dispatch, boundary checks, determinism, and operation coverage.
+The [backend
+planner]({{ '/blueprint/GPU-Execution-and-Kernel-Generation/Backend-Selection/' | relative_url }})
+page covers capsules, provider preference, VJP ownership, assurance policies and backend reports,
+and the [GPU
+execution]({{ '/blueprint/GPU-Execution-and-Kernel-Generation/GPU-Execution/' | relative_url }})
+page covers native dispatch on NVIDIA and AMD GPUs, boundary checks, determinism and operation
+coverage.
 
 ## Check An Installation
 
@@ -371,8 +372,8 @@ For a complete account of Lean axioms, executable checkers, CUDA and FFI code, e
 producers, and floating-point assumptions, read
 [`docs/TRUST_BOUNDARIES.md`](https://github.com/lean-dojo/TorchLean/blob/main/docs/TRUST_BOUNDARIES.md).
 
-With a working installation, [Getting Started]({{ '/start/' | relative_url }}) trains a small model
-and runs interval bound propagation.
+[Getting Started]({{ '/start/' | relative_url }}) continues from here: it trains a small model and
+runs interval bound propagation.
 
 ## References
 

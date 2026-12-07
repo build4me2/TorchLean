@@ -1,9 +1,14 @@
 # `TorchLean/Tensor/Tactic`
 
-TorchLean's tensor proof tactics. `verify` proves a property from a checker's result and the
-checker's soundness theorem, `einops` proves tensor identities, `tensor_shape` proves the
-output-shape equation of a general tensor operator, `except_cases` splits a successful `Except`
-computation, and `reduce_order` proves the coverage and the depth bound of a reduction order.
+The proof tactics of the tensor layer:
+
+- `verify` proves a property from a checker's result and the checker's soundness theorem.
+- `einops` proves tensor identities.
+- `tensor_shape` proves the output-shape equation of an operator that takes its output shape as
+  an argument, such as `contract`, `cat`, `gather` and `permute`.
+- `except_cases` splits a successful `Except` computation.
+- `reduce_order` proves the coverage and the depth bound of a reduction order.
+
 The `autograd`, `op_deriv` and `converges` tactics are in
 [`TorchLean/NN/Tactic`](../../NN/Tactic/README.md).
 
@@ -20,13 +25,14 @@ example {R : Type} [Storage R] [Add R] [Mul R] [OfNat R 0] [OfNat R 1]
   verify
 ```
 
-`verify` applies the theorems registered for checked einsum plans, so the executable plan and the
-independent tensor denotation agree on every input.
+`Verify/Lowering.lean` registers `Lowering.einsum_eq_denoteEinsum` for `verify`, so the statement
+holds for every checked einsum plan and every input: the executable lowering equals the tensor
+semantics `Semantics.denoteEinsum`.
 
 ## Building and using it
 
-`scripts/lake.sh build TorchLean.Tensor` builds the tactics. A proof imports the module of its
-tactic:
+`scripts/lake.sh build TorchLean.Tensor` builds the tactics. A proof imports the module of the
+tactic it uses:
 
 - `Verify.lean`: `verify`, `verify?`, which shows the rules and checks used, and the `@[verify]`
   attribute that registers a checker's soundness theorem. `Verify/Lowering.lean` registers the
@@ -37,14 +43,15 @@ tactic:
 - `Except.lean`: `except_cases`.
 - `ReduceOrder.lean`: `reduce_order`, which proves `order.Covers n` and `(order.tree n).depth ≤ k`
   for a composition of `ReduceOrder`s, and the command `#reduce_order order n`, which shows the
-  tree, its depth, its coverage and the error factor `(1 + u)^d - 1` at four binary formats.
-- `Init.lean`: the Aesop rule set `Verify` that `verify` uses and `instantiateOuterLets`, the
-  expression helper of the einops tactics.
+  tree, its depth, its coverage and the error factor `(1 + u)^d - 1` for binary16, bfloat16,
+  binary32 and binary64.
+- `Init.lean`: the Aesop rule set `Verify` used by `verify`, and `instantiateOuterLets`, an
+  expression helper for the einops tactics.
 
-The tactics run no external solver, and `verify` fails unless a registered theorem and checked
+The tactics call no external solver. `verify` fails unless the registered theorems and checked
 evidence close every goal.
 
 ## Documentation
 
-The [tactics section of docs/TENSOR.md](../../../docs/TENSOR.md#tactics) describes each tactic with
-examples, among them a CROWN query proved safe by `verify`.
+The [tactics section of docs/TENSOR.md](../../../docs/TENSOR.md#tactics) documents each tactic
+with examples, including a CROWN query proved safe by `verify`.

@@ -15,7 +15,7 @@ public meta import TorchLean.Tensor.Layers.Softmax
 These theorems evaluate the closed-form bounds of `TorchLean.Verify.RuntimeApprox.OnlineSoftmax` at
 sizes given as exact certificate data. `BlockedClosedForm` is the closed form of the online and the
 blocked two-pass softmax, which keep their weights or store them in a narrower format, and
-`StoredClosedForm` that of the recipes that sum stored weights or, as FlashAttention-2 does,
+`StoredClosedForm` that of the variants that sum stored weights or, as FlashAttention-2 does,
 the unrounded ones. A certificate (`BlockedCertificate`, `StoredCertificate`) fixes the schedule,
 the number of keys and blocks, the block size, the unit roundoffs and underflow allowances, a lower
 bound on the largest finite value and the bound, for values of magnitude at most one.
@@ -227,8 +227,9 @@ theorem storedClosedForm_of_interval {u η V V' mx b : ℝ} {N B T : ℕ} (hu : 
 /-- Exact data of a checked stored-weight closed form: `keys` keys in `blocks` blocks of at most
 `block`, the unit roundoff `u` and underflow allowance `η` of the working format, the bound `scale`
 of the weighted sum's values (`1` when the normalizer sums the stored weights, `1 + uL + keys ηL`
-for FlashAttention-2's recipe with stored-weight unit roundoff `uL` and underflow allowance `ηL`),
-a largest finite value at least `2 ^ rangeLog`, values of magnitude at most one, and the bound. -/
+for FlashAttention-2's algorithm with stored-weight unit roundoff `uL` and underflow allowance
+`ηL`), a largest finite value at least `2 ^ rangeLog`, values of magnitude at most one, and the
+bound. -/
 structure StoredCertificate where
   /-- The number of keys. -/
   keys : ℕ
@@ -253,8 +254,9 @@ def StoredCertificate.Holds (c : StoredCertificate) (mx : ℝ) : Prop :=
 
 /-- The checked stored-weight closed forms, over 4096 keys in 32 blocks of at most 128 at the unit
 roundoff `2 ^ (-24)` and underflow allowance `2 ^ (-150)` of `binary32` and a largest finite value
-at least `2 ^ 100`: the recipe that sums its stored weights within `2.31e-5`, and FlashAttention-2's
-recipe with `bfloat16` weights (`scale = 1 + 2 ^ (-8) + 4096 · 2 ^ (-134)`) within `2.32e-5`. -/
+at least `2 ^ 100`: the variant that sums its stored weights within `2.31e-5`, and
+FlashAttention-2's algorithm with `bfloat16` weights (`scale = 1 + 2 ^ (-8) + 4096 · 2 ^ (-134)`)
+within `2.32e-5`. -/
 def storedCertificates : List StoredCertificate :=
   [⟨4096, 128, 32, 1 / 2 ^ 24, 1 / 2 ^ 150, 1, 100, 231 / 10000000⟩,
     ⟨4096, 128, 32, 1 / 2 ^ 24, 1 / 2 ^ 150, 1 + 1 / 2 ^ 8 + 4096 / 2 ^ 134, 100,
@@ -373,7 +375,7 @@ theorem StoredCertificate.stored_output (c : StoredCertificate) (hc : c ∈ stor
   obtain ⟨z, hz, hfinite, hbound⟩ := main h1 h2 h3 h4
   exact ⟨z, hz, hfinite, hbound.trans h5⟩
 
-/-- FlashAttention-2's recipe over the keys of a checked certificate `c`, in `c.blocks` blocks of
+/-- FlashAttention-2's algorithm over the keys of a checked certificate `c`, in `c.blocks` blocks of
 at most `c.block`, the normalizer summed from the unrounded weights and the weights stored in an
 IEEE format `low` whose grid the working format contains, with `c.scale = 1 + uL + c.keys ηL` for
 the unit roundoff `uL` and underflow allowance `ηL` of `low`, under the hypotheses of

@@ -1,10 +1,10 @@
 # `TorchLean/NN/IR`
 
 `IR` is TorchLean's graph language. Model lowering, verification, export, the widgets, forward
-execution and the PyTorch and JAX imports all use it. A graph (`IR.Graph`) is a list of nodes in
-evaluation order, where a node's id is its position, and a list of outputs. A node is a graph
-input, a constant of the payload, or a registered operator of `TorchLean.Op` with one reference
-per input port. The structural check `Graph.check` accepts exactly the well-formed graphs
+execution and the PyTorch, JAX and StableHLO imports all use it. A graph (`IR.Graph`) is a list of
+nodes in evaluation order, where a node's id is its position, and a list of outputs. A node is a
+graph input, a constant of the payload, or a registered operator of `TorchLean.Op` with one
+reference per input port. The structural check `Graph.check` accepts exactly the well-formed graphs
 (`Graph.check_ok_iff`). Typed programs (`IR.Program`) extend graphs with element types,
 conversions and calls, and flows (`IR.Flow`) add branches and loops over blocks.
 
@@ -42,8 +42,9 @@ the rule of its operator.
 the modules that declare the names it uses, such as `TorchLean.NN.IR.Eval` for `Graph.eval`.
 
 - `TorchLean.IR.load` and `TorchLean.IR.loadFlow` (`TorchLean/NN/IR/Loaded.lean`) load the
-  document of a PyTorch or JAX capture as a checked program or flow, and `TorchLean.JAX.load`
-  (`TorchLean/NN/JAX.lean`) loads a Jaxpr capture.
+  document of a PyTorch, JAX or StableHLO capture as a checked program or flow, and
+  `TorchLean.JAX.load` (`TorchLean/NN/JAX.lean`) loads a Jaxpr capture. The captures themselves
+  are written by the Python package in [`python/`](../../../python/README.md).
 - `TorchLean.IR.lowerForward` (`TorchLean/NN/IR/Lowering.lean`) records a `TorchLean.Program` and
   returns the checked graph of registered operators it recorded, with its payload.
 - `TorchLean.IR.opTable` (`TorchLean/NN/IR/Table.lean`) is the op table that the Python captures
@@ -52,9 +53,12 @@ the modules that declare the names it uses, such as `TorchLean.NN.IR.Eval` for `
 ## Documentation
 
 [`docs/IR.md`](../../../docs/IR.md) is the reference: the JSON artifact, the shape rule of each
-operation, and what each operator of core ATen and of JAX means when it is imported. The guide's
-chapters on [the canonical graph IR][ir] and [the operator table][ops] walk through the IR with
-examples.
+operation, and what each operator of core ATen and of JAX means when it is imported.
+[`python/README.md`](../../../python/README.md) lists how each StableHLO operation is imported or
+why it is refused. The guide's pages [Graph IR][ir], [Registered Operators][ops],
+[IR and Compilers][compilers] and [StableHLO][stablehlo] cover the IR with examples.
 
-[ir]: https://lean-dojo.github.io/TorchLean/blueprint/Semantics-and-Graphs/The-Canonical-Graph-IR/
-[ops]: https://lean-dojo.github.io/TorchLean/blueprint/Semantics-and-Graphs/The-Operator-Table/
+[ir]: https://lean-dojo.github.io/TorchLean/blueprint/Intermediate-Representations-and-Compilers/Graph-IR/
+[ops]: https://lean-dojo.github.io/TorchLean/blueprint/Mathematical-Semantics-of-ML-Operators/Registered-Operators/
+[compilers]: https://lean-dojo.github.io/TorchLean/blueprint/Intermediate-Representations-and-Compilers/IR-and-Compilers/
+[stablehlo]: https://lean-dojo.github.io/TorchLean/blueprint/PyTorch-JAX-and-StableHLO/StableHLO/

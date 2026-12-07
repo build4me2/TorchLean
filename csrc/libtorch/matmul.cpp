@@ -1,6 +1,6 @@
 // Matrix products: the reproducible product, whose kernel Lean generates
 // (`TorchLean.Kernel.Matmul`), over batches, ATen's batched product, and the scaled batched
-// product with the guard that asks Lean to replay it on the host.
+// product with the guard under which Lean replays it on the host.
 #include "torchlean_libtorch.h"
 #include "replay.h"
 
@@ -147,7 +147,8 @@ Tensor logical(const Tensor& stored, uint32_t transposed) {
 // these operands (`TorchLean.Kernel.Matmul.Problem.batched`, with an address step of zero from one
 // matrix of a shared operand to the next), which reads the stored operands; otherwise the product
 // is ATen's `bmm`, which reads a shared operand through a view of the batch with a zero stride.
-// Neither path copies a shared operand here. Lean reads the setting once, so it decides.
+// Neither path copies a shared operand here. Lean reads the setting once, and that read selects
+// the path.
 Tensor batched_product(uint8_t reproducible, b_lean_obj_arg generate, b_lean_obj_arg variant,
                        const Tensor& a, const Tensor& b, uint32_t batch, uint32_t m,
                        uint32_t n, uint32_t p, uint32_t transposeA, uint32_t transposeB,
@@ -174,7 +175,7 @@ Tensor batched_product(uint8_t reproducible, b_lean_obj_arg generate, b_lean_obj
   return aten<"bmm">(logical(each(a, sharedA), transposeA), logical(each(b, sharedB), transposeB));
 }
 
-// `scale` times the batched product and the range-loss flag that asks Lean to replay it from the
+// `scale` times the batched product and the range-loss flag under which Lean replays it from the
 // original operands: one flag for the whole batch, or with `each_product` one for each product of
 // the batch, which reads only that product's operands and result. The flag is a Boolean tensor, of
 // shape `[]` or `[batch]`, not yet gated by `scale`'s finiteness. The product is
@@ -324,7 +325,7 @@ extern "C" LEAN_EXPORT lean_obj_res torchlean_cuda_buffer_bmm_shared(
   });
 }
 
-// `scale` times the batched product, and whether range loss asks Lean to replay it from the
+// `scale` times the batched product, and whether range loss makes Lean replay it from the
 // original operands (`scaled_product` over the whole batch).
 extern "C" LEAN_EXPORT lean_obj_res torchlean_cuda_buffer_scaled_bmm(
     uint8_t reproducible, b_lean_obj_arg generate, b_lean_obj_arg variant, b_lean_obj_arg first,
@@ -354,8 +355,8 @@ extern "C" LEAN_EXPORT lean_obj_res torchlean_cuda_buffer_scaled_bmm(
   });
 }
 
-// `scale` times the batched product, a flag for each product of the batch that range loss asks
-// Lean to replay from its original operands, and whether any flag is set (`scaled_product` for
+// `scale` times the batched product, a flag for each product of the batch whose range loss makes
+// Lean replay it from its original operands, and whether any flag is set (`scaled_product` for
 // each product). Each flag reads its own product's operands and result, so it does not depend on
 // the other products of the batch. The flags are a buffer of `batch` entries of the operands'
 // dtype, one for a flagged product and zero otherwise, and all zero when `scale` is not finite.

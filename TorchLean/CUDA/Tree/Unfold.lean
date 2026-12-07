@@ -38,7 +38,7 @@ device memory as an `Tree.DeviceArena`, which `Fold.run` folds without copying i
 native build is trusted like `Expansion.expandDevice`, with the same premise and assumption on the
 arithmetic of the `Scalar` instance, and the tests compare the arenas it builds with those of
 `Unfold.build` bit for bit. `Unfold.run` uses the device when LibTorch and a usable device are
-present, and `Unfold.results` on the host otherwise or when the device gives up.
+present, and `Unfold.results` on the host otherwise or when the device build returns `none`.
 -/
 
 @[expose] public section

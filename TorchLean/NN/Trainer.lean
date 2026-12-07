@@ -60,8 +60,8 @@ from a runtime configuration.
 
 Example:
 ```lean
--- The defaults train on the CPU in Lean's `Float32`. `ieee` swaps in the bit-level reference
--- semantics, which is the setting to reach for when a result looks like a rounding artifact.
+-- The defaults train on the CPU in Lean's `Float32`. `ieee` selects the bit-level reference
+-- semantics, which helps decide whether a result is a rounding artifact.
 def settings : Trainer.RunConfig :=
   { optimizer := optim.sgd { lr := 0.01, momentum := some 0.9 }
     arithmetic := .native

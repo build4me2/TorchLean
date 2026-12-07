@@ -25,7 +25,7 @@ from `0.0`, so 1000 steps of reward 0.1 come to 99.9999999999986.
 
 - An episode ends at the first transition with `terminated || truncated`, or after `maxSteps`
   steps. The flags follow Gymnasium's API: https://gymnasium.farama.org/
-- The metric is the **undiscounted** sum of rewards along the episode, the usual "episode return"
+- The metric is the undiscounted sum of rewards along the episode, the usual "episode return"
   of Gym-style benchmarks and the return $G_t$ of eq. (3.7) in Sutton and Barto, *Reinforcement
   Learning: An Introduction* (2nd ed., MIT Press, 2018), Section 3.3, whose (3.8) is the discounted
   form: http://incompleteideas.net/book/the-book-2nd.html

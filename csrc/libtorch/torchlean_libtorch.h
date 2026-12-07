@@ -239,7 +239,7 @@ std::optional<R> replayable(bool io, bool island, R (*function)(P...),
 // result that are not buffers do not depend on device data; it reads no device data on the host; it
 // works only on the current stream of one device, that of its buffers or, when it has none, the
 // selected one; and the only change it makes to a handle it is given is to release it, which the
-// replay checks when it records the call. A replay knows an export by its address and its arguments
+// replay checks when it records the call. A replay matches an export by its address and arguments
 // alone, so anything else its result depends on, such as a setting of its own library, is one of
 // its arguments or does not change while a replay holds one of its calls. A replay keeps a thunk of
 // each call it records, code of the export's library, which it runs when it captures, checks or
@@ -446,15 +446,16 @@ inline Tensor host_copy(const Tensor& x, std::optional<ScalarType> dtype = std::
 }
 
 // Lean passes and receives scalar words as little-endian bytes (`Bytes.pushWordLE`,
-// `Bytes.wordFromLE`). `host_words` and `word_bytes` copy them to and from tensors byte for byte, so
-// the native backend builds only for little-endian hosts, as every host of a CUDA device is.
+// `Bytes.wordFromLE`). `host_words` and `word_bytes` copy them to and from tensors byte for byte,
+// so the native backend builds only for little-endian hosts, as every host of a CUDA device is.
 static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
               "the native backend copies Lean's little-endian words in host byte order");
 
 // A contiguous host tensor of `dtype` whose elements are the little-endian words of `bytes`, one
 // per `element_size(dtype)` bytes. `what` names the block in the error for a partial word.
 Tensor host_words(b_lean_obj_arg bytes, ScalarType dtype, const char* what);
-// The elements of `x`, converted to `dtype` if one is given, as a byte array of little-endian words.
+// The elements of `x`, converted to `dtype` if one is given, as a byte array of little-endian
+// words.
 lean_obj_res word_bytes(const Tensor& x, std::optional<ScalarType> dtype = std::nullopt);
 
 /// `host.to(options().dtype(dtype), false, true)`: a copy of `host` on the selected device in

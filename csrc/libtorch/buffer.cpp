@@ -55,7 +55,8 @@ size_t nbytes(const Tensor& x) {
   return static_cast<size_t>(x.numel()) * static_cast<size_t>(x.element_size());
 }
 
-// Drop the handle's storage ownership; `release_data` also tells a replay region holding it.
+// Drop the handle's storage ownership; `release_data` also notifies a replay region holding it
+// (`replay::forget`).
 bool drop_data(torchlean_cuda_buffer* buffer) {
   if (!buffer || !buffer->tensor) return false;
   const size_t size = buffer->size;
@@ -383,8 +384,8 @@ void poison(torchlean_cuda_buffer* buffer) {
 }
 
 // The bytes of `run` for another buffer. A tensor that spans its whole storage is shared, and a
-// copy would hold the same bytes at an address aligned like any allocation. Sharing is sound only under
-// the backend's rule that no native operation writes into a buffer it is given
+// copy would hold the same bytes at an address aligned like any allocation. Sharing is sound only
+// under the backend's rule that no native operation writes into a buffer it is given
 // (csrc/libtorch/README.md, docs/TRUST_BOUNDARIES.md), which every export must keep. Part of a
 // larger allocation is copied, so the new buffer neither keeps that allocation alive nor reads at
 // an offset, which ATen's vectorized reductions split differently.

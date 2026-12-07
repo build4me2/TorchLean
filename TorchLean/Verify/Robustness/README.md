@@ -40,9 +40,12 @@ input, so it is usually looser than a CROWN bound on a box.
 
 [docs/VERIFY.md](../../../docs/VERIFY.md) describes the verification layer, and the
 [verification examples](../../../TorchLeanExamples/Verification/README.md) prove a margin for a
-small ReLU network by a CROWN query.
+small ReLU network by a CROWN query. The robustness section of the guide's page
+[Learning Theory][guide] works through these theorems.
 
 - Hein and Andriushchenko, "Formal guarantees on the robustness of a classifier against
   adversarial manipulation," NeurIPS 2017.
 - Wong and Kolter, "Provable defenses against adversarial examples via the convex outer
   adversarial polytope," ICML 2018.
+
+[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Mathematical-Foundations-of-Machine-Learning/Learning-Theory/

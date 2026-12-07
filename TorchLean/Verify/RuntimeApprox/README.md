@@ -111,9 +111,11 @@ for the end-to-end `NF` bounds.
 
 [docs/ROUNDOFF.md](../../../docs/ROUNDOFF.md) describes every file, the `roundoff` rules, the
 coverage check and the analyses that fail, the two error models `NF` and `Roundoff`, and the
-numerical certificates. The [trust guide][trust] separates coverage registration from proved
-bounds, and the guide's [operator chapter][ops] lists the operators of the table with their bound
+numerical certificates. [`docs/TRUST_BOUNDARIES.md`][trust] separates coverage registration from
+proved bounds. The guide's page [Runtime Approximation][guide] works through the approximation
+relations, and [Registered Operators][ops] lists the operators of the table with their bound
 propagations.
 
 [trust]: ../../../docs/TRUST_BOUNDARIES.md#lean-axioms-and-hidden-implementations
-[ops]: https://lean-dojo.github.io/TorchLean/blueprint/Semantics-and-Graphs/The-Operator-Table/
+[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Floating-Point-Arithmetic-and-Numerical-Analysis/Runtime-Approximation/
+[ops]: https://lean-dojo.github.io/TorchLean/blueprint/Mathematical-Semantics-of-ML-Operators/Registered-Operators/

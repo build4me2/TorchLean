@@ -25,16 +25,16 @@ namespace TorchLean.Robustness
 /-!
 # Robustness specifications (polymorphic)
 
-The definitions here give a reusable vocabulary for **robustness properties** of tensor-valued
-functions: distances and balls for any tensor norm, Lipschitz, adversarial-robustness,
-certified-robustness and contraction predicates, and a sensitivity ratio.
+This module defines robustness properties of tensor-valued functions: distances and balls for any
+tensor norm, Lipschitz, adversarial-robustness, certified-robustness and contraction predicates,
+and a sensitivity ratio.
 
 Each norm argument is a function on the one shape it measures, so a norm defined only on `[2]`
 (say `|x₀| + 2 |x₁|`) can be passed, and the universal norms `Tensor.maxAbs` and `‖·‖`
 specialize to the shape at hand. A classifier may return labels of any type (`Nat`, `Fin n`,
 `Bool`), compared by equality.
 
-Every definition is **scalar-polymorphic** in `α` via `[TorchLean.Storage α] [Context α]`, so the
+Every definition is scalar-polymorphic in `α` via `[TorchLean.Storage α] [Context α]`, so the
 same spec can be instantiated for:
 
 - `ℝ` (paper-style theorems),

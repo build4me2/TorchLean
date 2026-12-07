@@ -26,7 +26,7 @@ public import TorchLeanExamples.Verification.VNNComp.MNISTFC
 public import TorchLeanExamples.Verification.Lyapunov.AllInLean
 
 /-!
-# CLI
+# Verification CLI
 
 Unified verification CLI registry.
 

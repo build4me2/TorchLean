@@ -61,7 +61,7 @@ pass (`CROWN.Op.outputBoxCROWN?`) and the forward α-CROWN pass (`CROWN.Op.runAl
 [docs/CROWN.md](../../../docs/CROWN.md) describes every file, the passes and their theorems, the
 operators and shapes they bound, certificate acceptance, input subdivision and the panels. The
 [Safety Verdicts](../../../docs/VERIFY.md#safety-verdicts) section of `docs/VERIFY.md` says which
-verdicts a theorem over `ℝ` backs, and the guide's page [Neural Network Verification][guide] walks
+verdicts a theorem over `ℝ` backs, and the guide's page [Neural Network Verification][guide] works
 through the passes.
 
-[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Verification-and-Certificates/Neural-Network-Verification/
+[guide]: https://lean-dojo.github.io/TorchLean/blueprint/Formal-Verification-and-Certificates/Neural-Network-Verification/

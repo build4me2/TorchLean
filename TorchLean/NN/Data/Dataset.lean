@@ -99,7 +99,7 @@ def inputs : Tensor Float [4, 2] :=
 
 def targets : Tensor Float [4, 1] := [[0.0], [1.0], [1.0], [0.0]]
 
--- The sample axis leaves the type, and what stays is the shape of one sample.
+-- The dataset type records the shape of one sample; the sample count is not part of it.
 def dataset : Data.Dataset [2] [1] := Data.fromTensors inputs targets
 ```
 -/
@@ -147,8 +147,8 @@ task-specific examples keep their own sample logic and still return a standard `
 
 Example:
 ```lean
--- The samples are computed in Lean, with nothing read from disk. `α` stays abstract, so one
--- builder serves a `native` run and an `ieee` run.
+-- The samples are computed in Lean, with nothing read from disk. `α` stays abstract, so the
+-- same builder works for a `native` run and an `ieee` run.
 def dataset : Data.Dataset [1] [1] :=
   Data.generate fun {_α} _ _ _ =>
     Array.ofFn (n := 8) fun (i : Fin 8) =>
@@ -243,8 +243,6 @@ is dropped.
 
 Example:
 ```lean
--- Sixteen single samples become four batched samples, and the batch axis lands in front of both
--- shapes so a batched model accepts the result unchanged.
 def batched (dataset : Data.Dataset [2] [1]) :
     Data.Dataset [4, 2] [4, 1] :=
   Data.batch 4 dataset (shuffle := true) (seed := 0)

@@ -457,9 +457,9 @@ def ProjectionPerturbationWithin {α : Type} [Storage α] [OfNat α 1] [Add α] 
       py i ≤ projectY cert.camera (corner cert.corners i) + eps
 
 /--
-The claimed 2D box encloses every perturbed projected corner. Downstream consumers want this
-postcondition: after a bounded perturbation, the candidate 3D artifact projects inside the
-detector's claimed 2D box.
+The claimed 2D box encloses every perturbed projected corner. This is the postcondition that
+downstream consumers use: after a bounded perturbation, the candidate 3D artifact projects inside
+the detector's claimed 2D box.
 -/
 def EnclosesPerturbed {α : Type} [Storage α] [LE α]
     (cert : BoxCameraCert α) (px py : Fin cert.pointCount → α) : Prop :=

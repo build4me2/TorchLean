@@ -1,8 +1,8 @@
 # Model examples
 
 These are complete runnable models, from a perceptron to GPT-style decoders, diffusion and
-reinforcement learning. I use `mlp` for a quick check of the everyday training path; the larger
-examples are where data loading, CUDA, sequence state, sampling and saved artifacts become visible.
+reinforcement learning. `mlp` is the quickest check of the everyday training path, and the larger
+examples exercise data loading, GPU execution, sequence state, sampling and saved artifacts.
 
 ## An example
 
@@ -31,10 +31,10 @@ mixed-dtype token inputs and floating-point parameters.
 | --- | --- |
 | `Classical/` | the perceptron and k-means on small synthetic datasets written in Lean, and the four-point k-nearest-neighbor classifier of the guide's API chapter |
 | `Graph/` | a graph attention network (`nn.gat`) on Zachary's karate club, CPU |
-| `Multimodal/` | CLIP (`nn.clip`, `Loss.clip`) on paired synthetic views, CPU and CUDA |
+| `Multimodal/` | CLIP (`nn.clip`, `Loss.clip`) on paired synthetic views, CPU and GPU |
 | `Supervised/` | MLP, KAN and LSTM forecasting, and training on one GPU while a second evaluates |
 | `Vision/` | CNN, LeNet-5, AlexNet, VGG-11, MobileNetV2, EfficientNet-B0, DenseNet-121, ResNet, and ViT |
-| `Sequence/` | RNN, LSTM, Transformer, GPT-style models, Mamba, a LLaMA-style decoder, BERT pretraining (`nn.bert`) and word2vec (`nn.skipGram`) on synthetic data, CPU and CUDA |
+| `Sequence/` | RNN, LSTM, Transformer, GPT-style models, Mamba, a LLaMA-style decoder, BERT pretraining (`nn.bert`) and word2vec (`nn.skipGram`) on synthetic data, CPU and GPU |
 | `Generative/` | autoencoder, masked autoencoder, diffusion, and the normalizing flows RealNVP and Glow |
 | `Operators/` | Fourier neural operators, complex regression, and physics-informed neural fields |
 | `RL/` | PPO, A2C, DQN, DDPG, TD3, SAC, tabular and dynamic-programming GridWorld, bandits, and tree search on Nim |
@@ -62,7 +62,7 @@ python3 scripts/datasets/torchlean_data_convert.py --help
 
 `RealData.lean` holds the CIFAR-10 and ImageNet-style image sets and their cropping loader, the
 flags for them and for the household-power windows, a text-corpus reader, the Auto MPG table and
-the hints that tell you how to prepare missing data. `TrainCommand.lean` runs the CSV, NPY and
+the hints for preparing missing data. `TrainCommand.lean` runs the CSV, NPY and
 forecasting commands through `TorchLean.CLI.Training`, with flags from `TorchLean.Trainer.RunConfig`
 and logs as `TorchLean.Trainer.TrainLog`. A few small runs:
 

@@ -176,8 +176,8 @@ def energy {α : Type} [Add α] [Mul α] [Zero α] [One α] [Neg α] [Div α] {n
 /-- State sequence of an asynchronous update schedule: `trajectory p useq s0 k` is the state after
 `k` updates from `s0`, where the update from step `k` to step `k + 1` acts on coordinate `useq k`.
 
-PyTorch analogy: typical NN libraries have no counterpart. The closest picture is a deterministic
-update schedule for coordinate descent.
+PyTorch analogy: typical NN libraries have no counterpart. The closest analogue is a
+deterministic update schedule for coordinate descent.
 -/
 def trajectory {α : Type} [Add α] [Mul α] [Zero α] [One α] [Neg α]
     [LE α] [DecidableRel ((· ≤ ·) : α → α → Prop)] {n : Nat}

@@ -271,8 +271,9 @@ def divNatRange (count : Nat) (range : Interval Value) : Interval Value :=
 def meanLeftRange (count : Nat) (range : Interval Value) : Interval Value :=
   divNatRange count (sumLeftRange count range)
 
-/-- The squares of the values of `residual`. The interval product forgets that both factors are
-the same value, and the proved ReLU transfer restores the nonnegativity of the square. -/
+/-- The squares of the values of `residual`. The interval product treats the two factors as
+independent although they are the same value, and the proved ReLU transfer restores the
+nonnegativity of the square. -/
 def squareRange (residual : Interval Value) : Interval Value :=
   Binary.Interval.relu (Binary.Interval.mul residual residual)
 

@@ -24,7 +24,7 @@ public import TorchLean.Tensor.Random
 public import TorchLean.Tensor.HalfPrecision
 
 /-!
-# CUDA Kernel Coverage: Elementwise Ops
+# Elementwise operators on CUDA
 
 Activation regressions cover `relu`, `tanh`, `sigmoid` and `silu` on device buffers. A composite
 forward and backward pass compares the CUDA eager tape with the CPU tape through `add`, `sub`,

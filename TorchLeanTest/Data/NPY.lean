@@ -19,8 +19,8 @@ to a scratch fixture.
 The checks cover three properties:
 
 - Every decode path agrees bit for bit, not approximately. The decoders reinterpret stored bits
-  rather than computing, so equality is the honest test and a tolerance would hide exactly the
-  transcription bugs this is meant to catch.
+  rather than computing, so the checks use exact equality; a tolerance would hide transcription
+  errors.
 - The values `==` on `Float` cannot see are checked from their bit patterns: both signed zeros,
   both infinities and the extremes of either format exactly. NaNs are checked as the canonical NaN
   that Lean's `Float.ofBits` makes of every NaN pattern, sign and payload included.

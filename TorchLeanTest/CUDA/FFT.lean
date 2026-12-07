@@ -12,7 +12,7 @@ public import TorchLean.NN.ScalarTrainer.EagerOps
 public import TorchLeanTest.Harness.CUDA
 
 /-!
-# CUDA Kernel Coverage: Real FFT
+# Real FFT buffers on CUDA
 
 Low-level coverage of the packed real FFT buffer primitives:
 

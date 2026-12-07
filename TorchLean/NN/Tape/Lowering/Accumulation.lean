@@ -10,7 +10,7 @@ public import TorchLean.Tensor.ShapeErasure
 public import TorchLean.NN.Tape.Backward
 
 /-!
-# Runtime Gradient Accumulation Link
+# Runtime gradient accumulation
 
 Gradients on the runtime tape accumulate in a dense array of shape-erased tensors, and the proved
 autograd algebra adds typed contexts with `TorchLean.TensorPack.add`. Folding the runtime updates
