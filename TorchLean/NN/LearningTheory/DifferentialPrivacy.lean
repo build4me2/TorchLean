@@ -40,8 +40,8 @@ measurability enters as a hypothesis where it is needed (`MeasurableSet S` for a
 - `M` is a randomized training procedure / query mechanism.
 
 The stability development in `TorchLean.NN.LearningTheory.Stability` uses datasets
-`Tensor Z [n]`, with a `Fin n → Z` view, for a fixed sample size `n`. For DP, `Adj` can then be
-defined as replacing one coordinate.
+`Tensor Z [n]`, read with `Tensor.getScalar`, for a fixed sample size `n`. For DP, `Adj` can then
+be defined as replacing one coordinate.
 
 ## References
 
@@ -85,18 +85,14 @@ $$
 
 Probabilities are the measures `(M a : Measure β) S`, so the inequality lives in `ENNReal`. The
 predicate imposes no symmetry on `Adj`, no nonnegativity condition on `ε` and no upper bound on
-`δ`, and callers add the adjacency and budget restrictions their application needs.
+`δ`, and callers add the adjacency and budget restrictions their application needs. At `δ = 0` it
+is pure differential privacy.
 -/
 def DifferentialPrivacy (Adj : α → α → Prop) [MeasurableSpace β]
     (M : Mechanism α β) (ε : ℝ) (δ : ENNReal) : Prop :=
   ∀ a a', Adj a a' →
     ∀ S : Set β, MeasurableSet S →
       (M a : Measure β) S ≤ (ENNReal.ofReal (Real.exp ε)) * (M a' : Measure β) S + δ
-
-/-- A common special case: $\delta=0$ (“pure DP”). -/
-abbrev PureDP (Adj : α → α → Prop) [MeasurableSpace β]
-    (M : Mechanism α β) (ε : ℝ) : Prop :=
-  DifferentialPrivacy (α := α) (β := β) Adj M ε 0
 
 /--
 $\delta$-monotonicity: if a mechanism is $(\varepsilon,\delta_1)$-DP and

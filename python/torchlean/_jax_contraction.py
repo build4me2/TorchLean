@@ -36,12 +36,18 @@ class ContractionImport:
         implementation-defined (its "Errors" section), so wrapping modulo ``2 ^ width``, as in
         ``wrapping``, is the importer's choice. The operands are moved to batch, left free, right
         free and contracted axes, broadcast to that joint shape and multiplied there, and the
-        contracted axes summed by ``wrapping``'s tree or ``reduce_or``."""
+        contracted axes summed by ``wrapping``'s tree or ``reduce_or``. An explicit precision is
+        refused but ``HIGHEST`` on binary32 or binary64 operands of the result's type: it asks
+        for their own format, in which the IR contracts (JAX's own linear algebra, such as
+        ``jnp.linalg.pinv`` and ``lstsq``, asks for it)."""
         from .jaxpr import Unsupported, _is_integer
         precision = params.get("precision")
         defaults = (None, (jax.lax.Precision.DEFAULT, jax.lax.Precision.DEFAULT),
                     jax.lax.DotAlgorithmPreset.DEFAULT)
-        if precision not in defaults:
+        highest = (jax.lax.Precision.HIGHEST, jax.lax.Precision.HIGHEST)
+        exact = precision == highest and self.current_dtype in ("float32", "float64") and all(
+            self.nodes[i]["dtype"] == self.current_dtype for i in (left, right))
+        if precision not in defaults and not exact:
             raise Unsupported("dot_general: an explicit precision or dot algorithm needs an "
                               "operand/accumulator arithmetic rule; the IR contraction does not "
                               f"implement {precision}")
@@ -135,9 +141,7 @@ class ContractionImport:
         reference implementation raises ``NotImplementedError`` for one. A float8 result is that of
         the operands converted exactly to binary32, contracted, selected and set to zero there, and
         rounded once to the format, as ``widened`` rounds a float8 ``dot_general``. XLA's CPU code
-        rounds it twice, through binary16, in each mode, as it rounds a float8 ``dot_general``
-        (scripts/checks/ir_capture_jax_contraction.py,
-        test_float8_contractions_convert_their_operands)."""
+        rounds it twice, through binary16, in each mode, as it rounds a float8 ``dot_general``."""
         from .jaxpr import Unsupported, _is_integer
         numbers = params["ragged_dot_dimension_numbers"]
         (lc, rc), (lb, rb) = numbers.dot_dimension_numbers
@@ -245,17 +249,26 @@ class ContractionImport:
         as XLA's CPU code converts them, a float8 kernel's too. A padding cell is a zero
         multiplied by its kernel entry, as StableHLO pads the input before its dot products
         (spec.md:2410-2411), so an infinite or NaN entry over padding gives NaN; XLA's CPU code
-        skips the padding at some shapes (``TorchLean/NN/IR/README.md``). Other layouts, input
-        dilation and batch groups need the general convolution."""
+        skips the padding at some shapes (``docs/IR.md``). The operands of other layouts are
+        permuted to these, and the result back. Input dilation and batch groups need the general
+        convolution."""
         from .jaxpr import Unsupported, _REDUCED_FLOATS, _binary, _holds
         source, kernel = parents
         numbers = params["dimension_numbers"]
         rank = len(self.shape(source)) - 2
         identity = tuple(range(rank + 2))
-        if (tuple(numbers.lhs_spec), tuple(numbers.rhs_spec), tuple(numbers.out_spec)) != \
-                (identity, identity, identity):
-            raise Unsupported("conv_general_dilated: only the NC..., OI... and NC... layouts "
-                              "are imported")
+        lhs, rhs, out = ([int(d) for d in spec] for spec in numbers)
+        if (tuple(lhs), tuple(rhs), tuple(out)) != (identity, identity, identity):
+            value = self.fixed(kernel)
+            if value is None:
+                kernel = self.permute(kernel, rhs)
+            else:
+                value = np.transpose(value, rhs)
+                kernel = self.constant(value, jax.core.ShapedArray(value.shape, value.dtype))
+            leading = {**params, "dimension_numbers": type(numbers)(identity, identity, identity)}
+            result = self.convolution([self.permute(source, lhs), kernel], leading,
+                                      [shape[d] for d in out])
+            return self.permute(result, [int(d) for d in np.argsort(out)])
         if (any(int(d) != 1 for d in params["lhs_dilation"])
                 or int(params["batch_group_count"]) != 1):
             raise Unsupported("conv_general_dilated: input dilation and batch groups need the "

@@ -2,23 +2,52 @@
 title: Verification Bounds
 ---
 
-Take a classifier that calls one image a 7. If we let each pixel move a little, can
-another class overtake 7? We can answer that for an entire box of inputs if we can bound
-the gap between its logit and each competitor.
+Let's look at what happens when we perturb a model's input. We'll compute bounds on its outputs
+over an input region, starting with interval bound propagation (IBP). Then we'll try CROWN, which
+can retain more information about how the outputs depend on the inputs.
 
-We'll first use interval bound propagation (IBP) to bound the logits, then use CROWN to
-bound a difference directly. We'll also look at what Lean checks when another tool
-supplies the bounds.
+We'll also check certificates exported by other tools. Each checker has a specific job:
+some recompute bounds, while others only check the consistency of supplied bounds and witnesses.
+
+<figure class="media-slab">
+  <img src="{{ '/assets/media/examples/showcase/verification-bounds.png' | relative_url }}" alt="IBP and alpha-CROWN verification example"/>
+  <figcaption>Figure 1. Interval bounds from IBP and the tighter bounds of alpha-CROWN for the same
+  network and input region.</figcaption>
+</figure>
 
 ## The Question
 
-We need a model, an input box, and a property to check. TorchLean lowers the model to an
-`IR.Graph` and propagates bounds over its registered operations. For a classifier, we want
-the target logit minus every competing logit to be strictly positive throughout the box.
+Here's the robustness question we'll work with:
+
+> For every input inside a small box around the example point, can the model’s output still satisfy
+> the desired margin or safety condition?
+
+To ask it in TorchLean, we need four things:
+
+- a model, written in the same API used for training examples
+- a lowered graph of registered operators (`TorchLean.IR.Graph`), so verifier code can traverse its
+  nodes by id
+- an input box, with lower and upper bounds for every input coordinate
+- an output property, usually a margin such as
+  $\operatorname{logit}\_{\mathrm{true}}-\operatorname{logit}\_{\mathrm{other}}>0$ for every other
+  class
+
+So the common path is:
+
+1. write or import a TorchLean model,
+2. lower it to a graph of registered operators (`TorchLean.IR.Graph`),
+3. attach an input box,
+4. run a bound engine,
+5. inspect or check the output bounds.
+
+For a trained model, `trained.verify` (in `TorchLean/Verify/Trainer.lean`) keeps the model, input
+box, output property, and bound pass together. Imported weights need to be attached to a supported
+graph.
+External verifier leaves go through a separate artifact reader, which doesn't recompute their
+bounds.
 
 Let's build an input box for a small MLP. We'll use `inputCenter` as its center and `eps` as its
-radius. The definitions on this page work over any scalar `α` with the verifier's bound
-operations:
+radius. The definitions below work over any scalar `α` with the verifier's bound operations:
 
 ```lean
 open CROWN
@@ -29,19 +58,19 @@ variable {α : Type} [Storage α] [Context α] [FromFloat α]
 def inputBox : FlatBox α :=
   let inputCenter : Tensor α [2] := Tensor.map ofFloat ([0.5, 0.8] : Tensor Float [2])
   let eps : α := ofFloat 0.1
-  FlatBox.lInfBall inputCenter eps
+  FlatBox.linfBox inputCenter (Tensor.full [2] eps)
 ```
 
-The bound passes run on an import (`IR.Imported`): the lowered graph with its payload, which
-`LoweredModel.toImported` gives for a lowered model. Its input `0` takes the flattened `inputBox`.
-IBP propagates the input box
+The bound passes take the lowered graph with its payload (`IR.LoweredGraph`, which
+`IR.lowerForward` returns for a model), whose input `0` takes the flattened `inputBox`. IBP
+propagates the input box
 
 $$[\mathtt{inputCenter}-\mathtt{eps},\mathtt{inputCenter}+\mathtt{eps}].$$
 
 ```lean
-def ibpOutput (imported : IR.Imported α) : IO (FlatBox α) := do
-  let ibp := imported.runIBP inputBox
-  IO.ofExcept (imported.outputBox? ibp)
+def ibpOutput (imported : IR.LoweredGraph α) : IO (FlatBox α) := do
+  let ibp := CROWN.Op.IntervalTable.ibp imported.graph imported.payload inputBox
+  IO.ofExcept (CROWN.BoundRun.outputBox imported.graph ibp.boxes)
 ```
 
 IBP returns node-indexed `FlatBox` values, each storing a flattened dimension plus lower and upper
@@ -133,18 +162,19 @@ For ReLU, the affine relaxation depends on the pre-activation interval:
 - if the interval is entirely nonpositive, ReLU is exactly zero
 - if the interval crosses zero, CROWN uses a sound linear envelope
 
-We can ask the imported graph for a CROWN output box. That request runs the backward pass on every
+We can ask the lowered graph for a CROWN output box. That request runs the backward pass on every
 backend (interval coefficients swept from the output to the input with outward rounding), and a
 node without an affine transfer keeps its IBP enclosure:
 
 ```lean
-def crownOutput (imported : IR.Imported α) : IO (FlatBox α) :=
-  IO.ofExcept (imported.outputBoxCROWN? inputBox)
+def crownOutput (imported : IR.LoweredGraph α) : IO (FlatBox α) :=
+  IO.ofExcept (CROWN.Op.outputBoxCROWN? imported.graph imported.payload inputBox)
 ```
 
 The result is another `FlatBox` for the output node. It need not improve on IBP. The forward α-CROWN
-pass `TorchLean.CROWN.Op.outputBoxAlphaCROWN?` on `imported.graph` runs on backends supporting exact
-affine reassociation and falls back to this box on the others. When the intermediate objects are
+pass `TorchLean.CROWN.Op.outputBoxAlphaCROWN?` on `imported.graph` runs at an ordered field whose
+context is exact (`LawfulContext α`), and the verification API's `alphaCROWN` algorithm, which
+does not ask for one, runs `outputBoxCROWN?` at every scalar. When the intermediate objects are
 needed, `TorchLean.CROWN.Op.crownBoxes` on `imported.graph` returns the box of every node from full
 CROWN, and `TorchLean.CROWN.Op.runCROWN` on `imported.graph` returns nodewise affine bounds, not
 only the output box.
@@ -154,19 +184,22 @@ $\operatorname{logit}_0-\operatorname{logit}_1$, so the verifier can push a sing
 backward through the graph instead of bounding every output independently:
 
 ```lean
-def margin (imported : IR.Imported α) : IO α := do
-  let ibp := imported.runIBP inputBox
+def margin (imported : IR.LoweredGraph α) : IO α := do
+  let ibp := CROWN.Op.IntervalTable.ibp imported.graph imported.payload inputBox
   let objV : Tensor α [3] := Tensor.map ofFloat ([1.0, -1.0, 0.0] : Tensor Float [3])
-  let obj : Graph.FlatTensor α := { n := 3, v := objV }
-  let objectiveBox ← IO.ofExcept (imported.backwardObjectiveBox? ibp inputBox obj)
+  let obj : CROWN.FlatTensor α := ⟨3, objV⟩
+  let objectiveBox ← IO.ofExcept (CROWN.Op.backwardObjectiveBox? ibp obj)
   pure (Tensor.getAtOrZero objectiveBox.lo [0])
 ```
 
 `margin` is the reported candidate lower bound on $p_0 - p_1$ over the input box. Its semantic
 guarantee has the same soundness obligations as the output enclosure above.
 
-`backwardObjectiveBox?` reads the affine context of the import's input `0` and output node, so the
-caller does not build that context by hand.
+`backwardObjectiveBox?` reads the affine context of the graph's input `0` and output node, so the
+caller does not build that context by hand. It takes the interval table as an
+`Op.IntervalTable`, which only IBP from the input box (`IntervalTable.ibp`) or full CROWN over
+such a table (`IntervalTable.crown`) builds, so its soundness theorem needs no premise on the
+table.
 
 The model, graph, bounds, and certificate checks all refer to the same node ids and tensor shapes.
 
@@ -186,9 +219,9 @@ coefficients by parent occurrence and adds the contributions when a parent appea
 Convolution transfers accept groups, dilation, asymmetric padding, and arbitrary leading batch
 dimensions, with the configuration and payload checked together. A convolution node in
 PyTorch's layout reads its kernel as `(outC, inC / groups, k...)`, keeping for each output
-channel the input channels of its group (`TorchLean.Conv.packedKernel`). The backward pass sends
-coefficients through a convolution by the transposed convolution, so it builds no dense matrix
-over the flattened coordinates.
+channel the input channels of its group. The backward pass sends coefficients through a
+convolution by the transposed convolution, so it builds no dense matrix over the flattened
+coordinates.
 
 LayerNorm normalizes the whole suffix beginning at its chosen axis. On `[2,2,2]`, axis one means
 two independent rows with normalized shape `[2,2]` (flattening all eight entries into one row would
@@ -331,9 +364,9 @@ Let's distinguish what the results of these commands tell us:
   supported graph operations, and report the resulting margin predicate.
 - `ibp-cert` replays a stored IBP bound for a small 3-4-2 ReLU MLP. It is a regression fixture
   for the checker API and an example of the finite objects Lean can reload.
-- $\alpha,\beta$-CROWN-style leaf artifacts carry one terminal external-verifier claim into Lean. The checker
-  validates the schema, box nesting and root coverage, tensor dimensions, and witness lower-bound comparison represented in
-  that artifact.
+- $\alpha,\beta$-CROWN-style leaf artifacts carry one terminal external-verifier claim into Lean.
+  The checker validates the schema, box nesting and root coverage, tensor dimensions, and witness
+  lower-bound comparison represented in that artifact.
 - VNN-COMP-style examples show how a benchmark-shaped network/property pair can enter TorchLean
   while the benchmark runner remains an external producer.
 - PINN, ODE, spline, and geometry examples use the same pattern outside image classification: a

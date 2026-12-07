@@ -26,7 +26,7 @@ open TorchLean
 open Linear
 open LearningTheory DifferentialPrivacy
 open Dataset
-open Examples Ridge
+open TorchLeanExamples.DeepDives.Stability.RidgeRegression1D
 open Robustness
 open IsCertifiedRobust IsAdversariallyRobust
 open MeasureTheory
@@ -146,14 +146,15 @@ it satisfies pure privacy with zero budget:
 -- probabilities for every event.
 example {α β : Type} [MeasurableSpace β]
     (Adj : α → α → Prop) (μ : ProbabilityMeasure β) :
-    PureDP (α := α) (β := β) Adj (fun _ => μ) 0 := by
+    DifferentialPrivacy (α := α) (β := β) Adj
+      (fun _ => μ) 0 0 := by
   intro a a' _ S _
   simp
 ```
 
 For this input-independent mechanism the proof is `simp`, because after `intro` the goal is
 $`\mu(S)\le e^0\cdot\mu(S)+0`, and $`e^0=1`. Both sides concern the same event under the same
-measure. `PureDP` is the $`\delta=0` abbreviation.
+measure. Pure privacy is `DifferentialPrivacy` at $`\delta=0`.
 
 ## Monotonicity Of The Budget
 
@@ -308,9 +309,10 @@ Robustness is split by trust boundary into two files:
   executable `Float` diagnostics.
 
 On the spec side we work over TorchLean tensors without committing to one runtime scalar. There we
-define `linfNorm`, `distance`, closed tensor balls, global Lipschitz
-continuity, adversarial robustness at a point, certified robustness for classifiers, contraction
-mappings, and local sensitivity ratios. A typical local robustness predicate has the form
+define `distance`, closed tensor balls, global Lipschitz continuity, adversarial robustness at a
+point, certified robustness for classifiers, contraction mappings, and local sensitivity ratios, and
+take the $`\ell^\infty` norm to be the tensor library's `Tensor.maxAbs`. A typical local robustness
+predicate has the form
 
 $$`\operatorname{Robust}(f,x,y,\varepsilon)
 \Longleftrightarrow
@@ -321,9 +323,10 @@ $$`\operatorname{Robust}(f,x,y,\varepsilon)
 That predicate states a perturbation model of the kind studied by {Informal.citet szegedy2014}[]:
 every input in the allowed ball must retain the specified label.
 
-Our central robustness predicates take input and output norms as separate arguments, which records
-the metric used by each step of an argument. A Lipschitz bound proved in $`\ell^2` can feed a
-margin argument using $`\ell^\infty` after a norm-comparison theorem connects them. The theorem
+Our central robustness predicates take input and output norms as separate arguments, each a
+function on the one shape it measures, which records the metric used by each step of an argument.
+A Lipschitz bound proved in $`\ell^2` can feed a margin argument using $`\ell^\infty` after a
+norm-comparison theorem connects them. The theorem
 `IsCertifiedRobust.of_lipschitz` keeps `normIn` general while fixing the output norm needed to
 control logits.
 
@@ -340,7 +343,7 @@ def lipW : Tensor Float [2, 2] :=
    [0, 2]]
 
 def lipLayer : Linear Float 2 2 :=
-  { weights := lipW, bias := [0, 0] }
+  { weight := lipW, bias := [0, 0] }
 
 def lipMap (x : Tensor Float [2]) : Tensor Float [2] :=
   forward lipLayer x
@@ -361,8 +364,8 @@ def lipZero : Tensor Float [2] := [0, 0]
 -- proposed input ball.
 #eval lipMap lipX
 #eval Tensor.maxAbs (lipMap lipX)
-#eval l2NormFloat (lipMap lipX)
-#eval l2NormFloat (lipX - lipY)
+#eval Tensor.l2Norm (lipMap lipX)
+#eval Tensor.dist lipX lipY
 #eval decide (Tensor.maxAbsDiff lipX lipY ≤ 0.5)
 ```
 
@@ -491,8 +494,8 @@ A related helper measures one-directional sensitivity:
 ```lean (name := robSens)
 -- Perturb only the first input coordinate when measuring
 -- sensitivity.
-#eval sensitivity (α := Float) lipMap l2NormFloat
-  l2NormFloat lipX ([0.001, 0] : Tensor Float [2])
+#eval sensitivity (α := Float) lipMap Tensor.l2Norm
+  Tensor.l2Norm lipX ([0.001, 0] : Tensor Float [2])
 ```
 
 ```leanOutput robSens
@@ -519,13 +522,11 @@ bound becomes an output-perturbation bound:
 ```leanOutput lipThm (whitespace := lax)
 @IsAdversariallyRobust.of_lipschitz : ∀ {s₁ s₂ : Shape}
   {f : Tensor ℝ s₁ → Tensor ℝ s₂}
-  {norm₁ norm₂ : {s : Shape} → Tensor ℝ s → ℝ} {L : ℝ},
+  {norm₁ : Tensor ℝ s₁ → ℝ} {norm₂ : Tensor ℝ s₂ → ℝ} {L : ℝ},
   0 ≤ L →
-    IsLipschitzContinuous f (fun {s} => norm₁)
-        (fun {s} => norm₂) L →
+    IsLipschitzContinuous f norm₁ norm₂ L →
       ∀ (x₀ : Tensor ℝ s₁) (ε : ℝ),
-        IsAdversariallyRobust f (fun {s} => norm₁)
-          (fun {s} => norm₂) x₀ ε (L * ε)
+        IsAdversariallyRobust f norm₁ norm₂ x₀ ε (L * ε)
 ```
 
 Read the conclusion: the output radius is $`L\varepsilon`, with no hypothesis on $`\varepsilon`
@@ -558,17 +559,16 @@ gives the classical margin-over-Lipschitz certificate:
 ```leanOutput certThm (whitespace := lax)
 @IsCertifiedRobust.of_lipschitz :
   ∀ {s₁ : Shape} {n : ℕ} {f : Tensor ℝ s₁ → Tensor ℝ [n]}
-  {normIn : {s : Shape} → Tensor ℝ s → ℝ} {L : ℝ},
+  {normIn : Tensor ℝ s₁ → ℝ} {L : ℝ},
   0 ≤ L →
-    IsLipschitzContinuous f (fun {s} => normIn)
-        (fun {s} => linfNorm) L →
+    IsLipschitzContinuous f normIn Tensor.maxAbs L →
       ∀ {x₀ : Tensor ℝ s₁} {ε m : ℝ} {c : Fin n},
         0 ≤ ε →
           HasLogitMargin (f x₀) c m →
             2 * (L * ε) < m →
               IsCertifiedRobust
                 (fun x => argmaxClassifier (f x))
-                (fun {s} => normIn) x₀ ε
+                normIn x₀ ε
 ```
 
 In the certificate, the side condition is $`2L\varepsilon<m`. Since the winning logit can fall by
@@ -603,13 +603,13 @@ def marginLogits : Tensor ℝ [2] := [2, 0]
 example : IsCertifiedRobust (α := ℝ)
     (classifier := fun y : Tensor ℝ [2] =>
       argmaxClassifier (n := 2) y)
-    (norm := linfNorm (α := ℝ))
+    (norm := Tensor.maxAbs (α := ℝ))
     marginLogits 0.4 := by
   have hLip :
       IsLipschitzContinuous (α := ℝ)
         (fun y : Tensor ℝ [2] => y)
-        (linfNorm (α := ℝ))
-        (linfNorm (α := ℝ)) 1 := by
+        (Tensor.maxAbs (α := ℝ))
+        (Tensor.maxAbs (α := ℝ)) 1 := by
     intro x y
     simp
   have hMargin :
@@ -628,7 +628,7 @@ Here the margin proof has two cases, because `HasLogitMargin` quantifies over co
 `fin_cases k` splits on the class index, the winning class is excluded by the hypothesis `k ≠ c`,
 and the competitor obligation is $`0\le 2-2`, which `norm_num` closes after unfolding the literal.
 That unfolding works because `getScalar_ofList` is a simp lemma, so a rank-one tensor literal
-reduces to list lookup without any manual `Rep` reasoning.
+reduces to list lookup without any manual `Tensor` reasoning.
 
 At the end, the two `by norm_num` arguments are the numeric side conditions $`0\le 0.4` and
 $`2\cdot(1\cdot 0.4)=0.8<2`. That last one is the certificate. It's also where the radius
@@ -661,20 +661,20 @@ composes to a network:
   (l2 : Linear ℝ hidDim outDim),
   IsLipschitzContinuous
     (fun x => MLP.forward l1 l2 x)
-    (fun {s} x => ‖x‖)
-    (fun {s} x => ‖x‖)
-    (‖l2.weights‖ * ‖l1.weights‖)
+    (fun x => ‖x‖)
+    (fun x => ‖x‖)
+    (‖l2.weight‖ * ‖l1.weight‖)
 ```
 
 Here the constant is the product of the two Frobenius norms, the bound of `MLP.forward_dist_le` in
 the same file, so a certificate can evaluate $`L` and check the margin condition
 $`2(L\varepsilon)<m` of `IsCertifiedRobust.of_l2_lipschitz`, the margin lemma for the Euclidean
 output norm. That lemma only requires $`L\ge0`. For the ReLU in the middle, the proof uses
-`Tensor.l2Dist_relu_le`, the sharp statement for ReLU: ReLU is exactly 1-Lipschitz in
+`Tensor.dist_relu_le`, the sharp statement for ReLU: ReLU is exactly 1-Lipschitz in
 $`\ell^2`, so the activation contributes no looseness at all. Slack can come from bounding each
 linear layer and from multiplying layerwise constants whose maximizing directions may not align.
 
-Both norm slots hold `fun {s} x => ‖x‖`, Mathlib's Euclidean norm on real tensors from
+Both norm slots hold `fun x => ‖x‖`, Mathlib's Euclidean norm on real tensors from
 {src "TorchLean/Tensor/Euclidean.lean"}[Euclidean], so every Mathlib lemma about norms and
 distances applies to the bound.
 
@@ -696,7 +696,7 @@ For a dataset containing three examples, replacement preserves the size and remo
 -- Replacement keeps three entries, while removal changes
 -- the dataset type to size two.
 def dataset3 : Dataset 3 Nat :=
-  Dataset.ofFn (fun i => i.val + 10)
+  Tensor.ofFn (fun i => i.val + 10)
 
 def dataset3Replaced : Dataset 3 Nat :=
   replaceAt dataset3 ⟨1, by decide⟩ 99
@@ -754,10 +754,10 @@ Coordinate lookup after removal is described by reindexing:
 -- After removing index one, the new index one refers to the
 -- old index two.
 example (S : Dataset 3 Nat) :
-    Dataset.toFn (removeAt (n := 2) S ⟨1, by decide⟩)
+    (removeAt (n := 2) S ⟨1, by decide⟩).getScalar
         ⟨1, by decide⟩
-      = Dataset.toFn S ⟨2, by decide⟩ := by
-  exact toFn_removeAt S ⟨1, by decide⟩ ⟨1, by decide⟩
+      = S.getScalar ⟨2, by decide⟩ := by
+  exact getScalar_removeAt S ⟨1, by decide⟩ ⟨1, by decide⟩
 ```
 
 Dropping coordinate `1` makes the old coordinate `2` the new coordinate `1`, and `Fin.succAbove` is
@@ -771,10 +771,10 @@ Empirical error is a plain average, and it computes symbolically:
 example :
     empiricalError (n := 3) (H := ℝ) (Z := ℝ)
         (fun _ z => z) 0
-        (Dataset.ofFn (fun i => (i.val : ℝ)))
+        (Tensor.ofFn (fun i => (i.val : ℝ)))
       = 1 := by
   simp only [empiricalError, Fin.sum_univ_three,
-    Dataset.toFn_ofFn_apply]
+    Tensor.getScalar_ofFn]
   norm_num
 ```
 
@@ -833,7 +833,7 @@ argument is the classical strongly convex ERM one, in a setting small enough to 
 ```lean (name := ridgeThm)
 -- The bounded-example type carries the data restrictions
 -- used in this constant.
-#check @Ridge.uniformStableReplace_estimator
+#check @uniformStableReplace_estimator
 ```
 
 ```leanOutput ridgeThm (whitespace := lax)
@@ -882,9 +882,9 @@ example :
       (ℓ := fun w z => sqLoss (X := 1) (Y := 1) w z)
       (β := 1) := by
   have h :=
-    Ridge.uniformStableReplace_estimator
+    uniformStableReplace_estimator
       (n := 15) (X := 1) (Y := 1) (lam := 1) one_pos
-  norm_num [Ridge.sampleSize] at h
+  norm_num [sampleSize] at h
   exact h
 ```
 
@@ -977,9 +977,9 @@ What the executable side proves is narrower than the agreement suggests:
       (ExecFloat (FloatLib.Floats.Formats.BinaryInterchange.Configured.Family format code plan) ×
         ExecFloat (FloatLib.Floats.Formats.BinaryInterchange.Configured.Family format code plan)))
   {d : FloatLib.Numerics.Dyadic},
-  IEEE754.FiniteEval (fun x => 0) (fitExpr lam S) d →
+  IEEE754.Expr.FiniteEval (fun x => 0) (fitExpr lam S) d →
     autoParam (format.isIEEE = true) toReal_fit._auto_1 →
-      (fit lam S).toModel.toReal = fitReal lam S
+      (fit lam S).toModel.toReal = fitEvalReal lam S
 ```
 
 This theorem covers the displayed binary32 fit. Evaluating `fitExpr` gives exactly `fit`, with the

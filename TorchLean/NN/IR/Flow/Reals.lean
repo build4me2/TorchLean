@@ -66,7 +66,7 @@ inductive Term where
   | neg (a : Term)
 
 /-- An output of a block: a real term, or whether one real term is less than another. -/
-inductive Out where
+inductive Expr where
   /-- The real `e`. -/
   | real (e : Term)
   /-- The Boolean `a < b`. -/
@@ -85,14 +85,14 @@ def Term.eval (s : List (ℝ ⊕ Bool)) : Term → Except String ℝ
   | .neg a => do pure (-(← a.eval s))
 
 /-- The value of an output on a state. -/
-def Out.eval (s : List (ℝ ⊕ Bool)) : Out → Except String (ℝ ⊕ Bool)
+def Expr.eval (s : List (ℝ ⊕ Bool)) : Expr → Except String (ℝ ⊕ Bool)
   | .real e => do pure (.inl (← e.eval s))
   | .lt a b => do pure (.inr (decide ((← a.eval s) < (← b.eval s))))
 
 /-- The language: a block maps the state to the values of its outputs, a branch index is a Boolean
 (`false` 0, `true` 1), as `lax.cond` reads it, and a loop test is a Boolean. -/
-def lang : Lang (Except String) (List Out) (ℝ ⊕ Bool) where
-  run b s := b.mapM (Out.eval s)
+def lang : Lang (Except String) (List Expr) (ℝ ⊕ Bool) where
+  run b s := b.mapM (Expr.eval s)
   index
     | .inr c => pure (if c then 1 else 0)
     | .inl _ => throw "cond: a real index"
@@ -104,7 +104,7 @@ def lang : Lang (Except String) (List Out) (ℝ ⊕ Bool) where
 through `D` where each output's dual follows its value and `D` relates a Boolean only to a family
 that is that Boolean eventually along `l`. -/
 theorem follows_of {ι T : Type} {l : Filter ι} {D : (ι → ℝ ⊕ Bool) → (ℝ ⊕ Bool) × T → Prop}
-    {du : List ((ℝ ⊕ Bool) × T) → Out → Except String ((ℝ ⊕ Bool) × T)}
+    {du : List ((ℝ ⊕ Bool) × T) → Expr → Except String ((ℝ ⊕ Bool) × T)}
     (hout : ∀ ⦃vs : List (ι → ℝ ⊕ Bool)⦄ ⦃t⦄, List.Forall₂ D vs t → ∀ ⦃o w⦄, du t o = .ok w →
       ∃ g, (∀ᶠ θ in l, o.eval (vs.map (· θ)) = .ok (g θ)) ∧ D g w)
     (hbool : ∀ ⦃v c a⦄, D v (.inr c, a) → ∀ᶠ θ in l, v θ = .inr c) :
@@ -144,7 +144,8 @@ def Term.dual (t : List ((ℝ ⊕ Bool) × (E →L[ℝ] ℝ))) : Term → Except
 
 /-- The dual of an output: a real term's value and derivative, or a comparison with derivative
 zero, which fails where its two reals are equal. -/
-def Out.dual (t : List ((ℝ ⊕ Bool) × (E →L[ℝ] ℝ))) : Out → Except String ((ℝ ⊕ Bool) × (E →L[ℝ] ℝ))
+def Expr.dual (t : List ((ℝ ⊕ Bool) × (E →L[ℝ] ℝ))) :
+    Expr → Except String ((ℝ ⊕ Bool) × (E →L[ℝ] ℝ))
   | .real e => do
       let p ← e.dual t
       pure (.inl p.1, p.2)
@@ -156,8 +157,8 @@ def Out.dual (t : List ((ℝ ⊕ Bool) × (E →L[ℝ] ℝ))) : Out → Except S
 variable (E) in
 /-- The dual of `lang`, with derivatives in `E →L[ℝ] ℝ`: a block maps the state to the duals of
 its outputs. -/
-def dual : Lang (Except String) (List Out) ((ℝ ⊕ Bool) × (E →L[ℝ] ℝ)) :=
-  lang.dual fun b t => b.mapM (Out.dual t)
+def dual : Lang (Except String) (List Expr) ((ℝ ⊕ Bool) × (E →L[ℝ] ℝ)) :=
+  lang.dual fun b t => b.mapM (Expr.dual t)
 
 /-- The value family `v` near `θ₀` is the dual value `w`: for `w = (x, d)` with `x` real, `v` is a
 real family with value `x` and derivative `d` at `θ₀`, and for `w` a Boolean `c`, `v` is `c` near
@@ -195,8 +196,8 @@ theorem Term.near (hD : List.Forall₂ (Near θ₀) vs t) :
       obtain ⟨rfl, rfl⟩ := h
       exact ⟨fun _ => c, .of_forall fun _ => rfl, rfl, hasFDerivAt_const c θ₀⟩
   | .add a b, x, d, h => by
-      obtain ⟨⟨x₁, d₁⟩, h₁, h⟩ := bind_eq_ok.1 h
-      obtain ⟨⟨x₂, d₂⟩, h₂, h⟩ := bind_eq_ok.1 h
+      obtain ⟨⟨x₁, d₁⟩, h₁, h⟩ := Except.bind_eq_ok_iff.1 h
+      obtain ⟨⟨x₂, d₂⟩, h₂, h⟩ := Except.bind_eq_ok_iff.1 h
       simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
       obtain ⟨f₁, hf₁, rfl, hd₁⟩ := Term.near hD a h₁
@@ -205,8 +206,8 @@ theorem Term.near (hD : List.Forall₂ (Near θ₀) vs t) :
         hd₁.fun_add hd₂⟩
       simp [Term.eval, e₁, e₂, bind, Except.bind, pure, Except.pure]
   | .mul a b, x, d, h => by
-      obtain ⟨⟨x₁, d₁⟩, h₁, h⟩ := bind_eq_ok.1 h
-      obtain ⟨⟨x₂, d₂⟩, h₂, h⟩ := bind_eq_ok.1 h
+      obtain ⟨⟨x₁, d₁⟩, h₁, h⟩ := Except.bind_eq_ok_iff.1 h
+      obtain ⟨⟨x₂, d₂⟩, h₂, h⟩ := Except.bind_eq_ok_iff.1 h
       simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
       obtain ⟨f₁, hf₁, rfl, hd₁⟩ := Term.near hD a h₁
@@ -215,7 +216,7 @@ theorem Term.near (hD : List.Forall₂ (Near θ₀) vs t) :
         hd₁.fun_mul hd₂⟩
       simp [Term.eval, e₁, e₂, bind, Except.bind, pure, Except.pure]
   | .neg a, x, d, h => by
-      obtain ⟨⟨x₁, d₁⟩, h₁, h⟩ := bind_eq_ok.1 h
+      obtain ⟨⟨x₁, d₁⟩, h₁, h⟩ := Except.bind_eq_ok_iff.1 h
       simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
       obtain ⟨f, hf, rfl, hd⟩ := Term.near hD a h₁
@@ -224,20 +225,20 @@ theorem Term.near (hD : List.Forall₂ (Near θ₀) vs t) :
 
 /-- Where the dual of an output succeeds on a state related to `vs`, the output on `vs` near `θ₀`
 is a family related to the dual's result. -/
-theorem Out.near (hD : List.Forall₂ (Near θ₀) vs t) {o : Out}
+theorem Expr.near (hD : List.Forall₂ (Near θ₀) vs t) {o : Expr}
     {w : (ℝ ⊕ Bool) × (E →L[ℝ] ℝ)} (h : o.dual t = .ok w) :
     ∃ g : E → ℝ ⊕ Bool, (∀ᶠ θ in 𝓝 θ₀, o.eval (vs.map (· θ)) = .ok (g θ)) ∧ Near θ₀ g w := by
   cases o with
   | real e =>
-      obtain ⟨⟨x, d⟩, he, h⟩ := bind_eq_ok.1 h
+      obtain ⟨⟨x, d⟩, he, h⟩ := Except.bind_eq_ok_iff.1 h
       simp only [pure, Except.pure, Except.ok.injEq] at h
       subst h
       obtain ⟨f, hf, hx, hd⟩ := Term.near hD e he
       refine ⟨fun θ => .inl (f θ), hf.mono fun θ e => ?_, f, .of_forall fun _ => rfl, hx, hd⟩
-      simp [Out.eval, e, bind, Except.bind, pure, Except.pure]
+      simp [Expr.eval, e, bind, Except.bind, pure, Except.pure]
   | lt a b =>
-      obtain ⟨⟨x, d⟩, ha, h⟩ := bind_eq_ok.1 h
-      obtain ⟨⟨y, e⟩, hb, h⟩ := bind_eq_ok.1 h
+      obtain ⟨⟨x, d⟩, ha, h⟩ := Except.bind_eq_ok_iff.1 h
+      obtain ⟨⟨y, e⟩, hb, h⟩ := Except.bind_eq_ok_iff.1 h
       by_cases hxy : x = y
       · simp [hxy, throw, throwThe, MonadExceptOf.throw] at h
       simp only [hxy, ↓reduceIte, pure, Except.pure, Except.ok.injEq] at h
@@ -253,12 +254,12 @@ theorem Out.near (hD : List.Forall₂ (Near θ₀) vs t) {o : Out}
       refine ⟨fun _ => .inr (decide (f₁ θ₀ < f₂ θ₀)), (hf₁.and (hf₂.and hc)).mono ?_,
         .of_forall fun _ => rfl⟩
       rintro θ ⟨e₁, e₂, e₃⟩
-      simp [Out.eval, e₁, e₂, e₃, bind, Except.bind, pure, Except.pure]
+      simp [Expr.eval, e₁, e₂, e₃, bind, Except.bind, pure, Except.pure]
 
 /-- At every point `θ₀` of every real normed space `E`, the dual of `lang` with derivatives in
 `E →L[ℝ] ℝ` follows `lang` near `θ₀` through `Near θ₀`. -/
 theorem dual_follows (θ₀ : E) : Follows lang (dual E) (𝓝 θ₀) (Near θ₀) :=
-  follows_of (fun _ _ hD _ _ h => Out.near hD h) fun _ _ _ h => h
+  follows_of (fun _ _ hD _ _ h => Expr.near hD h) fun _ _ _ h => h
 
 end Tangents
 
@@ -288,7 +289,7 @@ def Term.round (t : List ((ℝ ⊕ Bool) × ℝ)) : Term → Except String (ℝ 
 
 /-- The rounded output: a real term's computed value and bound, or a comparison with bound zero,
 which fails where its two reals are within their bounds of each other. -/
-def Out.round (t : List ((ℝ ⊕ Bool) × ℝ)) : Out → Except String ((ℝ ⊕ Bool) × ℝ)
+def Expr.round (t : List ((ℝ ⊕ Bool) × ℝ)) : Expr → Except String ((ℝ ⊕ Bool) × ℝ)
   | .real e => do
       let p ← e.round rnd err t
       pure (.inl p.1, p.2)
@@ -300,8 +301,8 @@ def Out.round (t : List ((ℝ ⊕ Bool) × ℝ)) : Out → Except String ((ℝ �
 
 /-- The rounded `lang`, with rounding `rnd` and rounding error bound `err`: a block maps the state
 to the rounded outputs. -/
-def rounded : Lang (Except String) (List Out) ((ℝ ⊕ Bool) × ℝ) :=
-  lang.dual fun b t => b.mapM (Out.round rnd err t)
+def rounded : Lang (Except String) (List Expr) ((ℝ ⊕ Bool) × ℝ) :=
+  lang.dual fun b t => b.mapM (Expr.round rnd err t)
 
 variable {ι : Type}
 
@@ -340,8 +341,8 @@ theorem Term.within (h : ∀ z, |rnd z - z| ≤ err z) (hD : List.Forall₂ With
       obtain ⟨rfl, rfl⟩ := he
       exact ⟨fun _ => c, fun _ => rfl, fun _ => by rw [abs_sub_comm]; exact h c⟩
   | .add a a', x, b, he => by
-      obtain ⟨⟨x₁, b₁⟩, h₁, he⟩ := bind_eq_ok.1 he
-      obtain ⟨⟨x₂, b₂⟩, h₂, he⟩ := bind_eq_ok.1 he
+      obtain ⟨⟨x₁, b₁⟩, h₁, he⟩ := Except.bind_eq_ok_iff.1 he
+      obtain ⟨⟨x₂, b₂⟩, h₂, he⟩ := Except.bind_eq_ok_iff.1 he
       simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at he
       obtain ⟨rfl, rfl⟩ := he
       obtain ⟨f₁, hf₁, hb₁⟩ := Term.within h hD a h₁
@@ -354,8 +355,8 @@ theorem Term.within (h : ∀ z, |rnd z - z| ≤ err z) (hD : List.Forall₂ With
       rw [abs_sub_comm] at this
       linarith [abs_add_three (f₁ θ - x₁) (f₂ θ - x₂) (x₁ + x₂ - rnd (x₁ + x₂)), hb₁ θ, hb₂ θ]
   | .mul a a', x, b, he => by
-      obtain ⟨⟨x₁, b₁⟩, h₁, he⟩ := bind_eq_ok.1 he
-      obtain ⟨⟨x₂, b₂⟩, h₂, he⟩ := bind_eq_ok.1 he
+      obtain ⟨⟨x₁, b₁⟩, h₁, he⟩ := Except.bind_eq_ok_iff.1 he
+      obtain ⟨⟨x₂, b₂⟩, h₂, he⟩ := Except.bind_eq_ok_iff.1 he
       simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at he
       obtain ⟨rfl, rfl⟩ := he
       obtain ⟨f₁, hf₁, hb₁⟩ := Term.within h hD a h₁
@@ -375,7 +376,7 @@ theorem Term.within (h : ∀ z, |rnd z - z| ≤ err z) (hD : List.Forall₂ With
       rw [abs_sub_comm] at e₆
       linarith
   | .neg a, x, b, he => by
-      obtain ⟨⟨x₁, b₁⟩, h₁, he⟩ := bind_eq_ok.1 he
+      obtain ⟨⟨x₁, b₁⟩, h₁, he⟩ := Except.bind_eq_ok_iff.1 he
       simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at he
       obtain ⟨rfl, rfl⟩ := he
       obtain ⟨f, hf, hb⟩ := Term.within h hD a h₁
@@ -386,20 +387,20 @@ theorem Term.within (h : ∀ z, |rnd z - z| ≤ err z) (hD : List.Forall₂ With
 
 /-- Where the rounded output succeeds on a state whose bounds `vs` is within, the output on `vs` is
 a family within the result. -/
-theorem Out.within (h : ∀ z, |rnd z - z| ≤ err z) (hD : List.Forall₂ Within vs t) {o : Out}
+theorem Expr.within (h : ∀ z, |rnd z - z| ≤ err z) (hD : List.Forall₂ Within vs t) {o : Expr}
     {w : (ℝ ⊕ Bool) × ℝ} (ho : o.round rnd err t = .ok w) :
     ∃ g : ι → ℝ ⊕ Bool, (∀ θ, o.eval (vs.map (· θ)) = .ok (g θ)) ∧ Within g w := by
   cases o with
   | real e =>
-      obtain ⟨⟨x, b⟩, he, ho⟩ := bind_eq_ok.1 ho
+      obtain ⟨⟨x, b⟩, he, ho⟩ := Except.bind_eq_ok_iff.1 ho
       simp only [pure, Except.pure, Except.ok.injEq] at ho
       subst ho
       obtain ⟨f, hf, hb⟩ := Term.within h hD e he
       refine ⟨fun θ => .inl (f θ), fun θ => ?_, f, fun _ => rfl, hb⟩
-      simp [Out.eval, hf θ, bind, Except.bind, pure, Except.pure]
+      simp [Expr.eval, hf θ, bind, Except.bind, pure, Except.pure]
   | lt a a' =>
-      obtain ⟨⟨x₁, b₁⟩, h₁, ho⟩ := bind_eq_ok.1 ho
-      obtain ⟨⟨x₂, b₂⟩, h₂, ho⟩ := bind_eq_ok.1 ho
+      obtain ⟨⟨x₁, b₁⟩, h₁, ho⟩ := Except.bind_eq_ok_iff.1 ho
+      obtain ⟨⟨x₂, b₂⟩, h₂, ho⟩ := Except.bind_eq_ok_iff.1 ho
       by_cases hm : |x₁ - x₂| ≤ b₁ + b₂
       · simp [hm, throw, throwThe, MonadExceptOf.throw] at ho
       simp only [hm, ↓reduceIte, pure, Except.pure, Except.ok.injEq] at ho
@@ -412,14 +413,14 @@ theorem Out.within (h : ∀ z, |rnd z - z| ≤ err z) (hD : List.Forall₂ Withi
       have hc : decide (f₁ θ < f₂ θ) = decide (x₁ < x₂) := by
         rcases lt_abs.1 (not_le.1 hm) with hm | hm <;>
           exact decide_eq_decide.2 ⟨fun _ => by linarith, fun _ => by linarith⟩
-      simp [Out.eval, hf₁ θ, hf₂ θ, hc, bind, Except.bind, pure, Except.pure]
+      simp [Expr.eval, hf₁ θ, hf₂ θ, hc, bind, Except.bind, pure, Except.pure]
 
 variable (ι) in
 /-- For every rounding `rnd` with error at most `err`, the rounded `lang` follows `lang` along `⊤`
 on every type `ι` through `Within`. -/
 theorem rounded_follows (h : ∀ z, |rnd z - z| ≤ err z) :
     Follows lang (rounded rnd err) (⊤ : Filter ι) Within :=
-  follows_of (fun _ _ hD _ _ ho => (Out.within h hD ho).imp fun _ ⟨hg, hw⟩ =>
+  follows_of (fun _ _ hD _ _ ho => (Expr.within h hD ho).imp fun _ ⟨hg, hw⟩ =>
     ⟨.of_forall hg, hw⟩) fun _ _ _ hv => .of_forall hv
 
 end Roundoff

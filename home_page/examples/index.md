@@ -2,13 +2,14 @@
 title: Examples
 ---
 
-I use these examples to try TorchLean on complete calculations rather than isolated API calls.
-Pick a model to train, a computation to bring in from Python, or a numerical claim to check in
-Lean. Each walkthrough links back to the source and spells out what its checks establish.
+Let's train a model, compute some gradients, or check a numerical claim in Lean.
+Pick an example below for the code and commands.
 
 - [Custom Tensor Computations]({{ '/examples/custom-computations/' | relative_url }}) Let's square
   a tensor with an ordinary Lean function, then choose CPU or GPU when we run it. Try the CPU
-  example in Lean's Infoview.
+  example in Lean's Infoview. Then we turn an activation of our own into an operator with
+  `custom_op`, so one declaration gives us a layer and its gradient, plus a GPU kernel and a
+  roundoff bound where the formula allows them.
 
 - [Graph IR and Bounds]({{ '/blueprint/Semantics-and-Graphs/The-Canonical-Graph-IR/' | relative_url }})
   Follow a small model as it becomes a graph with named operations, then use that graph for shape checks, execution traces, and interval bounds.
@@ -32,16 +33,16 @@ Lean. Each walkthrough links back to the source and spells out what its checks e
   Export PyTorch weights, load them into a TorchLean model, and check that their shapes match.
 
 - [Checking a Captured Computation]({{ '/examples/verify/' | relative_url }})
-  Use `torchlean.verify` with a PyTorch or JAX function. Check the graph's types and shapes, then compare its mixed-precision outputs on an example.
+  Use `torchlean.verify` with a PyTorch or JAX function, or with a StableHLO module. Check the graph's types and shapes, then compare its mixed-precision outputs on an example.
 
 - [JAX Computations and Lean Proofs]({{ '/examples/jaxpr/' | relative_url }})
-  Bring a JAX function into the same graph IR, compare its outputs, and prove that a sum of squares is unchanged by permuting its inputs.
+  Bring a JAX function into the same graph IR, compare its outputs, and prove that a sum of squares is unchanged by permuting its inputs. A StableHLO module from JAX, TensorFlow or PyTorch comes in the same way.
 
 - [Floating-Point Formats and Proofs]({{ '/blueprint/Floating-Point-and-Native-Boundaries/Floating-Point-Semantics/' | relative_url }})
   Choose a floating-point format with FloatLib, compare rounded calculations, and see how we prove their numerical properties.
 
 - [Numerical Runtime Certificates]({{ '/examples/numerical-runtime/' | relative_url }})
-  Compute intervals for a small MLP, then replay its binary32 calculations and check each intermediate result.
+  Compute intervals for a small MLP, then replay its binary32 calculations and check each intermediate result. We can also prove a roundoff bound for a function of our own, pick the order a sum adds in, and find out which order PyTorch, cuBLAS and NumPy actually use.
 
 - [Reinforcement Learning]({{ '/blueprint/Examples-and-Applications/Reinforcement-Learning/' | relative_url }})
   Run PPO on Lean-native and Gymnasium environments, then inspect the rollout, reward, and policy artifacts that enter training.
@@ -55,3 +56,6 @@ Lean. Each walkthrough links back to the source and spells out what its checks e
 
 - [IBP and CROWN Verification]({{ '/examples/verification/' | relative_url }})
   Bound a model's outputs over an input region using IBP or CROWN, and check certificates exported by other verification tools.
+
+If you try one of these on a model of your own, or there's a calculation you'd like to see here,
+please [let us know](https://github.com/lean-dojo/TorchLean/issues) :)

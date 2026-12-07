@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -29,7 +28,10 @@ import TorchLean.NN.Text.Generation
 import TorchLean.NN.Trainer.Constructor
 import TorchLean.NN.Trainer.Train
 import TorchLean.NN.Data.Image
-import TorchLean.NN.AdjointOp
+import TorchLean.NN.Op.Pointwise.Everywhere
+import TorchLean.NN.Op.Pointwise.Domain
+import TorchLean.NN.Op.Pointwise.Binary
+import TorchLean.NN.Op.Pointwise.ForwardMode
 import TorchLean.NN.FDeriv
 import TorchLean.NN.Gradients.Linear
 import TorchLeanBlueprint.Bib
@@ -42,8 +44,8 @@ open Verso.Genre Manual
 open Verso.Genre.Manual.InlineLean
 open TorchLean
 open TorchLean (Ops)
-open AdjointOp Tape
-open Tensor.Rep (dot)
+open Tape
+open Tape.AdjointOp (mlp)
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 
 /-! Guide page: reverse-mode differentiation worked through small examples. -/
@@ -127,7 +129,7 @@ forward loss. These distinctions matter when several derivative objects appear i
 The last two calls differentiate model inputs, not parameters. Here the model applies $`\tanh` to
 each coordinate independently, so its mixed derivative in the two coordinate directions is zero.
 Repeating the first direction three times gives $`\tanh'''(0)=-2` in the first output and zero in
-the second. `autograd.model.derivative` takes one tensor of directions, whose leading axis chooses
+the second. `autograd.Model.derivative` takes one tensor of directions, whose leading axis chooses
 the derivative order. So two directions of shape `[2]` form a tensor of shape `[2, 2]`.
 
 In that transcript, the affine model's initial state is seeded, whereas `agState` below replaces
@@ -141,11 +143,11 @@ What gets differentiated isn't a `Tensor α σ → Tensor α τ`:
 ```lean (name := agFnType)
 -- The two shapes describe the input and output, and the
 -- interpreter is quantified inside.
-#check @autograd.Function
+#check @autograd.TensorFunction
 ```
 
 ```leanOutput agFnType (whitespace := lax)
-autograd.Function : Shape → Shape → Type 1
+autograd.TensorFunction : Shape → Shape → Type 1
 ```
 
 That declaration abbreviates this:
@@ -171,7 +173,7 @@ could be building an eager tape, or a typed graph, or nothing at all.
 `[Ops (m := m) (α := α)]` is the operation interface: `Ops.apply` runs or records a registered
 operator (`Op.add`, `Op.matmul`, `Op.relu`, `Op.detach`, and so on) on its arguments, at a scalar
 with the capability the operator needs. An interpreter can still refuse an operator it doesn't
-implement: the typed graph refuses one without a forward-mode rule, such as `Op.square`. A
+implement: the typed graph refuses one without a forward-mode rule (`Op.Rule.jvp?`). A
 `Function` may only call operators through `Ops.apply`.
 
 `Ops.Ref … σ` is a handle with a shape in its type, not a tensor. A function's
@@ -190,6 +192,11 @@ stored in an `IO` reference or returned from `IO` without care, and it can't bra
 value of an intermediate tensor. Data-dependent control flow has to be expressed as an operation (a
 `clamp`, a mask, a `max`), not as an `if`. That restriction is what makes the same text
 differentiable, provable, and executable at three scalar types.
+
+The transforms themselves take the program at the one scalar they run, `Program α [σ] τ`, and
+`autograd.hessian` at dual scalars, `Program (Dual α) [σ] []`. A `Function` is passed as it is and
+instantiated there, and a program that records a tensor of one scalar type with `Ops.const` is
+accepted at that type.
 
 A shape index tells the interpreter which kind of handle it must return. For `agSumSq`, the input
 handle has shape `[2]`, squaring preserves that shape, and reduction returns shape `[]`. That empty
@@ -212,7 +219,7 @@ which in TorchLean is a two-line `do` block, and differentiate it:
 -- gradient can be checked together.
 def agX : Tensor Float [2] := [0.5, -1.2]
 
-def agSumSq : autograd.Function [2] [] := fun x => do
+def agSumSq : autograd.TensorFunction [2] [] := fun x => do
   let squared ← nn.functional.square x
   nn.functional.mean squared
 
@@ -242,10 +249,10 @@ The signature explains the `(value := true)`:
 
 ```leanOutput agGradSig (whitespace := lax)
 @autograd.grad : {σ : Shape} →
-  autograd.Function σ [] →
-    {α : Type} →
-      [inst : Storage α] →
-        [Context α] →
+  {α : Type} →
+    [inst : Storage α] →
+      [inst_1 : Context α] →
+        Program α [σ] [] [] Unit →
           Tensor α σ →
             (value : optParam Bool false) →
               IO
@@ -328,7 +335,7 @@ and pull two different cotangents back through it:
 ```lean (name := agVjp)
 -- Changing only the output cotangent isolates the weighting
 -- performed by reverse mode.
-def agSquare : autograd.Function [2] [2] := fun x =>
+def agSquare : autograd.TensorFunction [2] [2] := fun x =>
   nn.functional.square x
 
 #eval show IO Unit from do
@@ -359,9 +366,9 @@ component by ten scales the second output by ten. PyTorch reports the same two v
 
 ```leanOutput agVjpSig (whitespace := lax)
 @autograd.vjp : {σ τ : Shape} →
-  autograd.Function σ τ →
-  {α : Type} → [inst : Storage α] → [Context α] →
-  Tensor α σ → Tensor α τ → IO (Tensor α σ)
+  {α : Type} →
+    [inst : Storage α] → [inst_1 : Context α] → Program α [σ] τ [] Unit →
+      Tensor α σ → Tensor α τ → IO (Tensor α σ)
 ```
 
 Input, output cotangent, and result: `Tensor α σ`, `Tensor α τ`, `Tensor α σ`. Handing in a seed of
@@ -506,7 +513,7 @@ def agModel : nn.Sequential [2] [3] :=
 
 /-- Every weight and bias pinned to `0.1`, so the numbers
 below can be checked by hand. -/
-def agState : autograd.model.State agModel Float :=
+def agState : autograd.Model.State agModel Float :=
   .fill 0.1
 
 def agIn : Tensor Float [2] := [0.5, -1.2]
@@ -514,7 +521,7 @@ def agIn : Tensor Float [2] := [0.5, -1.2]
 #eval show IO Unit from do
   let ones : Tensor Float [3] := [1.0, 1.0, 1.0]
   let (stateGrad, inputGrad) ←
-    autograd.model.vjp agModel agState agIn ones
+    autograd.Model.vjp agModel agState agIn ones
   IO.println s!"state gradient = {reprStr stateGrad}"
   IO.println s!"input gradient = {reprStr inputGrad}"
 ```
@@ -535,19 +542,19 @@ Those printed shape tags correspond to the return type:
 ```lean (name := agModelVjpSig)
 -- One reverse pass returns both model-state and input
 -- sensitivities.
-#check @autograd.model.vjp
+#check @autograd.Model.vjp
 ```
 
 ```leanOutput agModelVjpSig (whitespace := lax)
-@autograd.model.vjp : {σ τ : Shape} →
+@autograd.Model.vjp : {σ τ : Shape} →
   (model : nn.Sequential σ τ) →
   {α : Type} → [inst : Storage α] → [Context α] →
-  autograd.model.State model α → Tensor α σ →
-  Tensor α τ →
-  IO (autograd.model.State model α × Tensor α σ)
+  autograd.Model.State model α → Tensor α σ →
+  Tensor α τ → optParam nn.Mode nn.Mode.eval →
+  IO (autograd.Model.State model α × Tensor α σ)
 ```
 
-The returned state gradient has type `autograd.model.State model α` (the same type as the
+The returned state gradient has type `autograd.Model.State model α` (the same type as the
 parameters that went in). That pack checks the parameters' ordered shape list, but it can't detect
 a semantic swap between gradients for two parameters with equal shapes. And since the input
 gradient is returned alongside the state gradient, both results come from the same reverse pass.
@@ -585,12 +592,12 @@ $`(-0.446\overline6,\,-0.046\overline6,\,0.353\overline3)`:
 -- errors against this target.
 def agTarget : Tensor Float [3] := [0.7, 0.1, -0.5]
 
-def agMse : autograd.model.Loss [3] [3] :=
-  autograd.model.Loss.mse
+def agMse : autograd.Model.Loss [3] (.value [3]) :=
+  autograd.Model.Loss.mse
 
 #eval show IO Unit from do
   let (gradient, lossValue) ←
-    autograd.model.grad agModel agMse agState agIn agTarget
+    autograd.Model.grad agModel agMse agState agIn agTarget
       (value := true)
   IO.println s!"loss     = {lossValue}"
   IO.println s!"gradient = {reprStr gradient}"
@@ -624,20 +631,20 @@ derivative specification of a linear layer, with the layer input in the role of 
 ```lean (name := agFDeriv)
 -- The outer-product rule of the derivative specification,
 -- independent of a floating-point run.
-#check @Linear.weightsDeriv_apply
+#check @Linear.batchBackwardWeight_scalar_apply
 ```
 
 ```leanOutput agFDeriv (whitespace := lax)
-@Linear.weightsDeriv_apply :
+@Linear.batchBackwardWeight_scalar_apply :
   ∀ {inDim outDim : ℕ} (x : Tensor ℝ [inDim])
     (δ : Tensor ℝ [outDim]) (i : Fin outDim) (j : Fin inDim),
-  (Linear.weightsDeriv x δ).get2 i j = δ.getScalar i * x.getScalar j
+  (Linear.batchBackwardWeight [] x δ).get2 i j = δ.getScalar i * x.getScalar j
 ```
 
 Entry $`(i,j)` of the weight gradient is $`\delta_i x_j`. With $`\delta=\bar y` and $`x=a_1`, that
 is $`\bar W_2=\bar y\,a_1^{\mathsf T}`. It is an identity of the specification, not a statement
 about a derivative. The derivative theorems use Mathlib's Fréchet derivative and adjoint
-{Informal.citep mathlib2020}[]. `VJPOp.mlp_backward_eq_fderiv`, shown below,
+{Informal.citep mathlib2020}[]. `Tape.AdjointOp.mlp_backward_eq_fderiv`, shown below,
 equates the spec-level backward pass of a two-layer ReLU network with the adjoint of its
 derivative. `Tape.Graph.backwardDenseAll_eq_fderiv` proves the same identity for the
 executed backward sweep on a lowered graph, at an input where the graph's nodes are differentiable.
@@ -654,7 +661,7 @@ ReLU has no derivative at zero, but autograd still has to return something. Torc
 ```lean (name := agKink)
 -- Include a zero input to distinguish the selected ReLU
 -- rule from its smooth branches.
-def agRelu : autograd.Function [3] [3] := fun x =>
+def agRelu : autograd.TensorFunction [3] [3] := fun x =>
   Ops.apply .relu (x, ())
 
 #eval show IO Unit from do
@@ -681,21 +688,21 @@ For the two-layer network, the theorem states the smoothness requirement as a hy
 ```lean (name := agKinkThm)
 -- The nonzero-preactivation hypothesis is needed when the
 -- derivative crosses ReLU.
-#check @VJPOp.mlp_backward_eq_fderiv
+#check @Tape.AdjointOp.mlp_backward_eq_fderiv
 ```
 
 ```leanOutput agKinkThm (whitespace := lax)
-@VJPOp.mlp_backward_eq_fderiv : ∀ {inDim hidDim outDim : ℕ}
+@AdjointOp.mlp_backward_eq_fderiv : ∀ {inDim hidDim outDim : ℕ}
   (l1 : Linear ℝ inDim hidDim)
   (l2 : Linear ℝ hidDim outDim) (x : Tensor ℝ [inDim]),
   (∀ (i : Fin hidDim),
-      have W1 := (Tensor.Rep.matrixEquiv ℝ hidDim inDim) l1.weights;
-      have b1 := l1.bias.getScalarE;
-      (Vec.affine W1 b1 x.getScalarE).ofLp i ≠ 0) →
+      have W1 := (Tensor.matrixEquiv ℝ hidDim inDim) l1.weight;
+      have b1 := l1.bias.vectorToVec;
+      (Vec.affine W1 b1 x.vectorToVec).ofLp i ≠ 0) →
     ∀ (δ : Tensor ℝ [outDim]),
-      ((mlp l1 l2).op.backward x δ).getScalarE =
-        (ContinuousLinearMap.adjoint (fderiv ℝ (Vec.mlp l1 l2) x.getScalarE))
-          δ.getScalarE
+      ((mlp l1 l2).op.backward x δ).vectorToVec =
+        (ContinuousLinearMap.adjoint (fderiv ℝ (Vec.mlp l1 l2) x.vectorToVec))
+          δ.vectorToVec
 ```
 
 The hypothesis says that no hidden pre-activation $`W_1x+b_1` sits exactly on the kink. Because the
@@ -726,7 +733,7 @@ the two paths each contribute $`x`, so the gradient must be $`2x`:
 ```lean (name := agAccum)
 -- Both square nodes depend on x, so their cotangents must
 -- be added at that shared input.
-def agTwice : autograd.Function [2] [] := fun x => do
+def agTwice : autograd.TensorFunction [2] [] := fun x => do
   let a ← nn.functional.square x
   let b ← nn.functional.square x
   let s ← Ops.apply .add (a, b, ())
@@ -751,15 +758,14 @@ Our proofs follow the same split into local rules plus a global traversal. The a
 each local rule must satisfy is adjointness of its forward and reverse derivatives:
 
 ```lean (name := agVjpCorrect)
--- Read the three functions as the forward map, its chosen
--- JVP, and its chosen VJP.
+-- Read the two functions as the chosen JVP and the chosen
+-- VJP.
 #check @Tape.IsAdjointPair
 ```
 
 ```leanOutput agVjpCorrect (whitespace := lax)
 @IsAdjointPair : {α : Type} →
   [inst : Storage α] → [CommSemiring α] → {σ τ : Shape} →
-  (Tensor α σ → Tensor α τ) →
   (Tensor α σ → Tensor α σ → Tensor α τ) →
   (Tensor α σ → Tensor α τ → Tensor α σ) → Prop
 ```
@@ -796,27 +802,37 @@ AdjointOp : (α : Type) → [Storage α] → [CommSemiring α] →
   Shape → Shape → Type
 ```
 
+The operators of the table carry the same identity about the rules the runtimes execute. The
+`algebraic` certificate of `Op.square`, registered with `op_cert`, states that the forward-mode map
+`jvp?` of its rule in `Op.rule?` and its backward are adjoint at every shape:
+
 ```lean (name := agSquareCorrect)
--- The square rule preserves shape and supplies an
--- adjointness proof at every shape.
-#check @AdjointOp.square
+-- The square arm's forward-mode rule and its pullback, at
+-- every shape.
+#check @Op.square_jvp_adjoint
 ```
 
 ```leanOutput agSquareCorrect (whitespace := lax)
-@square : {s : Shape} → AdjointOp ℝ s s
+@Op.square_jvp_adjoint : ∀ {s : Shape} (x dx δ : Tensor ℝ s),
+  let rule := Op.square.rule?.get ⋯;
+  Tensor.dotProduct (rule.jvp?.get ⋯ (x, ()) (dx, ())).1 δ =
+    dx.dotProduct (rule.backward (x, ()) (δ, ())).1
 ```
 
-The bundled proof specializes to the shape used in this example:
+It specializes to the shape used in this example:
 
 ```lean (name := agAdjointThm)
--- Specialize the bundled identity without introducing a new
+-- Specialize the identity without introducing a new
 -- derivative assumption.
 /-- Adjointness for `square`, at the shape we use. -/
 theorem agSquareAdjoint (x dx delta : Tensor ℝ [2]) :
-    dot ((square (s := [2])).jvp x dx) delta =
-      dot dx
-        ((square (s := [2])).op.backward x delta) :=
-  (square (s := [2])).isAdjointPair x dx delta
+    let rule :=
+      (Op.square (s := [2])).rule? (α := ℝ) |>.get rfl
+    Tensor.dotProduct
+        ((rule.jvp?.get rfl) (x, ()) (dx, ())).1 delta =
+      Tensor.dotProduct dx
+        (rule.backward (x, ()) (delta, ())).1 :=
+  Op.square_jvp_adjoint x dx delta
 ```
 
 And the reverse-mode chain rule is a function on those bundles:
@@ -839,18 +855,22 @@ Composing two proved operations produces a proved operation, with no new obligat
 ```lean (name := agChain)
 -- Composition carries the adjointness evidence through both
 -- chosen local rules.
-/-- ReLU followed by squaring, carrying its own proof. -/
-noncomputable def agReluSquare :
+/-- A linear layer followed by ReLU, carrying its own
+proof. -/
+noncomputable def agLinearRelu (layer : Linear ℝ 2 2) :
     Tape.AdjointOp ℝ [2] [2] :=
-  (AdjointOp.relu (α := ℝ) (s := [2])).compose
-    (square (s := [2]))
+  (AdjointOp.linear layer).compose
+    (AdjointOp.relu (α := ℝ) (s := [2]))
 
 /-- The composite obeys the same law. Nothing to prove here:
 `compose` already did it. -/
-theorem agChainAdjoint (x dx delta : Tensor ℝ [2]) :
-    dot (agReluSquare.jvp x dx) delta =
-      dot dx (agReluSquare.op.backward x delta) :=
-  agReluSquare.isAdjointPair x dx delta
+theorem agChainAdjoint (layer : Linear ℝ 2 2)
+    (x dx delta : Tensor ℝ [2]) :
+    Tensor.dotProduct
+        ((agLinearRelu layer).jvp x dx) delta =
+      Tensor.dotProduct dx
+        ((agLinearRelu layer).op.backward x delta) :=
+  (agLinearRelu layer).isAdjointPair x dx delta
 ```
 
 Primitive rules establish adjointness, `compose` establishes that composition preserves it, and the
@@ -858,26 +878,24 @@ tape soundness results in {ref "autograd-proofs"}[Autograd Correctness] connect 
 traversal to that composition.
 {src "TorchLean/NN/Tape/AdjointOp.lean"}[`AdjointOp.lean`]
 holds the interface, `compose`, and the bundles that need only commutative semiring algebra: ReLU
-and linear layers. Exact backends such as `ℚ` use them without real analysis.
-{src "TorchLean/NN/AdjointOp.lean"}[`AdjointOp.lean`] carries the
-bundles over `ℝ`: sigmoid, tanh, exp, square, and the total sum. The bundles for ReLU,
-sigmoid, tanh, exp, the total sum, softmax, log-softmax and the linear layer are also registered on
-the operator table the CPU tape records with: an `op_cert` certificate in
-{src "TorchLean/NN/Op/Certificates.lean"}[`Certificates.lean`] (such as
-`AdjointOp.relu_op`) states that the bundle's forward map and backward rule are those
-of the operator's rule in `Op.rule?` over the reals, at the bundle's shapes.
+and linear layers. Exact backends such as `ℚ` use them without real analysis. Over `ℝ`, ReLU,
+sigmoid, tanh, exp and square
+({src "TorchLean/NN/Op/Pointwise/ForwardMode.lean"}[`ForwardMode.lean`]), the sum and mean
+reductions, softmax, log-softmax and the linear layer have an `algebraic` certificate like
+`Op.square_jvp_adjoint` on the operator table the CPU tape records with, at every shape, axis and
+leading shape.
 
 # `detach` And Gradient Flow
 
-`autograd.model.Loss.detach` leaves the forward value alone and replaces the backward map by zero:
+`autograd.Model.Loss.detach` leaves the forward value alone and replaces the backward map by zero:
 
 ```lean (name := agDetach)
 -- Stop the model-output path while retaining the same
 -- prediction and target in the loss.
 #eval show IO Unit from do
-  let detached := autograd.model.Loss.detach agMse
+  let detached := autograd.Model.Loss.detach agMse
   let (gradient, lossValue) ←
-    autograd.model.grad agModel detached agState agIn
+    autograd.Model.grad agModel detached agState agIn
       agTarget (value := true)
   IO.println s!"detached loss     = {lossValue}"
   IO.println s!"detached gradient = {reprStr gradient}"
@@ -912,13 +930,13 @@ $`H_f(x)v` without ever forming $`H_f(x)`, which is Pearlmutter's trick
 -- Use one state-shaped direction for both the loss slope
 -- and the change in its gradient.
 #eval show IO Unit from do
-  let direction : autograd.model.State agModel Float :=
+  let direction : autograd.Model.State agModel Float :=
     .fill 0.1
   let d ←
-    autograd.model.jvp agModel agMse agState agIn agTarget
+    autograd.Model.jvp agModel agMse agState agIn agTarget
       direction
   let c ←
-    autograd.model.hvp agModel agMse agState agIn agTarget
+    autograd.Model.hvp agModel agMse agState agIn agTarget
       direction
   IO.println s!"directional derivative = {d}"
   IO.println s!"Hessian-vector product = {reprStr c}"
@@ -1075,9 +1093,9 @@ one independently:
 5. Evaluating `agRelu` at `[-1.0, 1.0e-30, 1.0]` and then at `[-1.0, -1.0e-30, 1.0]` crosses the
    kink, and the reported derivative jumps between $`0` and $`1` across a distance of
    $`2\cdot10^{-30}`.
-6. Replacing `AdjointOp.relu (α := ℝ)` in `agReluSquare` with `AdjointOp.tanh` preserves the
-   adjointness proof through `compose`, but operations whose intermediate shapes disagree can't be
-   composed.
+6. Replacing `AdjointOp.relu (α := ℝ) (s := [2])` in `agLinearRelu` with `AdjointOp.linear layer`
+   preserves the adjointness proof through `compose`, but operations whose intermediate shapes
+   disagree can't be composed.
 7. Adding a third `nn.functional.square` path to `agTwice` adds one more copy of the single-path
    gradient.
 

@@ -2,11 +2,14 @@
 title: Checking a Captured Computation
 ---
 
-If you have a PyTorch model or JAX function, add `@torchlean.compile` and call it on a tensor
-or batch as usual. TorchLean captures the supported operations into its IR and asks Lean to
-check their types and shapes. PyTorch or JAX still runs the computation and handles automatic
-differentiation. To compare actual outputs with the Lean reference, call `torchlean.verify`
-on the inputs you want to compare.
+Suppose we already have a tensor calculation in Python. We'd like to bring its
+operations into Lean without rewriting the model, inspect its precision changes,
+and ask which checks we can run on that graph. Put `@torchlean.compile` on the model class or
+function, then call it as usual. TorchLean detects
+PyTorch or JAX from the model and its tensor arguments. The first call captures the computation for
+the whole tensor or batch, so you don't need a loop that checks samples one at a time. TorchLean
+translates supported operations into its IR and checks the graph in Lean, while the framework
+executes the captured computation on its device, with its automatic differentiation intact.
 
 From the TorchLean repository root, install the Python package and build the checker first:
 
@@ -68,21 +71,19 @@ For an existing model, use `model = torchlean.compile(model)` and keep calling t
 (its `parameters`, `train`, `eval`, and `state_dict` methods remain available). If its class
 overrides `__call__`, decorate the class instead (so that the override is captured too). Compatible
 calls reuse the captured graph, and changes that require a new specialization are captured and
-checked automatically. Supported linear, convolution, and normalization calls keep their lifted
-parameters as inputs to the compiled graph. Updating a parameter therefore changes subsequent
-calls, including calls that reuse the same capture.
+checked automatically. The linear layers above keep their weights and biases as live graph inputs,
+as do supported convolution and normalization calls, so optimizer updates reach subsequent calls,
+including calls that reuse the same capture.
 
 A compiled callable's `.torchlean.artifact` and `.torchlean.report` describe its most recently
 compiled graph. A later call can reuse a different specialization without changing these fields. To
 see all successfully checked specializations (in capture order), inspect `.torchlean.graphs`.
 
-The default checks validate structure and types. To compare the IR's CPU reference execution with
-PyTorch on specific arguments, call `verify` with those arguments:
+The default check, `types`, validates structure and types. To compare the IR's CPU reference
+execution with PyTorch on specific arguments, call `verify` with those arguments:
 
 ```python
-report = torchlean.verify(
-    square, x, checks=("structure", "types", "compare")
-)
+report = torchlean.verify(square, x, checks=("types", "compare"))
 print(report["ok"])
 print(report["checks"])
 ```
@@ -104,11 +105,9 @@ Each requested check has its own result:
 
 | Request | A successful result means |
 | --- | --- |
-| `structure` | The typed artifact passes the shared dependency, arity, and shape checks. |
-| `types` | Operand/result types, explicit casts, and the program interface are consistent, and every lowered value has the element type and shape that PyTorch or JAX recorded in the capture (`declared_types`). |
+| `types` | The typed artifact passes the shared dependency, arity, and shape checks, operand/result types, explicit casts, and the program interface are consistent, and every lowered value has the element type and shape that PyTorch or JAX recorded in the capture (`declared_types`). |
 | `execute` | CPU reference execution completed for the supplied arguments, and `report["outputs"]` holds every result. |
-| `compare` | Its output types, shapes, and complete binary words match the supplied reference for those arguments. Two NaN results match whatever their sign and payload, which the IR leaves unspecified. |
-| `compare_bitwise` | As `compare`, with NaN words compared too. |
+| `compare` | Its output types, shapes, and complete binary words match the supplied reference for those arguments. Two NaN results match whatever their sign and payload, which the IR leaves unspecified; with `bitwise=True`, their words are compared too. |
 
 After an execution, `report["outputs"]` holds each result with its `element_type`, `dtype`, `shape`
 and complete words in `bits`. A result of index tuples, such as the one `argmax` returns, has
@@ -118,10 +117,10 @@ its tuples in `bits`. `report["conversion_flags"]` gives the complete conversion
 `true` when a conversion of the run raised it. For example, int16 `256` converted to uint8 gives
 `0`, with `wrapped` true.
 
-`compile` runs `structure` and `types`, which are also `verify`'s default requests. Those two
-checks don't run a sample comparison, prove frontend equivalence, or establish a mathematical
-property for every input. Unknown `verify` requests are returned as `unsupported` and make
-`report["ok"]` false, because asking for a property must never silently become a shape check.
+`compile` runs `types`, which is also `verify`'s default request. That check doesn't run a sample
+comparison, prove frontend equivalence, or establish a mathematical property for every input.
+Unknown `verify` requests are returned as `unsupported` and make `report["ok"]` false, because
+asking for a property must never silently become a shape check.
 
 `compile` raises if capture or lowering is unsupported, or if a required check fails, and it
 doesn't run an unchecked fallback. When you call `verify` yourself, unsupported capture instead
@@ -155,13 +154,18 @@ that uses `jax.jit`, `torchlean.verify` also records the outputs of evaluating i
 a time (without the rewrites), and nothing is listed unless the IR agrees with those too or differs
 from them in the same documented ways. An importer bug next to a division by `3.0` lists nothing.
 Our [IR
-guide](https://github.com/lean-dojo/TorchLean/blob/main/TorchLean/NN/IR/README.md#frontend-lowering)
+guide](https://github.com/lean-dojo/TorchLean/blob/main/docs/IR.md#differences-from-xla-cpu-execution)
 gives the measured differences and the rule. In the report, frontend equivalence, external kernels,
 and captured device/layout constraints are marked unchecked.
 
 ## Use JAX or another producer
 
-The same decorator works on a JAX tensor function.
+A captured graph is a tensor program, not a neural-network-only format. We can capture an ordinary
+tensor function without defining layers or a model class, and its inputs, constants, array
+operations, and outputs go through the same checks as a network. What matters is whether the
+frontend can lower the operations involved.
+
+Use the same decorator for a JAX function:
 
 ```python
 import jax.numpy as jnp
@@ -183,9 +187,16 @@ know anything about PyTorch, because the boundary is a graph that spells out its
 types, casts, and constant words. Every operation in it must import as a registered operator that
 the selected target can run.
 
-Both capture adapters accept tensor arguments with independent shapes and dtypes, including
-arguments inside built-in lists, tuples, and dictionaries. Call a compiled function with its usual
-positional and keyword arguments. To run a check yourself, use
+A StableHLO module comes in too, whichever framework wrote it.
+`torchlean.stablehlo.capture(module, *arguments, outputs=...)` reads the module, as MLIR text or
+bytecode, together with the arguments of a run and the outputs the producer gave for them, and
+`verify` checks the document it returns like any other. The [JAX page](../jaxpr/#from-stablehlo)
+works through one, and we check modules from JAX, TensorFlow and PyTorch (through torch_xla) this
+way.
+
+The PyTorch and JAX capture adapters accept tensor arguments with independent shapes and dtypes,
+including arguments inside built-in lists, tuples, and dictionaries. Call a compiled function with
+its usual positional and keyword arguments. To run a check yourself, use
 `torchlean.verify(function, *inputs, example_kwargs={...})`, which selects the frontend
 automatically too. `verify` records tensor argument order in the artifact (unused arguments
 included). The shared parser checks the whole interface, and execution rejects missing arguments,
@@ -237,7 +248,7 @@ def choose(pred, x):
 x = torch.tensor([2., 3.])
 for pred in (True, False):
     report = torchlean.verify(
-        choose, torch.tensor(pred), x, checks=("structure", "types", "compare")
+        choose, torch.tensor(pred), x, checks=("types", "compare")
     )
     print(report["ok"])  # True for each branch
 ```
@@ -261,9 +272,7 @@ def sum_to(n):
     )
     return total
 
-report = torchlean.verify(
-    sum_to, jnp.int32(5), checks=("structure", "types", "compare")
-)
+report = torchlean.verify(sum_to, jnp.int32(5), checks=("types", "compare"))
 print(report["ok"], report["outputs"][0]["bits"][0])  # True 10
 ```
 
@@ -271,12 +280,14 @@ The saved artifact contains the test and body as regions, so the reference run c
 value of `n` with the same shape and type. Each reference while loop has an iteration budget.
 Reaching it while the loop condition still holds makes execution fail. When JAX control flow can
 be resolved during capture, the importer can emit straight-line steps. A supported scan can also
-retain one body and reuse it across iterations. See the [IR control-flow reference](https://github.com/lean-dojo/TorchLean/blob/main/TorchLean/NN/IR/README.md#branches-and-loops).
+retain one body and reuse it across iterations. See the [IR control-flow
+reference](https://github.com/lean-dojo/TorchLean/blob/main/docs/IR.md#branches-and-loops).
 
 A Lean export of a flow exposes `artifact.flow` and proves the program checks for its blocks.
 The flow library also has derivative and rounding theorems for blocks made from simple real
 arithmetic and comparisons. Applying either theorem to an imported computation needs a proof
-relating its blocks to that arithmetic model. See [the real-arithmetic flow definitions](https://github.com/lean-dojo/TorchLean/blob/main/TorchLean/NN/IR/Flow/Reals.lean).
+relating its blocks to that arithmetic model. See [the real-arithmetic flow
+definitions](https://github.com/lean-dojo/TorchLean/blob/main/TorchLean/NN/IR/Flow/Reals.lean).
 
 ## Where the proofs enter
 
@@ -342,10 +353,11 @@ report = torchlean.verify(
 For an artifact already on disk:
 
 ```bash
-scripts/lake.sh exe verify -- ir model.json structure types
+scripts/lake.sh exe verify -- ir model.json types
 scripts/lake.sh exe verify -- ir model.json compare
 ```
 
-The CLI emits the same JSON report and exits unsuccessfully when a requested check
-fails or is unsupported. A comparison artifact supplies exact binary tensors in
-`arguments` and `reference_outputs`, each with `dtype`, `shape`, and `bits` fields.
+The requests are `types` (the default), `execute` and `compare`. The CLI emits the same JSON
+report and exits unsuccessfully when a requested check fails or is unsupported. A comparison
+artifact supplies exact binary tensors in `arguments` and `reference_outputs`, each with `dtype`,
+`shape`, and `bits` fields.

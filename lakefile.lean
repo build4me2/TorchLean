@@ -11,8 +11,14 @@ open System
 
 /-- Whether the build links the LibTorch CUDA backend, selected by `-K cuda=true` or `-K cuda=1`.
 Any other value, and the default, links the unavailable-backend shim. -/
-private def cudaEnabled : Bool :=
+private def isCUDAEnabled : Bool :=
   let value := (get_config? cuda).getD "false"
+  value == "true" || value == "1"
+
+/-- Whether the build links the LibTorch backend for a ROCm torch, with the HIP runtime and hipRTC
+in place of the CUDA driver and NVRTC, selected by `-K rocm=true` or `-K rocm=1`. -/
+private def isROCmEnabled : Bool :=
+  let value := (get_config? rocm).getD "false"
   value == "true" || value == "1"
 
 package TorchLean where
@@ -37,10 +43,11 @@ package TorchLean where
 /-!
 ## Native backend libraries
 
-`-K cuda=true` builds one LibTorch C++ library containing the numerical C ABI exports, and CMake
-obtains its ABI, language standard, libraries, and runtime paths from the selected SDK. The default
-build needs neither LibTorch nor a CUDA toolkit: it links a small C file that reports the backend
-as not linked and rejects GPU computation. Status and memory queries work in both builds, and
+`-K cuda=true` builds one LibTorch C++ library containing the numerical C ABI exports, and
+`-K rocm=true` the same library for a ROCm torch on AMD GPUs. CMake obtains its ABI, language
+standard, libraries, and runtime paths from the selected SDK. The default build needs neither
+LibTorch nor a CUDA toolkit: it links a small C file that reports the backend as not linked and
+rejects GPU computation. Status and memory queries work in both builds, and
 without LibTorch the memory statistics read zero.
 -/
 
@@ -74,15 +81,20 @@ target torchlean_libtorch pkg : FilePath := do
   let lean ← getLeanInstall
   let scriptJob ← inputFile (pkg.dir / "scripts/libtorch_build.py") false
   scriptJob.mapM fun scriptPath => do
-    unless cudaEnabled do
-      error "torchlean_libtorch requires -Kcuda=true; the default build does not link LibTorch"
-    let mut args := #[scriptPath.toString, "--package-dir", pkg.dir.toString,
+    unless isCUDAEnabled || isROCmEnabled do
+      error "torchlean_libtorch requires -Kcuda=true or -Krocm=true; \
+        the default build does not link LibTorch"
+    -- Python's isolated mode (`-I`) keeps `PYTHON*` variables and the user's site-packages out of
+    -- the helper and the ABI check it runs, which read the LibTorch SDK.
+    let mut args := #["-I", scriptPath.toString, "--package-dir", pkg.dir.toString,
       "--build-dir", pkg.buildDir.toString, "--lean-include", lean.includeDir.toString]
     for (flag, config) in #[
         ("libtorch-home", get_config? libtorch_home), ("cuda-home", get_config? cuda_home)] do
       let path := (config.getD "").trimAscii.toString
       if !path.isEmpty then
         args := args.push s!"--{flag}={path}"
+    if isROCmEnabled then
+      args := args.push "--rocm"
     -- Each time a build needs this target, cache hits included, the helper runs and rebuilds
     -- through CMake when the SDK, a tool, a flag or a source file has changed.
     let fingerprint ← captureProc { cmd := "python3", args := args }
@@ -117,13 +129,15 @@ target torchlean_tensor_cpu_shared pkg : Dynlib := do
   let libFile := pkg.sharedLibDir / nameToSharedLib libName
   buildLeanSharedLib libName libFile #[oJob] #[]
 
-/-- GPU ABI exports for builds without LibTorch: the status query reports the backend as not
-linked, IO constructors return an error and pure operations panic. -/
+/-- GPU ABI exports for builds without LibTorch, generated from the ABI list `abi.h`: the status
+query reports the backend as not linked, IO constructors return an error, readings are zero and pure
+operations panic. -/
 target torchlean_libtorch_unavailable pkg : FilePath := do
   let lean ← getLeanInstall
   let srcJob ← inputFile (pkg.dir / "csrc/libtorch/unavailable.c") false
+  let abiJob ← inputFile (pkg.dir / "csrc/libtorch/abi.h") false
   let operationsJob ← inputFile (pkg.dir / "csrc/libtorch/operations.h") false
-  let source := srcJob.zipWith (fun src _ => src) operationsJob
+  let source := srcJob.zipWith (fun src _ => src) (abiJob.mix operationsJob)
   let oFile := pkg.buildDir / "torchlean_libtorch_unavailable.o"
   let compilerJob ← nativeCompilerJob "cc"
   let oJob ← compilerJob.bindM fun compiler =>
@@ -169,13 +183,14 @@ lean_lib TorchLean.Tensor where
     (#[torchlean_tensor_cpu] : TargetArray FilePath)
 
 /-- The LibTorch/CUDA boundary: GPU `@[extern]` declarations, CUDA source generation and the native
-link. Without `-Kcuda=true` it links the stub that reports the backend as not linked. -/
+link. Without `-Kcuda=true` or `-Krocm=true` it links the stub that reports the backend as not
+linked. -/
 @[default_target]
 lean_lib TorchLean.CUDA where
   roots := #[]
   globs := #[.submodules `TorchLean.CUDA]
   moreLinkObjs :=
-    if cudaEnabled then (#[torchlean_libtorch] : TargetArray FilePath)
+    if isCUDAEnabled || isROCmEnabled then (#[torchlean_libtorch] : TargetArray FilePath)
     else (#[torchlean_libtorch_unavailable] : TargetArray FilePath)
 
 /-- Autograd and the tape, the runtime and API, the IR with import and export, and their proofs. -/
@@ -204,17 +219,33 @@ lean_lib TorchLeanTest where
 lean_exe verify where
   root := `TorchLeanExamples.Verification.Main
 
--- Native runner for `scripts/lake.sh test`, including tests that call backend externs.
-lean_exe nn_tests_suite where
-  root := `TorchLeanTest.Suite
-
 -- Developer-only arithmetic check.
 lean_exe native_float32_parity where
   root := `TorchLeanTest.Floats.NativePrimitivesMain
 
--- Tree kernel checks on the host and, with LibTorch, on the device.
+-- Tree kernel checks on the device, in a build with LibTorch.
 lean_exe tree_tests where
   root := `TorchLeanTest.Tree.Main
+
+-- A subset of the GPU checks of `nn_tests_suite` and `tree_tests`, one per process, for a node that
+-- runs only them: `scripts/lake.sh -Kcuda=true exe gpu_checks list`, and `scripts/amd/lease.sh` on
+-- ROCm. The other CUDA checks of `nn_tests_suite` run only there.
+lean_exe gpu_checks where
+  root := `TorchLeanTest.GPU.Main
+
+-- Runnable examples: `scripts/lake.sh exe torchlean <example> [args...]`.
+-- Build with `scripts/lake.sh -Kcuda=true build` before passing `--device cuda` to an example.
+lean_exe torchlean where
+  root := `TorchLeanExamples.RunnerMain
+
+-- Native runner for `scripts/lake.sh test`, including tests that call backend externs. The capture
+-- tests and the bundled certificate checks run the `verify` executable, and the `chargpt` check
+-- the `torchlean` runner, so Lake builds them first. It also builds the two other executables of
+-- the test library, so that the build-time checks of their roots run; the suite imports the other
+-- test modules whose checks run at build time.
+lean_exe nn_tests_suite where
+  root := `TorchLeanTest.Suite
+  needs := #[verify, torchlean, native_float32_parity, tree_tests]
 
 -- Repository policy, layering and library checks: `scripts/lake.sh lint`. Lake builds the
 -- libraries first, because the library check imports them.
@@ -224,14 +255,9 @@ lean_exe torchlean_lint where
   needs := #[TorchLean.Tensor, TorchLean.CUDA, TorchLean.NN, TorchLean.Verify, TorchLeanExamples,
     TorchLeanTest]
 
--- Runnable examples: `scripts/lake.sh exe torchlean <example> [args...]`.
--- Build with `scripts/lake.sh -Kcuda=true build` before passing `--device cuda` to an example.
-lean_exe torchlean where
-  root := `TorchLeanExamples.RunnerMain
-
 -- Shared executable numerical formats and refinement proofs.
 require floatlib from git
-  "https://github.com/lean-dojo/FloatLib" @ "v4.1.0"
+  "https://github.com/lean-dojo/FloatLib" @ "main"
 
 -- API documentation (HTML): `build TorchLean.Tensor:docInfo TorchLean.CUDA:docInfo
 -- TorchLean.NN:docInfo TorchLean.Verify:docInfo TorchLeanExamples:docInfo +FloatLib:docInfo`,

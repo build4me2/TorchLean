@@ -6,7 +6,6 @@
     {
       "id": 43286750769,
       "head_sha": "bb95db148ab63e3beb3e9c43813ad782bdddad67",
-      "display_title": "Publish website without automatic Lean rebuilds",
       "html_url": "https://github.com/lean-dojo/TorchLean/actions/runs/43286750769",
       "run_started_at": "2026-11-12T19:06:36Z",
       "job": {
@@ -74,7 +73,6 @@
     {
       "id": 43175531864,
       "head_sha": "31a8fc53733630c26aca2fbda3aa1f20f8bc8ff3",
-      "display_title": "Preserve CUDA cross-entropy tails after individual exponentials under\u2026",
       "html_url": "https://github.com/lean-dojo/TorchLean/actions/runs/43175531864",
       "run_started_at": "2026-11-12T07:28:36Z",
       "job": {
@@ -172,7 +170,6 @@
     {
       "id": 43109277303,
       "head_sha": "c52656d62412e11f732f4fdeb0b9d909705dd891",
-      "display_title": "Strengthen verification and migrate CUDA to the LibTorch Stable ABI",
       "html_url": "https://github.com/lean-dojo/TorchLean/actions/runs/43109277303",
       "run_started_at": "2026-11-11T22:09:00Z",
       "job": {
@@ -270,7 +267,6 @@
     {
       "id": 42914733505,
       "head_sha": "c2ff005b2fb2a36ca0f09c6218c7eeb9fd667751",
-      "display_title": "Finish the TorchLean unification review",
       "html_url": "https://github.com/lean-dojo/TorchLean/actions/runs/42914733505",
       "run_started_at": "2026-11-10T22:27:31Z",
       "job": {
@@ -368,7 +364,6 @@
     {
       "id": 40447034541,
       "head_sha": "f37cbc5aca8e79943b0ef0e3d3499ca9719d7c2b",
-      "display_title": "Improve numerical stability, autograd and numerical certificates",
       "html_url": "https://github.com/lean-dojo/TorchLean/actions/runs/40447034541",
       "run_started_at": "2026-10-27T03:57:23Z",
       "job": {
@@ -501,7 +496,6 @@
     {
       "id": 40052892970,
       "head_sha": "a69861408e6f23c7dba8e915aad4a60ef39a4fc9",
-      "display_title": "Migrate arithmetic, proofs, and documentation to FloatLib 2",
       "html_url": "https://github.com/lean-dojo/TorchLean/actions/runs/40052892970",
       "run_started_at": "2026-10-24T02:08:10Z",
       "job": {
@@ -634,7 +628,6 @@
     {
       "id": 39993850995,
       "head_sha": "12b613b075f9271f7075c1b197aa49a15cd3f816",
-      "display_title": "Merge PR #29: faster NPY loading with unboxed storage",
       "html_url": "https://github.com/lean-dojo/TorchLean/actions/runs/39993850995",
       "run_started_at": "2026-10-23T17:17:26Z",
       "job": {
@@ -767,7 +760,6 @@
     {
       "id": 39903830977,
       "head_sha": "a207636b40f1076981994b4a28e272a9bdc71750",
-      "display_title": "Fix CUDA batch means and reject unsafe frontend imports",
       "html_url": "https://github.com/lean-dojo/TorchLean/actions/runs/39903830977",
       "run_started_at": "2026-10-23T05:05:26Z",
       "job": {

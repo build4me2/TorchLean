@@ -108,7 +108,7 @@ Since the verifier bounds a graph of registered operators (`IR.Graph`), the tran
 depends on is the lowering of a TorchLean program into that graph. `IR.lowerForward` takes two
 steps: it runs the program with a recording interpreter, which builds a typed graph of registered
 operators (`IR.OpGraph`), and it builds that typed graph's operator graph. Its second step has a
-theorem, {src "TorchLean/NN/IR/OpGraph.lean"}[`IR.OpGraph.eval_toOp`].
+theorem, {src "TorchLean/NN/IR/OpGraph.lean"}[`IR.OpGraph.eval_toLoweredGraph`].
 
 In plain English:
 
@@ -183,7 +183,7 @@ def psX : Tensor Float [2] := [1, 1]
 
 `Graph.run` evaluates the nodes in order: node `0` reads the input list, nodes `1` and `2` read `W`
 and `b` from the payload, node `3` computes $`Wx+b`, and node `4` applies ReLU. `Graph.eval` runs
-the graph and reads its outputs, each a value with its port (`TorchLean.Op.Value`), and matching
+the graph and reads its outputs, each a value with its port (`TorchLean.ErasedValue`), and matching
 the port recovers a typed tensor:
 
 ```lean
@@ -291,9 +291,10 @@ input.
 
 Shapes are checked too. Here the structural check `Graph.check` accepts the graph: every operator
 has one reference per input port, each naming an earlier output at a port that input accepts
-(`TorchLean.Port.accepts`), every operator passes its attribute check (`TorchLean.Op.check`), and
-every graph output names an existing output. `build` returns a graph only after the check accepts
-it (`Graph.Builder.check_build`), so checking the built graph again gives the same answer:
+(`TorchLean.Port.isCompatibleWithSource`), every operator passes its attribute check
+(`TorchLean.Op.check`), and every graph output names an existing output. `build` returns a graph
+only after the check accepts it (`Graph.Builder.check_build`), so checking the built graph again
+gives the same answer:
 
 ```lean (name := psShapes)
 -- Check every reference against the ports of the node it
@@ -365,7 +366,7 @@ tensor([nan, 0.6931])
 
 Over the reals the same graph evaluates Mathlib's totalized logarithm (with `Real.log 0 = 0` and
 `Real.log (-x) = Real.log x`), so neither the real nor the IEEE value is simply "the mathematical
-one", and the protected `Activation.safeLog` computes `log(softplus(x) + ε)`, a different,
+one", and `Activation.safeLogSoftplus` computes `log(softplus(x) + ε)`, a different,
 domain-protected function. Raw IR evaluation can still fail on other nodes (for example on a
 payload that doesn't match the node), and a caller can branch on an error where it can't on a
 tensor. The lowering theorem compares `Except` values exactly, and the lowered run of a recorded
@@ -375,7 +376,7 @@ graph always succeeds.
 
 The `sequential` example takes a different path: it evaluates the MLP of
 {ref "sequential"}[the sequential models chapter] under the pure interpreter and then trains it on
-the eager runtime. It does not lower to the IR or instantiate `IR.OpGraph.eval_toOp`.
+the eager runtime. It does not lower to the IR or instantiate `IR.OpGraph.eval_toLoweredGraph`.
 
 ```terminal
 # Run the maintained example that evaluates and trains the
@@ -387,11 +388,11 @@ For the seeded example, the recorded run prints:
 
 ```terminal +output
 == Sequential tutorial ==
-pure forward (nn.Sequential.eval, Float) = [-0.011884]
+pure forward (nn.Sequential.functionalCall, Float) = [-0.011884]
 model:
 Sequential: [2] -> [1], layers=3, params=13, state=13
   [0] Linear(2, 3): [2] -> [3] params=9, state=9 [[3, 2], [3]]
-  [1] relu: [3] -> [3] params=0, state=0 []
+  [1] ReLU: [3] -> [3] params=0, state=0 []
   [2] Linear(3, 1): [3] -> [1] params=4, state=4 [[1, 3], [1]]
 dataset size = 1
 mean_loss(before training) = 1.023910
@@ -401,9 +402,9 @@ steps=3 arithmetic=native scalar=Float32 loss=1.023910 -> 0.260259
 
 The recorded run reports a completed execution and a loss decrease on that run. It is runtime
 evidence for the sequential model on the eager tape, not an application of the canonical-IR
-theorem. `TorchLean.Examples.Sequential.MLP.eval_model` covers the pure meaning of the same model.
-To connect this training run to a mathematical model, we need results about the same model,
-parameters, and runtime used here.
+theorem. `TorchLean.MLP.forwardState_sequential` at ReLU covers the pure meaning of the same
+model. To connect this training run to a mathematical model, we need results about the
+same model, parameters, and runtime used here.
 
 In that log, the parameter counts help identify the model. Its first linear layer has nine
 parameters (six weights and three biases). ReLU adds none, and the last linear layer has four
@@ -543,10 +544,10 @@ external kernel {Informal.citep kproofgen2021}[], which is the proof-carrying-co
 again: the prover is untrusted, the checker is small.
 
 By analogy, TorchLean's IR denotation plays the role of the K semantics: the IR has one executable
-meaning, and the verifier's lowering into it is a compiler pass whose second step (from the
-recorded typed graph to its operator graph) `IR.OpGraph.eval_toOp` verifies. Deriving tools from
-a shared semantics can reduce duplicated definitions, but it doesn't remove the need to justify
-code generation and runtime execution.
+meaning, and the verifier's lowering into it is a compiler pass whose second step (from the recorded
+typed graph to its operator graph) `IR.OpGraph.eval_toLoweredGraph` verifies. Deriving tools from a
+shared semantics can reduce duplicated definitions, but it doesn't remove the need to justify code
+generation and runtime execution.
 
 On the testing side, the relevant neighbors are differential and coverage-guided fuzzing
 {Informal.citep nnsmith2023}[] {Informal.citep tensorfuzz2019}[], and on the certificate side the

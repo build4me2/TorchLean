@@ -36,7 +36,7 @@ assert torch.all(weights[future] == 0.0)
 Lean's `ℝ` has no $-\infty$. Mathlib's extended reals `EReal` have one, `⊥`, with `EReal.exp ⊥ = 0`,
 and the file records that fact first. TorchLean's tensor softmax uses an equivalent that is easier
 to compute with: a blocked logit gets a zero numerator before normalization. Both views lead to
-`TorchLean.Softmax.hardMasked_causalMask_eq_zero`, restated below.
+`TorchLean.Softmax.innermost_causalMask_eq_zero`.
 
 References:
 - Vaswani et al., “Attention Is All You Need”, NeurIPS 2017.
@@ -53,7 +53,8 @@ References:
 
 @[expose] public section
 
-namespace TorchLean.Examples.BugZoo.AttentionMask
+namespace TorchLeanExamples.BugZoo.AttentionMask
+open TorchLean
 
 open TorchLean.Tensor
 
@@ -88,7 +89,7 @@ theorem causalScore_eq_bot
     (i j : Fin n) (hij : i.val < j.val) :
     causalScore scores i j = (⊥ : EReal) := by
   change logit scores[(i, j)] (Tensor.get2 (Attention.causalMask n) i j) = ⊥
-  simp [logit, Attention.get2_causalMask_eq_false_of_lt i j hij]
+  simp [logit, Nat.not_le_of_gt hij]
 
 /--
 The exponential of a strict-future masked score is zero, so that entry adds nothing to the
@@ -103,10 +104,4 @@ theorem exp_causalScore
     EReal.exp (causalScore scores i j) = 0 := by
   simp [causalScore_eq_bot scores i j hij]
 
-/-- Under the causal mask, `Softmax.hardMasked` gives every strict-future key zero attention
-weight. TorchLean represents true $-\infty$ masking this way rather than by a finite sentinel. -/
-example {n : Nat} (scores : Tensor ℝ [n, n]) (i j : Fin n) (hij : i.val < j.val) :
-    (Softmax.hardMasked scores (Attention.causalMask n))[(i, j)] = 0 :=
-  Softmax.hardMasked_causalMask_eq_zero scores i j hij
-
-end TorchLean.Examples.BugZoo.AttentionMask
+end TorchLeanExamples.BugZoo.AttentionMask

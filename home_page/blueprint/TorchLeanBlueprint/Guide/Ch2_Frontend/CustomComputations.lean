@@ -1,6 +1,6 @@
 import VersoManual
 import TorchLean.NN.Kernel.Function
-import TorchLean.NN.Kernel.Graph
+import TorchLean.NN.LibTorch.Graph
 import TorchLean.NN.Sequential.Training
 import TorchLean.NN.Trainer.Session
 import TorchLean.NN.Autograd.Function
@@ -11,6 +11,9 @@ import TorchLeanBlueprint.Roles
 import TorchLean.NN.Session.Random
 import TorchLean.CUDA.Tree.Elab
 import TorchLean.CUDA.Tree.Run
+import TorchLean.NN.CustomOp
+import TorchLean.Verify.RuntimeApprox.Roundoff.CustomOp
+import Mathlib.Analysis.Calculus.Deriv.Mul
 
 open Verso.Genre Manual
 open Verso.Genre.Manual.InlineLean
@@ -65,7 +68,7 @@ def onGpu : IO (Tensor Float32 [3]) :=
 ```
 
 These definitions are checked when we build the guide, but we evaluate only the CPU example here,
-because running `onGpu` needs a CUDA-enabled LibTorch build and a visible GPU, as described in
+because running `onGpu` needs a CUDA or ROCm build of LibTorch and a visible GPU, as described in
 {ref "gpu-and-cuda"}[GPU and CUDA]. A CPU-only scalar type or format uses CPU with a diagnostic,
 without converting its values to a narrower type, but an unavailable GPU (or an unsupported
 function for a GPU-capable type) produces an IO error.
@@ -73,8 +76,8 @@ function for a GPU-capable type) produces an IO error.
 CPU applies the original Lean function to each entry. For GPU, the frontend recognizes supported
 scalar arithmetic, comparisons, local bindings and conditionals during elaboration, and it builds a
 typed expression with a proof that its evaluation agrees with the function we wrote. At runtime the
-native bridge renders CUDA, compiles it with NVRTC (NVIDIA's runtime CUDA compiler) and executes
-it.
+native bridge renders CUDA, compiles it with NVRTC (NVIDIA's runtime CUDA compiler), or hipRTC in a
+ROCm build, and executes it.
 
 On GPU, ordinary model operations such as matrix multiplication keep using LibTorch's ATen
 primitives, while the portable CPU path evaluates the corresponding Lean runtime operations. This
@@ -241,18 +244,18 @@ def activate (slope : Float32) (xs : Tensor Float32 [3])
 
 The slope is supplied at runtime, and the same call accepts `device := cuda`. Captured scalars,
 unsigned indices and Boolean switches are shared by every output entry: we evaluate them on CPU and
-embed them in the GPU source. Changing one can require recompiling with NVRTC (identical source
-reuses the native cache), so for frequently changing parameters an indexed program can read values
-from input tensors instead.
+embed them in the GPU source. Changing one can require recompiling with the runtime compiler
+(identical source reuses the native cache), so for frequently changing parameters an indexed program
+can read values from input tensors instead.
 
-For a function of two scalar values, `zip` combines corresponding entries of two tensors:
+For a function of two scalar values, `zipWith` combines corresponding entries of two tensors:
 
 ```lean (name := customZip)
 def blend (weight : Float32)
     (left right : Tensor Float32 [3])
     (device : Backend.Device := cpu) :
     IO (Tensor Float32 [3]) :=
-  (fun x y => weight * x + (1 - weight) * y).zip
+  (fun x y => weight * x + (1 - weight) * y).zipWith
     left right (device := device)
 
 #eval blend 0.25 input signedInput
@@ -307,7 +310,8 @@ results as exact rationals instead of converting them through a narrower native 
 itself stores `Wide` values). The checked output comes from a CPU run, and `wideOnGpu` runs
 software binary128 arithmetic on CUDA. Binary16, bfloat16, FP8 and custom widths use the same API,
 with native operations selected only where compatible. This precision support applies to custom
-computations, while the LibTorch model runner retains native binary32 or binary64 buffers.
+computations, while the LibTorch model runner keeps native binary32, binary64, binary16 or bfloat16
+buffers.
 
 Recording uses the same API and retains those complete words for gradients:
 
@@ -534,6 +538,8 @@ The recurrences above follow a natural number. For a recursive function over an 
 our own, we derive `Sig.Inductive` for the type and pass the function to `Fold.of`:
 
 ```lean (name := customTreeSum)
+open Tree
+
 inductive BTree where
   | leaf
   | node (l : BTree) (x : Float) (r : BTree)
@@ -595,7 +601,107 @@ configured binary format. It rejects a function it can't compile with a message 
 Hylomorphisms expand the calls of a recursion that doesn't follow a value, such as Fibonacci or a
 sum by halves, level by level on the GPU. Unfolds build the arena of a tree in device memory, where
 folds run over it. The proofs cover the level schedule and the CUDA text of a row kernel for the
-native formats, and NVRTC and the device run stay outside them.
+native formats, and the runtime compiler and the device run stay outside them.
+
+# Your Own Operator
+
+`custom_op` declares an operator from its formula on one scalar. The formula becomes a function at
+every scalar with a `Context`, exact at `ℝ` and bit for bit in the FloatLib formats, and the
+command adds its tape recording, a layer, its GPU kernel, an IR operator and, with
+`TorchLean.Verify.RuntimeApprox.Roundoff.CustomOp` imported, its roundoff bound:
+
+```lean (name := customOpRun)
+custom_op softsign (x : α) : α := x / (1 + Algebraic.abs x)
+
+#eval softsign.run signedInput
+```
+
+```leanOutput customOpRun (whitespace := lax)
+[-0.666667, 0.500000, 0.750000]
+```
+
+Derivatives after `where` give the gradient the tape sends to each argument. The value stays the
+formula's, bit for bit, and nothing checks the derivatives against it:
+
+```lean (name := customOpGate)
+custom_op gate (x y : α) : α := x * y + x
+where
+  derivative x := y + 1
+  derivative y := x
+
+#eval gate.zipWith input signedInput
+```
+
+```leanOutput customOpGate (whitespace := lax)
+[-1.000000, 4.000000, 12.000000]
+```
+
+Without derivatives, the gradient is the chain rule of the operators the body records:
+
+```lean (name := customOpGradient)
+#eval do
+  let result ← softsign.run signedInput (grad := true)
+  IO.println (← result.backward)
+```
+
+```leanOutput customOpGradient (whitespace := lax)
+[0.111111, 0.250000, 0.062500]
+```
+
+The layers go into a model like any other:
+
+```lean
+def customOpModel :
+    nn.Builder (nn.Sequential [2] [1]) :=
+  nn.Sequential![
+    gate.layer (nn.linear 2 8) (nn.linear 2 8),
+    softsign.layer,
+    nn.linear 8 1]
+```
+
+For one argument, a proof that the derivative is the real derivative adds `cube.hasDerivAt` and
+`cube.adjoint`, the tape certificate whose tangent is `dx ↦ cube.derivative x * dx`:
+
+```lean (name := customOpCube)
+custom_op cube (x : α) : α := x * x * x
+where
+  derivative x := 3 * x * x
+  hasDerivAt := fun x =>
+    have h := hasDerivAt_id' x
+    ((h.fun_mul h).fun_mul h).congr_deriv
+      (by show _ = 3 * x * x; ring)
+
+#eval do
+  let result ← cube.run signedInput (grad := true)
+  IO.println (← result.backward)
+```
+
+```leanOutput customOpCube (whitespace := lax)
+[12.000000, 3.000000, 27.000000]
+```
+
+The kernel language has `+`, `-`, `*`, `/`, negation, `fma`, comparisons and `if`. A formula with
+`abs`, `exp` or `sigmoid` has no kernel, and its `kernel` holds the reason instead:
+
+```lean (name := customOpKernels)
+custom_op swish (x : α) : α := x * Context.sigmoid x
+
+#eval [(gate.kernel Float32).isOk,
+  (swish.kernel Float32).isOk]
+```
+
+```leanOutput customOpKernels (whitespace := lax)
+[true, false]
+```
+
+The roundoff bound states that, for finite inputs and no overflow, the result is finite and within
+the formula's mixed error of its real value in every IEEE format:
+
+```lean
+#check @softsign.mixedError
+```
+
+{src "TorchLean/NN/CustomOp.lean"}[`CustomOp.lean`] lists every declaration and option.
 
 # Checking The Calculation
 
@@ -623,19 +729,19 @@ native execution.
 including failed reads, and the lowering theorems preserve branches, indexed reads and sequential
 folds. Our emitted-source interpretation theorem covers native FP32/FP64 under contracts for scalar
 arithmetic and input buffers. Configured-format CUDA arithmetic is checked against FloatLib by the
-runtime regressions, not kernel-verified. These proofs don't verify NVRTC, the GPU or foreign
-memory accesses.
+runtime regressions, not kernel-verified. These proofs don't verify the runtime compiler, the GPU or
+foreign memory accesses.
 
 Canonical IR can store these programs as custom nodes alongside registered operators. A custom node
 is the operator `Op.custom` with the program's name and signature. The graph's payload holds the
 program, and `Op.customRule` builds the node's rule from it, with a supplied pullback that claims
 no derivative. In the IR, the shape checker validates the input and output signature. The resident
 forward runner (`IR.Graph.runBuffers`, for graphs of registered operators) runs each operator
-through its entry in `LibTorch.Kernel.ofOp` and each custom program through NVRTC, and requires
-binary32 input buffers, `Float32` payloads and native binary32 custom programs, even though
-standalone custom computations and the autograd tape support other precisions. Source equivalence
-alone doesn't supply a real interval enclosure or a derivative, so IBP and CROWN reject unsupported
-custom transfers, and PyTorch export rejects arbitrary custom bodies.
+through its entry in `LibTorch.OpKernel.ofOp` and each custom program through the runtime compiler,
+on buffers of its payload's scalar type, stored as the autograd tape stores it, and requires input
+buffers and custom programs in that format. Source equivalence alone doesn't supply a real interval
+enclosure or a derivative, so IBP and CROWN reject unsupported custom transfers, and PyTorch export
+rejects arbitrary custom bodies.
 
 We document the API and its proof boundaries in
 {src "TorchLean/NN/Kernel/Function.lean"}[`Function.lean`],

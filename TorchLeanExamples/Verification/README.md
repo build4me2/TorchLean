@@ -41,7 +41,7 @@ Successful training is not a verification result.
 | [`Splines/`](Splines/README.md) | Exact checks that polynomial pieces meet at their endpoints. |
 | [`Geometry3D/`](Geometry3D/README.md) | Camera projection checks of 3D box certificates. |
 | [`VNNComp/`](VNNComp/README.md) | VNN-COMP 2022 `mnist_fc` checks on files under `_external/`. |
-| [`Lyapunov/`](Lyapunov/README.md) | `Examples.Lyapunov.Cert` and an all-in-Lean CEGIS training pipeline. |
+| [`Lyapunov/`](Lyapunov/README.md) | An all-in-Lean CEGIS training pipeline for a learned Lyapunov candidate. |
 | Top level | `Main.lean`, `CLI.lean`, `BoundArithmetic.lean` and four graph workflows. |
 
 Three more Lean files sit at the top level. `Lyapunov.lean` and `PINN.lean` hold the shared cores
@@ -115,8 +115,9 @@ scripts/lake.sh build TorchLeanExamples.Verification.RobustMLP
 
 ```lean
 theorem robust (x : Tensor ℝ [1]) (hx : |x.getScalar 0| ≤ 1 / 4) :
-    (3 : ℝ) / 4 ≤ (network.toCertificate.model.eval network.toCertificate.params x).getScalar 0 -
-      (network.toCertificate.model.eval network.toCertificate.params x).getScalar 1
+    (3 : ℝ) / 4 ≤
+    (network.layers.model.forwardState (m := Id) .eval network.layers.params x).getScalar 0 -
+      (network.layers.model.forwardState (m := Id) .eval network.layers.params x).getScalar 1
 ```
 
 It covers every real input with `|x| ≤ 1/4`, without sampling. The first score exceeds the second
@@ -124,22 +125,21 @@ by `1 + x`, so the margin 3/4 is attained at `x = -1/4` and cannot be raised. Bo
 cross zero inside the interval.
 
 ### Proof by a CROWN query
-
-`query` asks for `score₁ - score₀ + 3/4 ≤ 0` on `[-1/4, 1/4]`. `Certificate.CROWNQuery.Query.check`,
-in `TorchLean/Verify/Certificate/CROWNQuery.lean`, propagates affine bounds through the network in
+ `query` asks for `score₁ - score₀ + 3/4 ≤ 0` on `[-1/4, 1/4]`. `Certificate.CROWNQuery.check`, in
+`TorchLean/Verify/Certificate/CROWNQuery.lean`, propagates affine bounds through the network in
 exact rational arithmetic. The lower ReLU slopes are the zeros stored in `network`, and the upper
 bound of a ReLU whose input crosses zero is the chord from `(l, 0)` to `(u, u)`. For this network
 the propagated upper bound of `score₁ - score₀ + 3/4` is `-x/2 - 1/8`, which is at most 0 on the
-interval. `decide +kernel` evaluates the check, `Query.check_sound` turns it into `Query.Safe` for
-every real input in the box, and the proof unpacks that inequality into the two scores and closes
-with `linarith`.
+interval. `decide +kernel` evaluates the check, `CROWNQuery.check_sound` turns it into
+`CROWNQuery.Safe` for every real input in the box, and the proof unpacks that inequality into the
+two scores and closes with `linarith`.
 
 ### Floating-point execution
 
-The theorem is about real arithmetic. `Network.realTensor_forward` shows that exact rational
-execution agrees with the real model, but nothing here bounds `Float` execution, which would need
-rounding error bounds. The two `#eval` lines in the module docstring give the scores 1.25 and 0
-for the `Float` input 0.25, and 1 and 1/4 for the rational input -1/4.
+The theorem is about real arithmetic. `Monotonicity.Certificate.realTensor_forwardState` shows
+that exact rational execution agrees with the real model, but nothing here bounds `Float`
+execution, which would need rounding error bounds. The two `#eval` lines in the module docstring
+give the scores 1.25 and 0 for the `Float` input 0.25, and 1 and 1/4 for the rational input -1/4.
 
 ## What Acceptance Means
 
@@ -161,4 +161,4 @@ the lowering of TorchLean programs to the IR is in `TorchLean/NN/IR/Lowering.lea
 Keep only small artifacts that make a checker reproducible offline. Large trained checkpoints,
 benchmark suites, and generated dumps stay outside git, and their paths go on the command line.
 The subdirectory READMEs give the format and producer of each artifact family, and
-`TorchLean/Verify/README.md` covers the reusable verification API and its architecture.
+[docs/VERIFY.md](../../docs/VERIFY.md) covers the reusable verification API and its architecture.

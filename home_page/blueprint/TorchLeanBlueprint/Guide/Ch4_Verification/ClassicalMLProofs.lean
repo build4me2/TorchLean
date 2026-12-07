@@ -17,7 +17,7 @@ open Verso.Genre.Manual.InlineLean
 -- code column.
 open TorchLean.Hopfield
 open TorchLean.UniversalApproximation
-open TorchLean.Mamba.SelectiveBlock TorchLean.Mamba.CompactBlock TorchLean.S4
+open TorchLean.Mamba.DiagonalBlock TorchLean.S4
 open TorchLean (Tensor Storage)
 open TorchLean (Context)
 
@@ -899,75 +899,86 @@ The theorem says that appending a future suffix `ys` preserves every output alre
 the prefix `xs`.
 
 {src "TorchLean/NN/StateSpace/Causality.lean"}[`StateSpace/Causality.lean`]
-proves this statement for three increasingly rich specifications, following the selective
-state-space construction of {Informal.citet mamba2024}[]:
+proves this statement twice, following the selective state-space construction of
+{Informal.citet mamba2024}[]:
 
-- `S4`, the diagonal case of the structured state space of {Informal.citet s4_2022}[]
-- `Mamba.CompactBlock`
-- `Mamba.SelectiveBlock`, including its carried convolution history.
+- once for `Dynamics.DiagonalSSM.projectedRun`, a diagonal core run on projected tokens with an
+  optional gate, which covers both `S4`, the diagonal case of the structured state space of
+  {Informal.citet s4_2022}[], ungated, and `Mamba.DiagonalBlock`, gated
+- once for `Mamba.run`, the selective Mamba recurrence that `nn.mamba` runs, under the pure
+  interpreter `Ops Id α`, including its carried convolution history.
 
-For the selective block, the theorem includes both recurrent state and convolution history. The
-following example states its prefix equality and proves it by applying the library theorem:
+For the selective recurrence, the theorem includes both recurrent state and convolution history.
+The following example states its prefix equality and proves it by applying the library theorem:
 
 ```lean (name := selective)
--- Both runs share the model and initial state, and only
--- the future suffix is extended.
+-- Both runs share the parameters and the starting state,
+-- and only the future suffix is extended.
 example {α : Type} [Storage α] [Context α]
-    {inputDim stateDim outputDim innerDim convWidth : ℕ}
-    (m : TorchLean.Mamba.SelectiveBlock α inputDim innerDim
-      stateDim outputDim convWidth)
-    (h0 : Tensor α [innerDim, stateDim])
-    (xs ys : Array (Tensor α [inputDim])) :
-    (m.runArray h0 (xs ++ ys)).snd.take xs.size =
-      (m.runArray h0 xs).snd :=
-  TorchLean.Mamba.SelectiveBlock.runArray_causal m h0 xs ys
+    {inputWidth innerWidth stateWidth outputWidth
+      kernelWidth : ℕ}
+    (p : TorchLean.Mamba.Parameters (fun s => Tensor α s)
+      inputWidth innerWidth stateWidth outputWidth
+      kernelWidth)
+    (state : TorchLean.Mamba.State (fun s => Tensor α s)
+      innerWidth stateWidth)
+    (xs ys : Array (Tensor α [inputWidth])) :
+    (TorchLean.Mamba.run (m := Id) (α := α) p state
+        (xs ++ ys)).snd.take xs.size =
+      (TorchLean.Mamba.run (m := Id) (α := α) p state
+        xs).snd :=
+  TorchLean.Mamba.run_causal p state xs ys
 ```
 
 The five dimensions are arbitrary natural numbers. The scalar type needs `Storage` and `Context`
-instances (they provide the tensor representation and operations used by the specification), so the
+instances (they provide the tensor representation and operations used by the model), so the
 same statement covers `Float`, `ℝ`, and the opt-in scoped `Rat` context.
 
-`runArray` returns the final recurrent state and an output array. The theorem compares the output
-prefix, not the final states, which may differ after processing the suffix.
+`run` returns the final state and an output array. The theorem compares the output prefix, not the
+final states, which may differ after processing the suffix.
 
 The example declaration is itself a proposition whose proof is the named theorem on its final line.
 There's no `by` block because applying that theorem already produces a term of exactly the required
 equality type. Square-bracketed arguments such as `[Context α]` are instances Lean supplies from
-the scalar type, while `m`, `h0`, `xs`, and `ys` are the actual model and data. Both sides use the
-same `m` and `h0`. Comparing two runs that also change the initial state would be a different
-statement: earlier outputs can depend on that state even when they cannot depend on a later suffix.
+the scalar type, while `p`, `state`, `xs`, and `ys` are the actual parameters, state and data.
+Both sides use the same `p` and `state`. Comparing two runs that also change the starting state
+would be a different statement: earlier outputs can depend on that state even when they cannot
+depend on a later suffix.
 
-This theorem is polymorphic over any scalar `α` with a TorchLean `Context`. The runner theorem
+This theorem is polymorphic over any scalar `α` with a TorchLean `Context`. Under the pure
+interpreter, `run` is a scan of its one-token step (`Mamba.run_eq_scanArray`), and the theorem
 instantiates the generic `scanArray_append_outputs_take` lemma. The supporting proof uses the array
 fold laws: processing a suffix starts from the state reached by the prefix and appends its outputs
-(for the selective block, that state includes the convolution history). No commutativity or
+(for the selective recurrence, that state includes the convolution history). No commutativity or
 exact-arithmetic assumption is needed because causality depends on evaluation order, not algebraic
 rearrangement.
 
-In the selective block, the causal convolution needs a window of recent inputs, so the internal
-runner threads a newest-first history alongside the recurrent state. We instantiate the generic
-scan lemma for that runner and state the result separately:
+The causal convolution needs a window of recent inputs, so `Mamba.State` threads a newest-first
+history alongside the recurrent state. The theorem holds from any state, so it covers a streaming
+implementation that resumes with earlier inputs still in its convolution window, and the chunk law
+says that such a resumption gives the outputs of one long run:
 
 ```lean (name := history)
--- Keep the initial convolution history fixed when comparing
--- the two output prefixes.
+-- Running `xs`, then `ys` from the state `xs` reached, is
+-- one run of `xs ++ ys`.
 example {α : Type} [Storage α] [Context α]
-    {inputDim stateDim outputDim innerDim convWidth : ℕ}
-    (m : TorchLean.Mamba.SelectiveBlock α inputDim innerDim
-      stateDim outputDim convWidth)
-    (h0 : Tensor α [innerDim, stateDim])
-    (history : Array (Tensor α [innerDim]))
-    (xs ys : Array (Tensor α [inputDim])) :
-    (m.runArrayWithHistory h0 history (xs ++ ys)).snd.take
-        xs.size =
-      (m.runArrayWithHistory h0 history xs).snd :=
-  runArrayWithHistory_causal
-    m h0 history xs ys
+    {inputWidth innerWidth stateWidth outputWidth
+      kernelWidth : ℕ}
+    (p : TorchLean.Mamba.Parameters (fun s => Tensor α s)
+      inputWidth innerWidth stateWidth outputWidth
+      kernelWidth)
+    (state : TorchLean.Mamba.State (fun s => Tensor α s)
+      innerWidth stateWidth)
+    (xs ys : Array (Tensor α [inputWidth])) :
+    TorchLean.Mamba.run (m := Id) (α := α) p state
+        (xs ++ ys) =
+      let first :=
+        TorchLean.Mamba.run (m := Id) (α := α) p state xs
+      let second :=
+        TorchLean.Mamba.run (m := Id) (α := α) p first.1 ys
+      (second.1, first.2 ++ second.2) :=
+  TorchLean.Mamba.run_append p state xs ys
 ```
-
-The public theorem above is the `history := #[]` instance of this one (obtained by
-`simpa [TorchLean.Mamba.SelectiveBlock.runArray]`). A streaming implementation may resume with
-earlier inputs still in its convolution window, and the history theorem covers that case.
 
 A streaming implementation must retain the recurrent state and convolution history when splitting a
 sequence into chunks, since dropping or reordering the history changes the starting configuration
@@ -975,11 +986,12 @@ to which the theorem applies.
 
 We factor the reusable array argument through
 {src "TorchLean/NN/StateSpace/Scan.lean"}[`Scan`], which proves append and prefix laws for
-state-threading scans. `MambaCausality` instantiates that structure with the S4/Mamba state and
+state-threading scans. `Causality` instantiates that structure with the S4/Mamba state and
 convolution history, but it says nothing about whether an optimized selective-scan kernel refines
 the specification.
 
-With a smaller state, the two simpler specifications satisfy the same output equation:
+With a smaller state, the two simpler specifications satisfy the same output equation, both from
+the one theorem about projected runs:
 
 ```lean (name := causality)
 -- The smaller recurrent state gives the same prefix
@@ -990,26 +1002,32 @@ example {α : Type} [Storage α] [Context α]
       outputDim)
     (h0 : Tensor α [stateDim])
     (xs ys : Array (Tensor α [inputDim])) :
-    (m.runArray h0 (xs ++ ys)).snd.take xs.size =
-      (m.runArray h0 xs).snd :=
-  TorchLean.S4.runArray_causal m h0 xs ys
+    (m.ssm.projectedRun m.inProj m.outProj none h0
+        (xs ++ ys)).snd.take xs.size =
+      (m.ssm.projectedRun m.inProj m.outProj none h0
+        xs).snd :=
+  TorchLean.Dynamics.DiagonalSSM.projectedRun_causal
+    m.ssm m.inProj m.outProj none h0 xs ys
 
 example {α : Type} [Storage α] [Context α]
     {inputDim stateDim outputDim : ℕ}
-    (m : TorchLean.Mamba.CompactBlock α inputDim stateDim
+    (m : TorchLean.Mamba.DiagonalBlock α inputDim stateDim
       outputDim)
     (h0 : Tensor α [stateDim])
     (xs ys : Array (Tensor α [inputDim])) :
-    (m.runArray h0 (xs ++ ys)).snd.take xs.size =
-      (m.runArray h0 xs).snd :=
-  TorchLean.Mamba.CompactBlock.runArray_causal m h0 xs ys
+    (m.ssm.projectedRun m.inProj m.outProj (some m.gate) h0
+        (xs ++ ys)).snd.take xs.size =
+      (m.ssm.projectedRun m.inProj m.outProj (some m.gate)
+        h0 xs).snd :=
+  TorchLean.Dynamics.DiagonalSSM.projectedRun_causal
+    m.ssm m.inProj m.outProj (some m.gate) h0 xs ys
 ```
 
 
 Both equations compare the output prefix in the same way, while the state shape and the spec
-structure differ. `S4` carries a single `[stateDim]` vector, `Mamba.CompactBlock` adds the
-sigmoid gate projection on the readout but keeps the same state shape, and the selective block
-above is the one that grows to `[innerDim, stateDim]` plus a history.
+structure differ. `S4` carries a single `[stateDim]` vector, `Mamba.DiagonalBlock` adds the
+sigmoid gate projection on the readout but keeps the same state shape, and the selective recurrence
+above is the one that grows to `[innerWidth, stateWidth]` plus a history.
 
 The prefix length matters: the next output may depend on the first token of the suffix. To see
 this, take an S4 block with one channel, `A = B = C = 1`, `D = 0`, and unit projections. Its state
@@ -1019,7 +1037,7 @@ accumulates the inputs, so output
 ```lean (name := boundary)
 -- Use a running sum so the first suffix-dependent output
 -- can be read directly from the numbers.
-open TorchLean.Tensor (ofFn matrix getScalar)
+open TorchLean.Tensor (ofFn full getScalar)
 
 -- One channel with `A = B = C = 1`, `D = 0`, so the state
 -- just accumulates and output `t` is the running total.
@@ -1027,8 +1045,8 @@ def one1 : Tensor Float [1] := ofFn (fun _ => 1.0)
 def zero1 : Tensor Float [1] := ofFn (fun _ => 0.0)
 
 def accumS4 : TorchLean.S4 Float 1 1 1 :=
-  { inProj := matrix (fun _ _ => 1.0)
-    outProj := matrix (fun _ _ => 1.0)
+  { inProj := full _ 1.0
+    outProj := full _ 1.0
     ssm := { A := one1, B := one1, C := one1, D := zero1 } }
 
 def tok (v : Float) : Tensor Float [1] := ofFn (fun _ => v)
@@ -1038,7 +1056,8 @@ def xsToks : Array (Tensor Float [1]) := #[tok 1.0, tok 2.0]
 
 /-- Outputs of `xsToks ++ ys`, read back as plain floats. -/
 def outs (ys : Array (Tensor Float [1])) : Array Float :=
-  (accumS4.runArray (tok 0.0) (xsToks ++ ys)).snd.map
+  (accumS4.ssm.projectedRun accumS4.inProj accumS4.outProj
+      none (tok 0.0) (xsToks ++ ys)).snd.map
     (fun y => getScalar y 0)
 
 #eval outs #[tok 5.0]

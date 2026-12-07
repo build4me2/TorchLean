@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -132,7 +131,8 @@ before training, not class probabilities or evidence that a task has been learne
 -- sharing from input variation.
 #eval do
   let model := nn.build 1 mmBatched
-  let m ← nn.Module.instantiate model { device := cpu }
+  let m ← nn.Module.instantiate model
+    { backend := .maintained cpu }
   m.eval
   let out ← m.forward (Tensor.full [8, 3] 1.0)
   IO.println s!"{out}"
@@ -216,7 +216,7 @@ has type
 but is expected to have type
   nn.Sequential [32] [8]
 in the application
-  nn.addBranches wide shortcut
+  @nn.addBranches [32] [8] wide shortcut
 ```
 
 With the identity as the shortcut and a single ReLU as the branch, the block has no parameters. It
@@ -231,7 +231,7 @@ def mmRes : nn.Builder (nn.Sequential [2] [2]) := do
 
 #eval do
   let m ← nn.Module.instantiate (nn.build 0 mmRes)
-    { device := cpu }
+    { backend := .maintained cpu }
   m.eval
   let out ← m.forward [-1.0, 2.0]
   IO.println s!"x + relu x = {out}"
@@ -266,10 +266,10 @@ is indexed by the number $`d` of spatial axes:
 ```
 -- Each stage determines its own width and spatial geometry.
 structure ResNet.Config (d : Nat) where
-  inputChannels : Nat
+  inChannels : Nat
   spatial : Tensor Nat [d]
   stem : Conv.Config d
-  stages : List (ResNetStage.Config d) := []
+  stages : List (ResNet.StageConfig d) := []
   classCount : Nat
 ```
 
@@ -290,24 +290,24 @@ both spatial extents:
 
 ```lean (name := mmResNetShapes)
 /-- Downsample the branch and shortcut to the same shape. -/
-abbrev mmDownsample : nn.ResNetStage.Config 2 :=
+abbrev mmDownsample : nn.ResNet.StageConfig 2 :=
   { first :=
-      { outChannels := 32, kernelSize := [3, 3]
-        stride := [2, 2], padding := [1, 1] }
+      { outChannels := 32, kernel := ![3, 3]
+        stride := ![2, 2], padLow := ![1, 1] }
     second :=
-      { outChannels := 32, kernelSize := [3, 3]
-        padding := [1, 1] }
+      { outChannels := 32, kernel := ![3, 3]
+        padLow := ![1, 1] }
     shortcut := projection
-      { outChannels := 32, kernelSize := [1, 1]
-        stride := [2, 2] } }
+      { outChannels := 32, kernel := ![1, 1]
+        stride := ![2, 2] } }
 
 /-- A stem, one downsampling stage, and ten class scores. -/
 abbrev mmResNet : nn.ResNet.Config 2 :=
-  { inputChannels := 3
+  { inChannels := 3
     spatial := [32, 32]
     stem :=
-      { outChannels := 16, kernelSize := [3, 3]
-        padding := [1, 1] }
+      { outChannels := 16, kernel := ![3, 3]
+        padLow := ![1, 1] }
     stages := [mmDownsample]
     classCount := 10 }
 
@@ -333,18 +333,18 @@ downsampling stage changes both width and grid, so its shortcut is a projection 
 allocating parameters, validation checks that the branch and shortcut produce the same channels and
 spatial extents.
 
-For stages that should preserve the grid, `Window.samePadding [1, 1]` supplies
+For stages that should preserve the grid, `Shape.Window.samePadding ![1, 1]` supplies
 a unit-stride $`3\times3` kernel with padding one. The window has a preservation theorem:
 
 ```lean (name := mmSamePadding)
 -- The equality quantifies over every input grid and kernel
 -- radius.
-#check @Window.convOutputSpatial_samePadding
+#check @Shape.Window.convOutputSpatial_samePadding
 ```
 ```leanOutput mmSamePadding (whitespace := lax)
-@Window.convOutputSpatial_samePadding :
-  ∀ {d : ℕ} (input radius : Tensor ℕ [d]),
-    (Window.samePadding radius).convOutputSpatial input = input
+@Shape.Window.convOutputSpatial_samePadding :
+  ∀ {d : ℕ} (input : Tensor ℕ [d]) (radius : Fin d → ℕ),
+    (Shape.Window.samePadding radius).convOutputSpatial input = input
 ```
 
 That theorem states equality of the spatial grids for every input and radius. Channel agreement is
@@ -415,13 +415,13 @@ sixteen, two blocks, and a learned class slot:
 -- Four heads of width sixteen match the 64-channel patch
 -- embedding.
 abbrev mmVit : nn.ViT.Config 2 :=
-  { inputChannels := 3
+  { inChannels := 3
     spatial := [32, 32]
     patchEmbedding :=
       { outChannels := 64
-        kernelSize := [4, 4]
-        stride := [4, 4]
-        padding := [0, 0] }
+        kernel := ![4, 4]
+        stride := ![4, 4]
+        padLow := ![0, 0] }
     headCount := 4
     headWidth := 16
     feedForwardWidth := 128
@@ -505,9 +505,9 @@ abbrev mmVitOdd : nn.ViT.Config 2 :=
   { mmVit with
     patchEmbedding :=
       { outChannels := 64
-        kernelSize := [5, 5]
-        stride := [5, 5]
-        padding := [0, 0] } }
+        kernel := ![5, 5]
+        stride := ![5, 5]
+        padLow := ![0, 0] } }
 
 #eval (mmVitOdd.toEncoderConfig.patchGrid.to Shape,
   mmVitOdd.toEncoderConfig.patchCount,
@@ -552,7 +552,7 @@ $$`\operatorname{Attention}(Q,K,V)
 FlashAttention evaluates the same softmax over blocks of keys, keeping a running maximum and
 rescaling its partial sums whenever the maximum grows. We call that schedule
 `Softmax.Schedule.online`. Over the reals it gives the two-pass result for every block partition,
-mask and multiplier (`Tensor.attention_online_eq`), and
+mask and multiplier (`Tensor.scaledDotProductAttention_online_eq`), and
 {src "TorchLean/Verify/RuntimeApprox/OnlineSoftmax.lean"}[`OnlineSoftmax.lean`] bounds its rounding
 error in every IEEE format, with the scores as inputs: the rounding of $`QK^\top` isn't included.
 
@@ -616,9 +616,9 @@ positive. A nonempty stack also requires a positive sequence length and positive
 
 These trainable constructors start every call from zero state and return the projected sequence.
 They don't carry hidden state between calls. For explicit state, use the recurrent models in
-`Recurrent`, which take an initial state. `sequence`, `stacked`,
-`generator`, `languageModel` and `encoderDecoder` also return the final state. `classifier` returns
-only its head output, `bidirectional` only the aligned output stream, and `residual` its last
+`Recurrent`, which take an initial state. `sequence`, `stacked`, `generator`, `languageModel`,
+`encoderDecoder` and `decode` also return the final state. `classifier` returns only its head
+output, `bidirectional` only the aligned output stream, and `residual` its last
 residual feature (which isn't a recurrent state). A `Recurrent.Stack` holds cells whose widths
 match: `.cons` adds a cell whose output width matches the next cell's input, and `.nil` preserves
 the input with no recurrent state. `States` contains one state per layer, with each state indexed
@@ -666,7 +666,10 @@ $`1, 0` with the identity head:
 
 The final state is the last hidden row, and passing it as the state of the next call continues the
 sequence. `Recurrent.sequence`, `classifier`, `generator`, `bidirectional`, `languageModel`,
-`encoderDecoder` and `residual` are the other recurrent models, each for any cell and any head.
+`encoderDecoder`, `decode` and `residual` are the other recurrent models, each for any cell and any
+head. `encoderDecoder` and `decode` take an optional self-attention over the decoder inputs, and
+`decode` feeds each output back as the next input, which with `Recurrent.greedyNext` is greedy
+decoding.
 
 With the state passed in, the models that return their final state (`sequence`, `stacked`,
 `generator` and `languageModel`) get a streaming interface: a caller can supply the state left by a
@@ -711,17 +714,13 @@ def mmQ : Tensor Float [3, 2] :=
 def mmV : Tensor Float [3, 2] :=
   [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]
 
-def mmCausal : Attention.Inputs Float 3 3 2
-    (by decide) (by decide) :=
-  { query := mmQ, key := mmQ, value := mmV
-    mask := some (Attention.causalMask 3) }
+-- PyTorch's default scale 1/√2 for width two.
+def mmScale : Float := 1 / Attention.scaleDenominator 2
 
-def mmFull : Attention.Inputs Float 3 3 2
-    (by decide) (by decide) :=
-  { query := mmQ, key := mmQ, value := mmV, mask := none }
-
-#eval Attention.scaledDotProduct mmCausal
-#eval Attention.scaledDotProduct mmFull
+#eval Tensor.scaledDotProductAttention (batch := [])
+  mmQ mmQ mmV mmScale (some (Attention.causalMask 3))
+#eval Tensor.scaledDotProductAttention (batch := [])
+  mmQ mmQ mmV mmScale
 ```
 ```leanOutput mmAttention (whitespace := lax)
 [[1.000000, 2.000000], [2.339523, 3.339523],
@@ -774,12 +773,8 @@ def mmQ4 : Tensor Float [4, 2] :=
 def mmV4 : Tensor Float [4, 2] :=
   [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]]
 
-def mmCausal4 : Attention.Inputs Float 4 4 2
-    (by decide) (by decide) :=
-  { query := mmQ4, key := mmQ4, value := mmV4
-    mask := some (Attention.causalMask 4) }
-
-#eval Attention.scaledDotProduct mmCausal4
+#eval Tensor.scaledDotProductAttention (batch := [])
+  mmQ4 mmQ4 mmV4 mmScale (some (Attention.causalMask 4))
 ```
 ```leanOutput mmPrefix (whitespace := lax)
 [[1.000000, 2.000000], [2.339523, 3.339523],
@@ -805,18 +800,10 @@ def mmKRev : Tensor Float [3, 2] :=
 def mmVRev : Tensor Float [3, 2] :=
   [[5.0, 6.0], [3.0, 4.0], [1.0, 2.0]]
 
-def mmFullRev : Attention.Inputs Float 3 3 2
-    (by decide) (by decide) :=
-  { query := mmQ, key := mmKRev, value := mmVRev,
-    mask := none }
-
-def mmCausalRev : Attention.Inputs Float 3 3 2
-    (by decide) (by decide) :=
-  { query := mmQ, key := mmKRev, value := mmVRev
-    mask := some (Attention.causalMask 3) }
-
-#eval Attention.scaledDotProduct mmFullRev
-#eval Attention.scaledDotProduct mmCausalRev
+#eval Tensor.scaledDotProductAttention (batch := [])
+  mmQ mmKRev mmVRev mmScale
+#eval Tensor.scaledDotProductAttention (batch := [])
+  mmQ mmKRev mmVRev mmScale (some (Attention.causalMask 3))
 ```
 ```leanOutput mmPermute (whitespace := lax)
 [[3.000000, 4.000000], [3.406673, 4.406673],
@@ -912,13 +899,13 @@ definition, which makes the statement exact:
 -- Inspect the strict-future hypothesis and the exact zero
 -- in the theorem conclusion.
 open Softmax in
-#check @hardMasked_causalMask_eq_zero
+#check @innermost_causalMask_eq_zero
 ```
 ```leanOutput mmCausalThm (whitespace := lax)
-@hardMasked_causalMask_eq_zero :
-  ∀ {n : ℕ} (scores : Tensor ℝ [n, n]) (i j : Fin n),
-    ↑i < ↑j →
-      (hardMasked scores (Attention.causalMask n)).get2 i j = 0
+@innermost_causalMask_eq_zero :
+  ∀ {nQ nK diagonal : ℕ} (scores : Tensor ℝ [nQ, nK]) (i : Fin nQ) (j : Fin nK),
+    ↑i + diagonal < ↑j →
+      (innermost scores (some (Attention.causalMask nQ nK diagonal))).get2 i j = 0
 ```
 
 Every strict-future attention weight is exactly zero. We evaluated this same specification with
@@ -1015,25 +1002,26 @@ be thirty-two and then sixteen even though the public input and output width is 
 projection restores the external width after the recurrent computation.
 
 In the trainable core, $`\Delta`, $`B_t` and $`C_t` are computed from the current token features.
-On the specification side, `Mamba.SelectiveBlock` in
-{src "TorchLean/NN/Models/Mamba/Block.lean"}[`TorchLean.NN.Models.Mamba.Block`] describes the
-corresponding input-dependent recurrence, with `runArray` and `runArrayWithHistory` runners. Our
-API constructor supplies trainable parameters, while the spec runners expose the state and history
-needed to state properties of the recurrence.
+The recurrence is `Mamba.run` in
+{src "TorchLean/NN/Models/Mamba/Recurrence.lean"}[`TorchLean.NN.Models.Mamba.Recurrence`], written
+once over the operation interface. The API constructor runs it on trainable parameters, and under
+the pure interpreter `Ops Id α` it is a function of tensors whose state and convolution history are
+explicit, which is what the properties of the recurrence are stated about.
 
 Attention's causality property, proved above, has a recurrent counterpart, stated for the array
-runners in {src "TorchLean/NN/StateSpace/Causality.lean"}[`Causality.lean`]: for
+runs in {src "TorchLean/NN/StateSpace/Causality.lean"}[`Causality.lean`]: for
 any initial state $`h_0` and any sequences $`xs` and $`ys`,
 
 $$`\operatorname{take}\,|xs|\;\bigl(\operatorname{run}(h_0,\;xs\mathbin{+\!+}ys)\bigr)
 =\operatorname{run}(h_0,\;xs).`
 
-Appending future tokens can't change outputs already emitted for a prefix. That file proves it for
-the diagonal S4 runner, the compact Mamba block, and the full selective block (including the
-variant that carries a causal-convolution history), all on top of the scan algebra in
-{src "TorchLean/NN/StateSpace/Scan.lean"}[`Scan.lean`]. We stated it at the runner level
-on purpose: a runtime may use a chunked or parallel selective scan, but it has to refine these
-runners.
+Appending future tokens can't change outputs already emitted for a prefix. That file proves it
+once for the projected diagonal run `Dynamics.DiagonalSSM.projectedRun`, whose ungated and gated
+cases are the runs of the parameters of an S4 layer and of the compact Mamba block, and once for
+the selective recurrence `Mamba.run` from any recurrent state and causal-convolution history, on
+top of the scan algebra in {src "TorchLean/NN/StateSpace/Scan.lean"}[`Scan.lean`]. We state it for
+the runs on purpose: a runtime may use a chunked or parallel selective scan, but it has to refine
+these runs.
 
 TorchLean's trainable constructor uses a selective Mamba-1 block that carries its convolution
 history and has input-dependent state parameters. Its time-step projection is stored as a dense
@@ -1054,10 +1042,10 @@ def mmSsm : Dynamics.DiagonalSSM Float 2 :=
   { A := [0.5, -0.5], B := [1.0, 1.0]
     C := [1.0, 2.0], D := [0.0, 0.0] }
 
-def mmBlock : Mamba.CompactBlock Float 1 2 1 :=
-  { inProj := [[1.0, 1.0]]
-    gateProj := [[0.0, 0.0]]
-    outProj := [[1.0], [1.0]]
+def mmBlock : Mamba.DiagonalBlock Float 1 2 1 :=
+  { inProj := [[1.0], [1.0]]
+    gateProj := [[0.0], [0.0]]
+    outProj := [[1.0, 1.0]]
     ssm := mmSsm }
 
 def mmH0 : Tensor Float [2] := [0.0, 0.0]
@@ -1066,7 +1054,8 @@ def mmXs : Array (Tensor Float [1]) :=
 
 def mmOut (xs : Array (Tensor Float [1])) :
     Array (Tensor Float [1]) :=
-  let (_, ys) := mmBlock.runArray mmH0 xs
+  let (_, ys) := mmBlock.ssm.projectedRun mmBlock.inProj
+    mmBlock.outProj (some mmBlock.gate) mmH0 xs
   ys
 
 #eval mmOut mmXs
@@ -1075,8 +1064,8 @@ def mmOut (xs : Array (Tensor Float [1])) :
 #[[1.500000], [-0.250000], [1.875000]]
 ```
 
-`runArray` returns both the final state and the outputs. `mmOut` selects the outputs so that we can
-compare the emitted sequence before and after appending tokens.
+`projectedRun` returns both the final state and the outputs. `mmOut` selects the outputs so that
+we can compare the emitted sequence before and after appending tokens.
 
 I set the gate projection to zero so the gate is $`\sigma(0)=\tfrac12` at every step and we can
 halve each readout by hand. If we follow the first token through, the input projects to $`(1,1)`,
@@ -1111,12 +1100,13 @@ sequences, and applying it to these definitions gives:
 
 ```lean (name := mmScanProof)
 -- Apply the general runner theorem to these concrete Float
--- parameters and inputs.
-open Mamba.CompactBlock in
+-- parameters and inputs: the block's run is the projected
+-- run of its core, gated by its gate.
+open Dynamics.DiagonalSSM in
 example :
     (mmOut (mmXs ++ mmYs)).take mmXs.size = mmOut mmXs :=
-  runArray_causal
-    mmBlock mmH0 mmXs mmYs
+  projectedRun_causal mmBlock.ssm mmBlock.inProj
+    mmBlock.outProj (some mmBlock.gate) mmH0 mmXs mmYs
 ```
 
 Applying the theorem proves the equality tested by the preceding `#eval`. No new calculation is
@@ -1190,9 +1180,9 @@ overlap:
 ```lean (name := mmModes)
 -- Compare disjoint retained frequency bands with
 -- overlapping bands.
-open FNO (keepCoordinate) in
-#eval ((List.range 16).filter (keepCoordinate 16 4),
-  (List.range 8).filter (keepCoordinate 8 6))
+open FNO (isRetainedCoordinate) in
+#eval ((List.range 16).filter (isRetainedCoordinate 16 4),
+  (List.range 8).filter (isRetainedCoordinate 8 6))
 ```
 ```leanOutput mmModes (whitespace := lax)
 ([0, 1, 2, 3, 12, 13, 14, 15],
@@ -1219,10 +1209,12 @@ print([i for i in range(16) if abs(int(freqs[i])) < 4 or int(freqs[i]) == -4])
 ```
 
 The public constructor transforms each spatial axis separately. With `spectralPath := .automatic`,
-eager CUDA execution uses LibTorch FFTs and other interpreters use dense per-axis operations, while
-`spectralPath := .denseReference` selects full-grid DFT matrices without changing the weights or
-checkpoint layout. Both paths compute the same full-spectrum model, up to floating-point
-differences in their transform algorithms.
+eager CUDA execution uses LibTorch FFTs and other interpreters evaluate the per-axis rules
+`Tensor.rfft` and `Tensor.irfft`, while
+`spectralPath := .denseReference` multiplies each axis by the dense DFT matrices of
+`nn.functional.rfft` and `nn.functional.irfft` without changing the weights or checkpoint layout.
+Both paths compute the same full-spectrum model. On the CPU they give the same values, and on CUDA
+cuFFT and the dense products round differently.
 
 The Burgers command uses this same constructor on a one-dimensional grid. Its CPU and CUDA runs
 share the model and weight layout, and the selected runtime determines how the transforms execute.

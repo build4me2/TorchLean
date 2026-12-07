@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -32,8 +31,8 @@ import TorchLean.NN.Data.Image
 import TorchLean.NN.Softmax.Log
 import TorchLean.NN.Softmax.Correctness
 import TorchLean.NN.Tape.Lowering.FDeriv
-import TorchLean.NN.Attention.ScaledDotProduct.FDeriv
-import TorchLean.NN.Conv.FDeriv
+import TorchLean.Verify.RuntimeApprox.OnlineSoftmax.FDeriv
+import TorchLean.NN.Op.Conv
 import TorchLean.NN.Norm.BatchNorm
 import TorchLean.NN.Norm.LayerNorm
 import TorchLean.NN.Norm.LayerNorm.Adjoint
@@ -64,9 +63,9 @@ open TorchLean.Conv
 open TorchLean.LayerNorm
 open TorchLean.Softmax
 
--- Two signatures shown below print wider than this file's 100-column limit, so their `leanOutput`
--- blocks ask for `whitespace := lax` and wrap in the source. The rendered page still shows each
--- message exactly as Lean printed it.
+-- Several signatures shown below print wider than this file's 100-column limit, so their
+-- `leanOutput` blocks ask for `whitespace := lax` and wrap in the source. The rendered page still
+-- shows each message exactly as Lean printed it.
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 
 /-! Guide page: the proof obligations of autograd and the proofs that discharge them. -/
@@ -317,12 +316,12 @@ at scalar type `Real` with its environment fixed. In plain English:
 > input, then graph backprop at that input equals the adjoint of the Fréchet derivative of graph
 > evaluation there.
 
-That hypothesis is pointwise (`TorchLean.Tape.RealGraph.FDerivCorrectAt`) because ReLU,
+That hypothesis is pointwise (`TorchLean.Tape.GraphData.FDerivCorrectAt`) because ReLU,
 normalization, division, logarithms, and square roots all have domain or nondifferentiability
 issues. TorchLean states the local smoothness or nonzero conditions needed by the graph being
 differentiated. A graph whose nodes are differentiable everywhere
-(`TorchLean.Tape.RealGraph.FDerivCorrect`) meets the hypothesis at every input through
-`TorchLean.Tape.RealGraph.FDerivCorrect.at`.
+(`TorchLean.Tape.GraphData.FDerivCorrect`) meets the hypothesis at every input through
+`TorchLean.Tape.GraphData.FDerivCorrect.at`.
 
 Adjointness alone can't identify the derivative of the forward computation. Take the scalar forward
 function $`f(x)=x^2` and imagine assigning zero to both its JVP and VJP: their pairings agree for
@@ -359,14 +358,16 @@ every output to every input, so a transpose that got an index wrong wouldn't qui
 ```lean (name := apAdj)
 section
 open TorchLean
+open scoped TorchLean.Einops
 
 -- f(x) = exp(x) * mean(x^2). The mean makes the Jacobian
 -- dense: every output reads every input.
-def apAdjMap : autograd.Function [3] [3] := fun x => do
+def apAdjMap :
+    autograd.TensorFunction [3] [3] := fun x => do
   let squared ← nn.functional.square x
   let scaleFactor ← nn.functional.mean squared
   let curved ← Ops.apply .exp (x, ())
-  nn.functional.mulB (t := [3]) curved scaleFactor
+  nn.functional.mul curved scaleFactor
 
 def apAdjPoint : Tensor Float [3] := [0.4, -0.7, 1.1]
 
@@ -437,7 +438,7 @@ signature):
 @backwardDenseFrom_eq_fderiv : ∀ {Δ : Type} {Γ ss : List TorchLean.Shape}
   (g : TorchLean.Tape.Graph Δ Γ ss)
   (x : TorchLean.TensorPack ℝ Γ) (d0 : Δ) (seed : TorchLean.TensorPack ℝ (Γ ++ ss))
-  (hg : TorchLean.Tape.RealGraph.FDerivCorrectAt g.toData d0 x.toVec),
+  (hg : g.toData.FDerivCorrectAt d0 x.toVec),
   (g.toData.toTape x d0).1.backwardDenseFrom seed.erase =
       Except.ok (g.toData.backpropAllCtx x d0 seed).erase ∧
     TorchLean.TensorPack.toVec (TorchLean.Pack.split (g.toData.backpropAllCtx x d0 seed)).1 =
@@ -445,9 +446,9 @@ signature):
         seed.toVec
 ```
 
-`TorchLean.Tape.RealGraph.FDerivCorrectAt` needs the node derivative rules only along evaluation at
+`TorchLean.Tape.GraphData.FDerivCorrectAt` needs the node derivative rules only along evaluation at
 the given input, so the graph may contain operators whose derivatives exist only on part of their
-domain. A graph whose rules hold everywhere (`TorchLean.Tape.RealGraph.FDerivCorrect`) supplies the
+domain. A graph whose rules hold everywhere (`TorchLean.Tape.GraphData.FDerivCorrect`) supplies the
 hypothesis at every input as `hg.at (TorchLean.TensorPack.toVec x)`. The conclusion is a
 conjunction: successful reverse execution and identification of its input cotangent with an analytic
 adjoint.
@@ -497,16 +498,22 @@ that dependence gives us both its derivative and the related log-softmax rule. T
 - {src "TorchLean/NN/Softmax/Log.lean"}[
   TorchLean.NN.Softmax.Log API]
 
-Softmax's API defines `TorchLean.Vec.softmax`, `softmaxDerivCLM`, and `softmaxJVP`. Its theorem
+Softmax's API defines `TorchLean.Vec.softmax`, `softmaxDerivCLM`, and `softmaxJVP`. The vector
+softmax and its JVP are the tensor kernels `Tensor.softmax` and `Tensor.softmaxBackward` read in
+Euclidean coordinates, with the closed forms `softmax_apply` and `softmaxJVP_apply`. Its theorem
 `softmaxJVP_eq_deriv` identifies the implemented JVP formula with the derivative formula, and
 `TorchLean.Vec.hasFDerivAt_softmax` states the Fréchet derivative of the vector softmax. And the
 theorem `inner_softmaxJVP_comm` packages the self adjoint structure of the softmax Jacobian, which
-is why the VJP can reuse the same formula shape.
+is why the VJP can reuse the same formula shape. Both are proved once, for softmax under a fixed
+Boolean mask (`Softmax.HardMask.hasFDerivAt_weights` and `Softmax.HardMask.inner_weightsDerivCLM`,
+which also cover the zero row of a fully blocked mask): unmasked softmax is the case where every key
+is allowed (`Vec.softmax_eq_weights`), and `softmaxDerivCLM` is that case's Jacobian.
 
 Log-softmax's API follows the same discipline with `TorchLean.Vec.logSoftmax`,
-`TorchLean.Vec.logSoftmaxJVP`, and `logSoftmaxVJP`. Its theorem `logSoftmaxJVP_eq_deriv` gives the
-derivative formula, while `inner_logSoftmaxJVP_vjp` states the adjoint relationship between the JVP
-and the VJP:
+`TorchLean.Vec.logSoftmaxJVP`, and `logSoftmaxBackward`, the tensor log-softmax kernels in
+Euclidean coordinates. Its theorem `logSoftmaxJVP_eq_deriv` gives
+the derivative formula, while `inner_logSoftmaxJVP_logSoftmaxBackward` states the adjoint
+relationship between the JVP and the VJP:
 
 For softmax, if
 
@@ -565,8 +572,8 @@ abbreviates `EuclideanSpace ℝ (Fin n)`, the flat vector view for which
 #check @TorchLean.Vec.hasFDerivAt_softmax
 ```
 
-```leanOutput sfx
-@TorchLean.Vec.hasFDerivAt_softmax : ∀ {n : ℕ} (x : TorchLean.Vec n),
+```leanOutput sfx (whitespace := lax)
+@hasFDerivAt_softmax : ∀ {n : ℕ} (x : TorchLean.Vec n),
   HasFDerivAt TorchLean.Vec.softmax x.softmaxDerivCLM x
 ```
 
@@ -578,12 +585,12 @@ whose notation alone supplies no proof that a proposed local formula is correct.
 
 ```lean (name := lsfx)
 -- The VJP is adjoint to the JVP.
-#check @inner_logSoftmaxJVP_vjp
+#check @inner_logSoftmaxJVP_logSoftmaxBackward
 ```
 
 ```leanOutput lsfx (whitespace := lax)
-@inner_logSoftmaxJVP_vjp : ∀ {n : ℕ} (x dx δ : TorchLean.Vec n),
-  inner ℝ (x.logSoftmaxJVP dx) δ = inner ℝ dx (x.logSoftmaxVJP δ)
+@inner_logSoftmaxJVP_logSoftmaxBackward : ∀ {n : ℕ} (x dx δ : TorchLean.Vec n),
+  inner ℝ (x.logSoftmaxJVP dx) δ = inner ℝ dx (x.logSoftmaxBackward δ)
 ```
 
 The second theorem pairs the JVP with an arbitrary output cotangent `δ` and pairs `dx` with the
@@ -612,35 +619,36 @@ vector).
 
 Those two theorems are about the analytic vector functions. We define `Tensor.softmax` in the
 specification layer on tensors, in the numerically stable max-shifted form, so a third file
-(`TorchLean.NN.Softmax.Correctness`) closes the gap: `TorchLean.Tensor.hasFDerivAt_softmax`
-transfers differentiability to the spec kernel, and `softmaxBackward_eq_fderiv` proves that the spec
-backward rule is the vector-Jacobian product of the spec forward map. Log-softmax has the analogous
-pair, with its backward kernel applied to the saved log-softmax output, not the input. Without that
-bridge, a theorem about `TorchLean.Vec.softmax` would say nothing about the kernel the runtime
-lowers.
+(`TorchLean.NN.Softmax.Correctness`) closes the gap: it identifies each fiber of
+`Tensor.softmax` along an axis with `TorchLean.Vec.softmax` and each fiber of the spec backward
+rule with `softmaxJVP`. `TorchLean.Op.softmax_backward_eq_adjoint` then proves, at every shape and
+axis, that the forward map of the softmax arm has the fiberwise softmax derivative and that its
+backward rule is the vector-Jacobian product. Log-softmax has the analogous theorem, with its
+backward kernel applied to the saved log-softmax output, not the input. Without that bridge, a
+theorem about `TorchLean.Vec.softmax` would say nothing about the kernel the runtime lowers.
 
 ```lean (name := agSpecBridge)
 -- Connect the stable specification’s forward function and
 -- its actual backward formula.
-#check @TorchLean.Tensor.hasFDerivAt_softmax
-#check @softmaxBackward_eq_fderiv
+#check @TorchLean.Op.softmax_backward_eq_adjoint
 ```
 ```leanOutput agSpecBridge (whitespace := lax)
-@TorchLean.Tensor.hasFDerivAt_softmax : ∀ {n : ℕ} (xV : TorchLean.Vec n),
-  HasFDerivAt (fun xV => ((ofFnE xV).softmax ⟨0, Nat.one_pos⟩).getScalarE) xV.softmaxDerivCLM xV
-```
-```leanOutput agSpecBridge (whitespace := lax)
-@softmaxBackward_eq_fderiv : ∀ {n : ℕ} (x δ : TorchLean.Tensor ℝ [n]),
-  (x.softmaxBackward δ ⟨0, Nat.one_pos⟩).getScalarE =
-    (ContinuousLinearMap.adjoint (fderiv ℝ (fun xV => ((ofFnE xV).softmax ⟨0,
-      Nat.one_pos⟩).getScalarE) x.getScalarE))
-      δ.getScalarE
+@TorchLean.Op.softmax_backward_eq_adjoint : ∀ {s : TorchLean.Shape} (dim : Fin s.rank)
+  (x δ : TorchLean.Tensor ℝ s),
+  HasFDerivAt (fun y => (((TorchLean.Op.softmax dim).rule?.get ⋯).forward (y, ())).1)
+      (fiberwiseCLM (TorchLean.Shape.Coord.axisEquiv ↑dim) fun r =>
+        ((fiberCLM (TorchLean.Shape.Coord.axisEquiv ↑dim) r) x).softmaxDerivCLM)
+      x ∧
+    (((TorchLean.Op.softmax dim).rule?.get ⋯).backward (x, ()) (δ, ())).1 =
+      (ContinuousLinearMap.adjoint (fderiv ℝ (fun y =>
+        (((TorchLean.Op.softmax dim).rule?.get ⋯).forward (y, ())).1) x))
+        δ
 ```
 
-In `Tensor.softmax` the last argument selects the axis (axis `0` here). `getScalarE` and `ofFnE`
-convert between the tensor and Euclidean vector representations. The second statement identifies
-the spec backward kernel with the VJP of the spec forward kernel, including its max-shifted
-expression.
+`Coord.axisEquiv dim` splits a coordinate into its index along `dim` and the remaining
+coordinates, `Tensor.fiberCLM` reads the fiber of a tensor along `dim` as a Euclidean vector, and
+`Tensor.fiberwiseCLM` applies one linear map to every fiber. The second conjunct identifies the
+spec backward kernel with the VJP of the spec forward kernel, including its max-shifted expression.
 
 Over the reals, subtracting the same maximum from all inputs cancels between numerator and
 denominator, leaving the softmax function unchanged, and that equality lets the derivative transfer
@@ -655,10 +663,10 @@ Both are consequences of the derivative formula and useful checks on its indexin
 itself characterizes the full derivative.
 
 We carry the same pattern to three layer-level specifications. For scaled dot-product attention,
-`TorchLean.Attention.backprop_eq_fderiv` identifies the tape reverse pass on the
-attention graph with the adjoint derivative of `TorchLean.Attention.scaledDotProduct`, unmasked and
-with the canonical scale. Its all-true-mask variant rests on `hardMasked_allTrueMask`, which
-shows the masked and unmasked code paths agree when every position is allowed. For LayerNorm,
+`TorchLean.Op.scaledDotProductAttention_prod_backward_eq_adjoint` identifies the stored backward of
+the attention operator with the adjoint derivative of `TorchLean.Tensor.scaledDotProductAttention`,
+at every leading shape, mask, softmax schedule and scale. `innermost_allTrueMask` shows that the
+masked and unmasked code paths agree when every position is allowed. For LayerNorm,
 `outputCLM_evalVec_graph` identifies the graph output with `Tensor.layerNorm`, and
 `TorchLean.LayerNorm.jvp_backward_adjoint` shows the spec backward rule is adjoint to the spec JVP
 in all three cotangents. For BatchNorm, `TorchLean.BatchNorm.hasFDerivAt_forwardVec` and
@@ -671,9 +679,9 @@ nonzero sum of its variance and `ε`, which every `0 < ε` gives.
 -- derivative, and adjointness.
 -- The accompanying prose identifies which obligation each
 -- declaration discharges.
-#check
-  @TorchLean.Attention.backprop_eq_fderiv
-#check @hardMasked_allTrueMask
+open TorchLean.Op in
+#check @scaledDotProductAttention_prod_backward_eq_adjoint
+#check @innermost_allTrueMask
 #check @outputCLM_evalVec_graph
 #check @TorchLean.LayerNorm.jvp_backward_adjoint
 #check @TorchLean.BatchNorm.hasFDerivAt_forwardVec
@@ -681,23 +689,24 @@ nonzero sum of its variance and `ε`, which every `0 < ε` gives.
 ```
 
 ```leanOutput layerLevel (whitespace := lax)
-@hardMasked_allTrueMask : ∀ {nQ nK : ℕ} (scores : TorchLean.Tensor ℝ [nQ, nK]),
-  hardMasked scores (allTrueMask nQ nK) = scores.softmax ⟨1, ⋯⟩
+@innermost_allTrueMask : ∀ {α : Type} [inst : TorchLean.Storage α] [inst_1 : TorchLean.Context α]
+  {nQ nK : ℕ} (scores : TorchLean.Tensor α [nQ, nK]),
+  innermost scores (some (full [nQ, nK] true)) = innermost scores
 ```
 
 
-The printed mask lemma quantifies over every real score tensor of the two stated dimensions.
-Its equality concerns forward values: an all-true Boolean mask permits every entry, so it produces
-the ordinary row softmax. No derivative or native execution appears in that statement.
+The printed mask lemma quantifies over every score tensor of the two stated dimensions, in every
+scalar. Its equality concerns forward values: an all-true Boolean mask permits every entry, so it
+produces the ordinary row softmax. No derivative or native execution appears in that statement.
 
-For attention, the theorem takes a nonempty sequence dimension, the packed query/key/value input,
-and an arbitrary output cotangent, and its conclusion identifies the tape's returned cotangent pack
-with the adjoint derivative of the unmasked specification at that input. LayerNorm's forward bridge
-instead assumes positive row and column counts and concludes equality of the selected graph output
-with the spec output (an equality that's meaningful independently of differentiability).
-LayerNorm's adjoint theorem then pairs input, scale, and bias tangents with their three returned
-cotangents (epsilon is an argument there, without a positivity hypothesis in that algebraic
-identity).
+For attention, the theorem takes the query, key and value, the frozen scale and an arbitrary output
+cotangent, and its conclusion identifies the operator's returned cotangents, on the L2 product of
+the three inputs, with the adjoint derivative of the specification at that input. LayerNorm's
+forward bridge instead assumes positive row and column counts and concludes equality of the selected
+graph output with the spec output (an equality that's meaningful independently of
+differentiability). LayerNorm's adjoint theorem then pairs input, scale, and bias tangents with
+their three returned cotangents (epsilon is an argument there, without a positivity hypothesis in
+that algebraic identity).
 
 BatchNorm's declarations supply an analytic step. They require a well-formed input shape and a
 nonzero sum of variance and epsilon in every channel (or a single spatial position), differentiate
@@ -718,19 +727,16 @@ graph theorem compose the local rule with surrounding nodes.
 On the operator table these statements are attached to the operator's arm of `Op.rule?` (the rule
 the runtimes execute). `@[op_cert Op.<operator> <kind>]` on a theorem registers it as a certificate
 of that operator. The attribute checks that the statement mentions the arm's rule, and the kind
-says what the theorem claims: `algebraic` (the pullback is adjoint to a selected tangent map, with
-no claim that it is a derivative), `derivative` (a Fréchet derivative and its adjoint),
-`convention` (a rule fixed by an AD convention, as for `detach`), `prepared` (a compact pullback
-returns the dense one) or `roundoff` (a floating-point bound). For `derivative` the attribute checks
-the statement against one proposition, `DerivCert f x δ v`: the operator's forward `f` is
-differentiable at `x`, and the stored backward `v` of `δ` is the adjoint of its derivative. For
-the other kinds it doesn't check that a statement says what its kind says. In
-{src "TorchLean/NN/Op/Certificates.lean"}[the
-certificate file] we state records over the reals about the arms, each as an equation between the
-record's operator and the arm, and register them. And
-{src "TorchLean/NN/Op/Softmax.lean"}[the softmax certificates] state the derivatives of
-`softmax` and `logSoftmax` at every shape and axis. `#op_certs` lists the certificates of one
-operator:
+says what the theorem claims: `algebraic` (the pullback is adjoint to a tangent map, such as the
+rule's own forward-mode map `jvp?`, with no claim that it is a derivative), `derivative` (a Fréchet
+derivative and its adjoint), `convention` (a rule fixed by an AD convention, as for `detach`),
+`prepared` (a compact pullback returns the dense one) or `roundoff` (a floating-point bound). For
+`derivative` the attribute checks the statement against one proposition, `DerivCert f x δ v`: the
+operator's forward `f` is differentiable at `x`, and the stored backward `v` of `δ` is the adjoint
+of its derivative. For the other kinds it doesn't check that a statement says what its kind says.
+{src "TorchLean/NN/Op/Softmax.lean"}[The softmax certificates] state the derivatives of `softmax`
+and `logSoftmax` at every shape and axis, and that each rule's forward-mode map `jvp?` is adjoint
+to its backward. `#op_certs` lists the certificates of one operator:
 
 ```lean (name := agOpCerts)
 -- The certificates of the softmax arm.
@@ -738,11 +744,11 @@ operator:
 ```
 ```leanOutput agOpCerts (whitespace := lax)
 TorchLean.Op.softmax: [derivative TorchLean.Op.softmax_backward_eq_adjoint,
-  algebraic TorchLean.AdjointOp.softmax_op]
+  algebraic TorchLean.Op.softmax_jvp_adjoint]
 ```
 
-Because the record concerns vectors, the algebraic certificate states the arm at rank one along
-axis `0`, while the derivative certificate states it at every shape and axis.
+Both state the arm at every shape and axis. The algebraic certificate concerns the rule's two
+linear maps alone and needs no derivative, so it holds wherever the rule runs.
 
 At a ReLU kink, this distinction matters. A theorem phrased as a Fréchet derivative at a point must
 either avoid coordinates where the pre-activation is zero or state a subgradient convention in a
@@ -757,13 +763,13 @@ derivative.
 ```
 ```leanOutput agReluCerts (whitespace := lax)
 TorchLean.Op.relu: [derivative TorchLean.Op.relu_backward_eq_adjoint,
-  algebraic TorchLean.AdjointOp.relu_op,
+  algebraic TorchLean.Op.relu_jvp_adjoint,
   convention TorchLean.Op.relu_backward_eq]
 ```
 
 `copysign`, `fmax`, `fmin` and `atan2` have derivative certificates on the exact set where the
-derivative exists. `max` and `min` have theirs off ties, and at a tie their convention certificates
-give each input half of the cotangent.
+derivative exists. `maximum` and `minimum` have theirs off ties, and at a tie their convention
+certificates give each input half of the cotangent.
 
 # Proving Backward Passes With `op_deriv`
 
@@ -776,7 +782,7 @@ its hypotheses name, such as nonzero divisors for division, positive arguments f
 `igammac`, `s > 1` with `q > 0` for `zeta`, and positive `a` and `b` with `x ∈ (0, 1)` for
 `betainc` (`Op.special`).
 `scripts/checks/Library.lean` fails when one of these gradients has no such certificate. `cat` has
-`cat_backward_eq_adjoint`.
+`Op.cat_backward_eq_adjoint`.
 
 The tactic `op_deriv` in {src "TorchLean/NN/Tactic/OpDeriv.lean"}[`OpDeriv.lean`] proves
 statements of this form for programs outside the table. `fun_prop` composes the `HasPullbackAt`
@@ -839,8 +845,9 @@ next node id, and a backward that sends the rule's pullback to each input that n
 prepared with every input flagged, with the contributions to parents that need no gradient removed.
 Then `Tape.apply_backwardDenseFrom` states that replacing the recorded backward by that node's
 backward leaves the reverse sweep unchanged. Each way the call can fail is a theorem with its error
-(such as `Tape.apply_of_rule?_eq_none` when the scalar has no rule for the operator). Together,
-these theorems and a certificate of the arm describe the recorded node.
+(such as `Tape.apply_of_rule?_eq_none` when the scalar has no rule for the operator), and
+`Tape.exists_apply_eq_ok` states that the call succeeds when none of them occurs. Together, these
+theorems and a certificate of the arm describe the recorded node.
 
 That is the right granularity for auditing a new runtime node:
 
@@ -865,15 +872,21 @@ only have a theorem about ideal arithmetic.
 # Convolution And BatchNorm
 
 Convolution and BatchNorm aren't represented by separate one-, two-, and three-dimensional proof
-families. Convolution takes its kernel, stride, padding, and input extents as `Tensor ℕ [d]`, and
-BatchNorm takes a spatial `Shape`, so the same theorems cover sequences, images, volumes, and
-higher-dimensional grids.
+families. Convolution `Tensor.conv` takes its layout as `Shape.ConvDims` and its stride, padding
+and dilation as functions on its spatial axes, and BatchNorm takes a spatial `Shape`, so the same
+theorems cover sequences, images, volumes, and higher-dimensional grids.
 
-For convolution, {src "TorchLean/NN/Conv/FDeriv.lean"}[the FDeriv proof]
-first identifies the exact Fréchet derivative of the forward operation. It then proves that the
-three tensors returned by `Conv.backward` (a kernel gradient, a bias gradient, and an input
-gradient) are the adjoint action of that derivative. Positive stride is the geometric hypothesis
-that lets the forward and transpose index equations be inverted without ambiguity.
+For convolution, {src "TorchLean/NN/Op/Conv.lean"}[the convolution proofs] first prove the two
+transpose identities: pairing a convolution with a cotangent gives the cotangent's
+`Tensor.convBackwardInput` paired with the input, and its `Tensor.convBackwardWeight` paired with
+the kernel. `TorchLean.HasPullbackAt.conv` turns them into the product rule. Its derivative is the
+explicit sum of the convolution with the kernel tangent and the convolution with the input
+tangent, and the input and kernel cotangents are the two gradients. It holds at every geometry
+the forward accepts: its only hypothesis is the validity `Shape.ConvDims.Valid` that
+`Tensor.conv` itself takes, and none is on the padding.
+`TorchLean.Op.conv_prod_backward_eq_adjoint` then proves that the three tensors returned by the
+backward of `Op.conv` (a kernel gradient, a bias gradient, and an input gradient) are the adjoint of
+the derivative of its forward on the L2 product of kernel, bias and input.
 
 BatchNorm uses the same discipline in the
 {src "TorchLean/NN/Norm/BatchNorm.lean"}[BatchNorm proof]. Its forward
@@ -884,66 +897,41 @@ input, learned scale, and learned bias is adjoint to that full differential.
 ```lean (name := agConvBn)
 -- Separate convolution differentiability from the algebraic
 -- adjoint identities.
-#check @hasFDerivAt_forward
-#check @TorchLean.Conv.jvp_backward_adjoint
+#check @TorchLean.HasPullbackAt.conv
+#check @TorchLean.Op.conv_prod_backward_eq_adjoint
 #check @TorchLean.BatchNorm.jvp_backward_adjoint
-```
-```leanOutput agConvBn (whitespace := lax)
-@hasFDerivAt_forward : ∀ {d inC outC : ℕ} {kernel stride padding inSpatial :
-  TorchLean.Tensor ℕ [d]}
-  (state : State inC outC kernel inSpatial),
-  HasFDerivAt (fun s => { kernel := s.1.1, bias := s.1.2 }.forward s.2)
-    (TorchLean.Conv.derivative state) state
-```
-```leanOutput agConvBn (whitespace := lax)
-@TorchLean.Conv.jvp_backward_adjoint : ∀ {d inC outC : ℕ} {kernel stride padding inSpatial :
-  TorchLean.Tensor ℕ [d]}
-  (layer tangentLayer : TorchLean.Conv d inC outC kernel stride padding ℝ)
-  (input tangentInput : TorchLean.Tensor ℝ (inC :: inSpatial.to (List ℕ)))
-  (gradOutput :
-    TorchLean.Tensor ℝ
-        (outC :: (outSpatialDilated inSpatial kernel stride (ones [d]) padding padding).to (List
-          ℕ))),
-  PositiveStrides (stride.to (List ℕ)) →
-    Rep.dot (layer.jvp tangentLayer input tangentInput) gradOutput =
-      have gradients := layer.backward input gradOutput;
-      Rep.dot tangentLayer.kernel gradients.kernelGradient + Rep.dot tangentLayer.bias
-        gradients.biasGradient +
-        Rep.dot tangentInput gradients.inputGradient
 ```
 ```leanOutput agConvBn (whitespace := lax)
 @TorchLean.BatchNorm.jvp_backward_adjoint : ∀ {channels : ℕ} {sSpatial : TorchLean.Shape}
   (x tangent gradOutput : TorchLean.Tensor ℝ (TorchLean.Shape.dim channels sSpatial))
   (gamma dgamma beta dbeta : TorchLean.Tensor ℝ [channels]) (epsilon : optParam ℝ
     TorchLean.normalizationEpsilon)
-  [(TorchLean.Shape.dim channels sSpatial).WellFormed],
-  Rep.dot (TorchLean.BatchNorm.jvp x tangent gamma dgamma beta dbeta epsilon) gradOutput =
+  [(TorchLean.Shape.dim channels sSpatial).IsPositive],
+  (TorchLean.BatchNorm.jvp x tangent gamma dgamma beta dbeta epsilon).dotProduct gradOutput =
     have backward := TorchLean.BatchNorm.backward x gamma gradOutput epsilon;
-    Rep.dot tangent backward.inputGradient + Rep.dot dgamma backward.scaleGradient + Rep.dot dbeta
-      backward.biasGradient
+    tangent.dotProduct backward.input + dgamma.dotProduct backward.scale +
+      dbeta.dotProduct backward.bias
 ```
 
 For a layer with more than one parameter, the convolution adjoint statement is the clearest picture
-here of what "the backward pass is a transpose" means. On the left is a single inner product of the
-forward tangent with the output cotangent, and on the right is a sum of three inner products (one
-per component that `Conv.backward` returns), each pairing that component with the matching piece
-of the input tangent. A backward rule that got the kernel gradient right and the bias gradient
-wrong would fail this equation, for some choice of input tangent and output cotangent. Requiring
-the identity for every choice prevents a local error from passing merely because one test direction
-hid it, which is what makes the statement usable as a specification.
+here of what "the backward pass is a transpose" means. The adjoint of the derivative sends an
+output cotangent to one cotangent per argument, and the theorem equates that triple with the one
+the backward of `Op.conv` returns, component by component. A backward rule that got the kernel
+gradient right and the bias gradient wrong would fail this equation, for some choice of output
+cotangent. Requiring the identity for every choice prevents a local error from passing merely
+because one test direction hid it, which is what makes the statement usable as a specification.
 
-Both adjoint identities name the backward result's components. `Conv.Gradients` supplies
-`kernelGradient`, `biasGradient`, and `inputGradient`, and BatchNorm's `Normalization.Gradients`
-supplies input, scale, and bias gradients. Each field is paired with the tangent for the argument
-it differentiates, which makes the correspondence visible.
+Both adjoint identities name the backward result's components. The backward of `Op.conv` returns
+the kernel, bias and input gradients in the order of its arguments, and BatchNorm's
+`Normalization.Gradients` supplies `input`, `scale`, and `bias`. Each component is paired with the
+argument it differentiates, which makes the correspondence visible.
 
-We made `PositiveStrides` a hypothesis instead of a field of `TorchLean.Conv` on purpose. A zero
-stride makes the indexing argument used by this backward implementation non-invertible. A totalized
-linear forward map still has an adjoint, but this theorem doesn't identify the supplied backward
-rule with it without positive strides. BatchNorm's printed adjoint identity is algebraic and has no
-positivity premise on `epsilon`. Separately, the analytic derivative theorem above requires
-`0 < ε`. An `optParam` supplies a default when the argument is omitted, but it establishes no
-connection to the epsilon chosen by a particular runtime call.
+`Op.conv_prod_backward_eq_adjoint` assumes only that the geometry is valid
+(`Shape.ConvDims.Valid`), a hypothesis that every `Op.conv` carries in its type. BatchNorm's
+printed adjoint identity is algebraic and has no positivity premise on `epsilon`. Separately, the
+analytic derivative theorem above requires `0 < ε`. An `optParam` supplies a default when the
+argument is omitted, but it establishes no connection to the epsilon chosen by a particular runtime
+call.
 
 Three contributions make up the joint convolution derivative. Perturbing the kernel while holding
 the input fixed gives convolution with the kernel tangent, and perturbing the input while holding
@@ -961,11 +949,17 @@ autograd theorem becomes a familiar example (a two-layer ReLU network over `ℝ`
 We kept the definitions close to what a reader would write on a whiteboard:
 
 - `affine` for an affine layer on Euclidean vectors
-- `mlp` for the network Linear, ReLU, Linear, and `mlpDeriv` for its chain-rule derivative
-- `hasFDerivAt_mlp`, which shows that `mlpDeriv` is the Fréchet derivative of `mlp` where no
+- `mlp` for the network Linear, ReLU, Linear, and `mlpDerivCLM` for its chain-rule derivative
+- `hasFDerivAt_mlp`, which shows that `mlpDerivCLM` is the Fréchet derivative of `mlp` where no
   hidden pre-activation is zero
-- `TorchLean.VJPOp.mlp_backward_eq_fderiv`, which equates the spec-level backward pass with the
-  adjoint of that derivative.
+- `TorchLean.Tape.AdjointOp.mlp_backward_eq_fderiv`, which equates the spec-level backward pass
+  with the adjoint of that derivative.
+- `TorchLean.Vec.mlp_vectorToVec`, which shows that `mlp` on Euclidean vectors is the
+  specification forward `TorchLean.MLP.forward`
+- `TorchLean.MLP.vjpOp_backward_eq_fderiv` in {src "TorchLean/NN/FDeriv/MLP.lean"}[the MLP gradient
+  API], which shows that the backward pass of the executable input VJP `TorchLean.MLP.vjpOp` is
+  the adjoint of the derivative of `mlp`; the parameter gradients of the model come from the
+  autograd tape.
 
 The theorem has the form
 
@@ -1005,65 +999,60 @@ connecting a complete model's runtime remains a separate obligation.
 
 Representative theorem entry points:
 
-- {src "TorchLean/NN/Attention/ScaledDotProduct.lean"}[
-  TorchLean.NN.Attention.ScaledDotProduct API]
-- {src "TorchLean/NN/Attention/BiasedScaledDotProduct.lean"}[biased
-  scaled-dot-product attention API]
-- {src "TorchLean/NN/Attention/BiasedMultiHead.lean"}[biased
-  multi-head attention API]
-- {src "TorchLean/NN/Attention/MultiHead.lean"}[
-  TorchLean.NN.Attention.MultiHead API]
+- {src "TorchLean/NN/Op/Attention.lean"}[attention operators API]
 - {src "TorchLean/NN/Norm/LayerNorm.lean"}[LayerNorm API]
-- {src "TorchLean/NN/Models/Transformer/PostNorm.lean"}[
-  TorchLean.NN.Models.Transformer.PostNorm API]
-- {src "TorchLean/NN/Models/Transformer/ResidualAttention.lean"}[
-  TorchLean.NN.Models.Transformer.ResidualAttention API]
-- {src "TorchLean/NN/Models/Transformer/FeedForward.lean"}[
-  TorchLean.NN.Models.Transformer.FeedForward API]
-- {src "TorchLean/NN/Models/Transformer/EncoderBlock.lean"}[Transformer
-  encoder-block API] and
-  {src "TorchLean/NN/Models/Transformer/DecoderBlock.lean"}[decoder-block API]
-- {src "TorchLean/NN/Models/Recurrent/Elman.lean"}[
-  TorchLean.NN.Models.Recurrent.Elman API]
+- {src "TorchLean/NN/TypedGraph/GraphM/Programs.lean"}[smooth programs API], with the
+  Transformer encoder and decoder layers and the recurrent cells
 
 Coverage is theorem-by-theorem: the existence of an operator proof does not imply that every
 runtime registration, backend kernel, mask convention, or whole-model unroll has been connected to
 it.
 
-For attention, meaning the scaled dot-product form of {Informal.citet transformer2017}[], the graph
-`scaledDotProductDGraph` carries its node certificates, so
-`TorchLean.Tape.Graph.backpropVec_eq_fderiv` with the bundled proof read at the input,
-`(scaledDotProductDGraph c).hg.at xV`, identifies its reverse pass with the adjoint derivative of
-the graph's full forward evaluation. The spec bridge above restricts the seed to the output block
-and identifies that map with `TorchLean.Attention.scaledDotProduct`. The graph
-`biasedScaledDotProductDGraph` uses a fixed finite additive score bias. It does not prove the
-boolean hard-mask runtime correct. That transfer needs a separate hard-mask theorem, including its
-fully blocked-row convention. The multi-head graph in the `MultiHeadAttention` namespace uses
-a direct reshape from `[n, numHeads * headDim]` to `[numHeads, n, headDim]`. The executable
-specification instead reshapes to `[n, numHeads, headDim]` and permutes the token and head axes.
-These layouts differ in general. The multi-head and dependent residual-attention graph theorems
-therefore characterize the declared proof graph. They do not establish its equality with the
-executable multi-head attention function.
+For attention, meaning the scaled dot-product form of {Informal.citet transformer2017}[], the
+certificates are the operators': `TorchLean.Op.multiheadAttention_backward_eq_adjoint` proves that
+the stored backward of fused multi-head self-attention is the adjoint of its derivative jointly in
+the input and the four projections, at every Boolean mask and leading shape; the head split
+reshapes `[n, numHeads * headDim]` to `[n, numHeads, headDim]` and exchanges the token and head
+axes, as the executable specification does.
+`TorchLean.Op.attentionFromScores_prod_backward_eq_adjoint` covers attention after the score
+product, so a score bias or another score map composes in front of it. A row
+without an allowed key has constant zero weights.
 
-For Transformer post-norm blocks, the post-norm API contains several theorem layers:
+The Transformer layers are proved on the graphs the recorder builds, not on hand-built proof graphs.
+`TorchLean.TypedGraph.GraphM.KeepsSmooth` says that recording a builder keeps every node's
+pullback the adjoint of its derivative, and
+`TorchLean.TypedGraph.vjp_eq_fderiv_of_keepsSmooth` turns it into the reverse-pass theorem
+of every graph lowered from the builder. The smooth programs
+API proves it for the LayerNorm sublayer, the feed-forward network at every activation that keeps
+smoothness, the general and fused multi-head attention and self-attention, and for
+`Transformer.EncoderLayer.forward` and `Transformer.DecoderLayer.forward` in either order of
+normalization, with or without RoPE at every rotary table, without dropout or RMS normalization
+and at a positive epsilon. So `TorchLean.Transformer.EncoderLayer.vjp_eq_fderiv` and
+`TorchLean.Transformer.DecoderLayer.vjp_eq_fderiv` identify the reverse pass of the recorded layer
+with the adjoint of the derivative of its output at every input and seed; the post-norm block of
+Vaswani et al. is the case `normalizeFirst := false`.
+`TorchLean.nn.Sequential.transformerEncoderLayer.vjp_eq_fderiv` states the same for the layer of
+`nn.transformerEncoderLayer` at every configuration whose activation keeps smoothness.
+`TorchLean.TypedGraph.backpropVec_eq_fderiv_of_keepsSmooth` gives the same for the reverse pass of
+the whole recorded trace, at a seed over the inputs and every recorded node, and
+`TorchLean.Transformer.postNormBlock_backpropVec_eq_fderiv` states it for a post-norm block of any
+two sublayers that keep smoothness, such as self-attention with a score bias or an affine map
+of the whole stream that mixes positions, each followed by the residual add and a LayerNorm at its
+own positive epsilon.
 
-- `mhaPostNorm_backprop_eq_fderiv` for residual MHA followed by LayerNorm
-- `seqFFNPostNorm_backprop_eq_fderiv` for residual feed forward followed by LayerNorm
-- `TorchLean.LayerNorm.backprop_eq_fderiv` for the common post-norm boundary
-- `TorchLean.LayerNorm.graphFDerivAt`, the certificate with which
-  `TorchLean.Tape.GraphData.hasFDerivAt_evalVec_comp` composes a differentiable residual map with
-  post-norm, once per sublayer
-- named interfaces for residual attention and residual feed-forward post-norm variants.
 
-
-The recurrent file has results at two scales. `RNN.cellDGraph` gives the reverse-mode theorem for
-one Elman RNN cell through `TorchLean.Tape.Graph.backpropVec_eq_fderiv` and the bundled proof read
-at the input, `(RNN.cellDGraph cell).hg.at xV`. `RNN.differentiableAt_unroll` proves
-differentiability for an arbitrary list of transition builders, assuming
-`RNN.TransitionsDifferentiableAt` along the reached trace. It gives no derivative formula or
-backward pass for the unroll. Connecting a concrete sequence runtime still requires identifying its
-hidden state threading, sequence indexing, and parameter uses with those transitions. The unroll
-theorem does not itself establish that runtime correspondence.
+The recurrent models are proved the same way, on the graph recorded from the whole sequence.
+`TorchLean.TypedGraph.GraphM.KeepsSmooth.recurrentRun` says that running a cell over a sequence
+(`Recurrent.run`, which reads each row with `indexAt`, threads the state and stacks the hidden rows)
+keeps smoothness when one step of the cell does, at every length; `KeepsSmooth.rnnCell`,
+`KeepsSmooth.lstmCell` and `KeepsSmooth.gruCell` prove it for the Elman, LSTM and GRU cells, the
+last under both conventions. So `TorchLean.Recurrent.run.vjp_eq_fderiv` identifies the reverse
+pass of the recorded unroll, backpropagation through time, with the adjoint of the derivative of
+its hidden stream in the graph's inputs, at every initial state, sequence, environment and seed.
+`TorchLean.TypedGraph.differentiableAt_unroll_of_keepsSmooth` takes the graph of one step instead,
+with transitions from its trace, the inputs and every node output, to the inputs of the next step:
+where each transition is differentiable at the trace it reads, the last trace is differentiable in
+the first inputs.
 
 
 # Training Step Algebra
@@ -1078,7 +1067,8 @@ algebraic pairing law) to the seed that is zero on every non-output cotangent an
 cotangent `1` on the loss, corresponding to $`loss.backward()` seeding $`d loss / d loss = 1`.
 Identifying the supplied JVP with a derivative still requires the analytic bridge above.
 
-Second, `TorchLean.SGD.update` in the {src "TorchLean/NN/Optimizer/Update.lean"}[optimizer API] is
+Second, `TorchLean.optim.SGD.update` in the
+    {src "TorchLean/NN/Optimizer/Update.lean"}[optimizer API] is
 the simple optimizer update on one parameter tensor:
 
 $$`\theta_{t+1} = \theta_t - \eta\,\nabla_\theta L(\theta_t)`
@@ -1119,10 +1109,10 @@ to training. The proof stack has four levels:
    {src "TorchLean/NN/Softmax/FDeriv.lean"}[softmax derivative API] and
    {src "TorchLean/NN/Softmax/Log.lean"}[log-softmax derivative API].
 4. Model-block proofs include the
-   {src "TorchLean/NN/Models/Transformer/PostNorm.lean"}[Transformer post-norm
-   API].
+   {src "TorchLean/NN/TypedGraph/GraphM/Programs.lean"}[smooth programs API] of the
+   Transformer layers.
 
-Training then consumes the gradient in `TorchLean.SGD.update` and the other updates of the
+Training then consumes the gradient in `TorchLean.optim.SGD.update` and the other updates of the
 {src "TorchLean/NN/Optimizer/Update.lean"}[optimizer API].
 
 For a given model, the dependency chain identifies both the local rules used by reverse mode and

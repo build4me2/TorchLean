@@ -113,7 +113,7 @@ We transport the inner product along {uses "tensor_euclidean_structure"}[`toEucl
 the Euclidean sum.
 :::
 
-:::theorem "tensor_linear_adjointness" (parent := "tensor_foundations") (lean := "TorchLean.Tensor.dot_contract_matVec")
+:::theorem "tensor_linear_adjointness" (parent := "tensor_foundations") (lean := "TorchLean.Tensor.dot_contract_matvec")
 Matrix-vector multiplication satisfies the dot-product adjoint identity used by the linear-layer
 gradient rule for {uses "shape_indexed_tensors"}[typed tensors] over a commutative semiring.
 :::
@@ -153,11 +153,15 @@ its parameters and buffers as `stateShapes`. Models are built from the identity 
 followed by a model, and each layer carries one forward program over the operation interface.
 :::
 
-:::definition "sequential_pure_semantics" (parent := "graph_representations") (lean := "TorchLean.nn.Sequential.eval")
-Pure interpretation runs the forward program of {uses "sequential_syntax"}[a sequential model]
-under the pure interpreter, on {uses "shape_indexed_tensors"}[typed parameter and input tensors]
-passed in as arguments, using {uses "scalar_context"}[scalar-polymorphic operations]. It returns
-zeros where an operator has no rule.
+:::definition "sequential_pure_semantics" (parent := "graph_representations") (lean := "TorchLean.nn.Sequential.functionalCall")
+Pure interpretation checks {uses "sequential_syntax"}[a sequential model] and runs its forward
+program under the pure interpreter, in a given mode (evaluation by default), on
+{uses "shape_indexed_tensors"}[typed parameter and input tensors] passed in as arguments, using
+{uses "scalar_context"}[scalar-polymorphic operations]. A model that fails its checks gives their
+error. On one that passes, it runs the forward under the checked pure interpreter, which fails at
+an operator with no rule and at an argument outside an operator's domain, and each operation that
+succeeds returns the outputs of the model's meaning, `forwardState` under the total pure
+interpreter, which gives zeros where an operator has no rule.
 :::
 
 :::definition "sequential_runtime_translation" (parent := "graph_representations") (lean := "TorchLean.nn.Sequential.forward")
@@ -170,14 +174,17 @@ syntax has no separate sharing construct. Typed graphs and the IR below keep the
 between nodes.
 :::
 
-:::definition "sequential_mlp_model" (parent := "graph_representations") (lean := "TorchLean.Examples.Sequential.MLP.model")
+:::definition "sequential_mlp_model" (parent := "graph_representations") (lean := "TorchLean.MLP.sequential")
 This {uses "sequential_syntax"}[sequential] MLP composes two linear layers with an intervening
-ReLU, and its parameter shapes fix the order and shapes of both weights and biases.
+activation, ReLU by default, and its parameter shapes fix the order and shapes of both weights and
+biases.
 :::
 
-:::theorem "sequential_mlp_spec_alignment" (parent := "graph_representations") (lean := "TorchLean.Examples.Sequential.MLP.eval_model")
-Evaluating the {uses "sequential_mlp_model"}[sequential MLP] on the weights and biases of two
-linear layers gives the same tensor as the hand-written two-layer MLP specification.
+:::theorem "sequential_mlp_spec_alignment" (parent := "graph_representations") (lean := "TorchLean.MLP.forwardState_sequential")
+For every activation kind, the meaning of the {uses "sequential_mlp_model"}[sequential MLP] on the
+weights and biases of two linear layers is the second layer applied to that activation of the first
+layer's output. At ReLU, the default activation, this is the hand-written two-layer MLP
+specification.
 
 Both sides receive the same parameter tensors and input. This result identifies two descriptions of
 that forward computation, but it doesn't compare separately trained models or establish that an
@@ -187,12 +194,13 @@ question of how the initial parameter pack is assembled.
 
 :::proof "sequential_mlp_spec_alignment"
 Under {uses "sequential_pure_semantics"}[the pure interpretation] the linear operator's rule is the
-linear specification and the ReLU operator's rule is the tensor ReLU, so both sides for
-{uses "sequential_mlp_model"}[the MLP] reduce to the same two linear layers with an intervening
-ReLU.
+linear specification and an activation operator's rule is `Activation.Kind.apply` of its kind, so
+the meaning of {uses "sequential_mlp_model"}[the MLP] reduces to two linear layers with that
+activation between them. At ReLU the activation is the tensor ReLU of the hand-written
+specification.
 :::
 
-:::theorem "sequential_mlp_initialization_alignment" (parent := "graph_representations") (lean := "TorchLean.Examples.Sequential.MLP.initState_model")
+:::theorem "sequential_mlp_initialization_alignment" (parent := "graph_representations") (lean := "TorchLeanExamples.DeepDives.Sequential.MLP.initState_mlp")
 For the {uses "sequential_mlp_model"}[sequential MLP], the initial state is that of a linear layer
 with weight seed `0` followed by that of a linear layer with weight seed `1`.
 :::
@@ -202,19 +210,21 @@ A composed model's initial state appends its layers' initial states in order (Re
 biases are initialized to zero.
 :::
 
-:::theorem "sequential_classifier_alignment" (parent := "graph_representations") (lean := "TorchLean.nn.Sequential.eval_classifier")
-For every {uses "sequential_syntax"}[sequential feature model], evaluating the classifier built on
-it, with the feature model's state followed by the head's weights and bias, gives the linear
+:::theorem "sequential_classifier_alignment" (parent := "graph_representations") (lean := "TorchLean.nn.Sequential.forwardState_classifier")
+For every {uses "sequential_syntax"}[sequential feature model], the meaning of the classifier built
+on it, with the feature model's state followed by the head's weights and bias, gives the linear
 specification of the head applied to the flattened feature output.
 :::
 
 :::proof "sequential_classifier_alignment"
 Evaluation of a composed model is evaluation of its parts in sequence
-(`TorchLean.nn.Sequential.eval_comp`). Flattening is a reshape, and the head's forward program is
-the linear specification under {uses "sequential_pure_semantics"}[the pure interpretation].
+(`TorchLean.nn.Sequential.forwardState_comp`). The head is a reshape followed by one affine layer,
+and under {uses "sequential_pure_semantics"}[the pure interpretation] it is the batched linear
+specification at every leading shape (`TorchLean.nn.Sequential.forwardState_classifierHead`), here
+the empty one.
 :::
 
-:::definition "ir_shape_validation" (parent := "graph_representations") (lean := "TorchLean.Port.accepts")
+:::definition "ir_shape_validation" (parent := "graph_representations") (lean := "TorchLean.Port.isCompatibleWithSource")
 A port is an element sort and a shape, and each registered operator is typed by its input and
 output ports, so a graph of registered operators stores no output shape to infer. Shape validation
 compares ports: an output can feed an input at the same port, and an output of the model's scalar

@@ -10,7 +10,6 @@ import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Function
 import TorchLean.NN.Data.Image
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.CNN
 import TorchLean.NN.Models.CausalTransformer.LanguageModel
@@ -323,11 +322,7 @@ def dpGptDrop : nn.IndexedModel (dpDrop.tokenShape [2])
 -- optimizer parameters.
 #eval show IO Unit from do
   let shapes := dpGptDrop.stateShapes
-  let trainable :=
-    (shapes.toArray.zip dpGptDrop.requiresGrad).foldl
-      (fun total entry =>
-        let (s, grad) := entry
-        if grad then total + Shape.size s else total) 0
+  let trainable := dpGptDrop.roles.trainableSize
   IO.println s!"tensors   = {shapes.length}"
   IO.println s!"stored    = {dpRun shapes 0 shapes.length}"
   IO.println s!"trainable = {trainable}"
@@ -413,8 +408,9 @@ torch.softmax(scores.masked_fill(mask, float('-inf')), dim=-1)
 Position zero can attend only to itself, so its attention row is $`(1,0,0,0)` exactly, and the three
 future scores contribute nothing at all.
 
-TorchLean's `Softmax.hardMaskedVec` sets each numerator to
-`if allowed then exp (score - rowMax) else 0` and normalizes over allowed entries. A large finite
+Under a mask, TorchLean's `Softmax.vec` sets each numerator to
+`if allowed then exp (score - pivot) else 0`, where the pivot is the first largest allowed score,
+and normalizes over allowed entries. A large finite
 penalty can leave a positive weight on a blocked position. We compare both methods on the same row:
 
 ```lean (name := dpMask)
@@ -427,7 +423,7 @@ def maskAllow : Tensor Bool [4] :=
   [true, false, false, false]
 
 def maskedRow : Tensor Float [4] :=
-  Softmax.hardMaskedVec maskScores maskAllow
+  Softmax.vec maskScores (some maskAllow)
 
 -- A large finite penalty instead of a mask.
 def biasedScores : Tensor Float [4] :=
@@ -564,10 +560,10 @@ globally averages the spatial axes, and emits ten logits. Its type and size:
 ```lean (name := dpResnet)
 -- Inspect the application’s actual crop shape and
 -- residual-model state.
-open Examples.ResNet in
+open TorchLeanExamples.Models.Vision.ResNet in
 #eval show IO Unit from do
   let shapes := nn.Sequential.stateShapes (nn.build 0 model)
-  IO.println s!"{input} -> {output}"
+  IO.println s!"{inputShape} -> {outputShape}"
   IO.println s!"tensors = {shapes.length}"
   IO.println s!"scalars = {dpRun shapes 0 shapes.length}"
   IO.println s!"shapes  = {shapes.take 3}"
@@ -620,10 +616,10 @@ needs five rows (one for each patch or class-token position):
 ```lean (name := dpVit)
 -- Locate the patch projection, class token, and positional
 -- table in the stored state.
-open Examples.ViT in
+open TorchLeanExamples.Models.Vision.ViT in
 #eval show IO Unit from do
   let shapes := nn.Sequential.stateShapes (nn.build 0 model)
-  IO.println s!"{input} -> {output}"
+  IO.println s!"{inputShape} -> {outputShape}"
   IO.println s!"tensors  = {shapes.length}"
   IO.println s!"scalars  = {dpRun shapes 0 shapes.length}"
   IO.println s!"patch    = {shapes.take 2}"
@@ -780,7 +776,7 @@ We can recover the parameter count from the model's state shapes:
 ```lean (name := dpFno)
 -- Count stored real and imaginary spectral weights,
 -- including masked frequency slices.
-open Examples.FNOBurgers in
+open TorchLeanExamples.Models.Operators.FNOBurgers in
 #eval show IO Unit from do
   let shapes := nn.Sequential.stateShapes (nn.build 0 model)
   IO.println s!"scalars = {dpRun shapes 0 shapes.length}"
@@ -788,8 +784,8 @@ open Examples.FNOBurgers in
 ```
 ```leanOutput dpFno (whitespace := lax)
 scalars = 4193
-shapes  = [[1, 8], [8], [32, 8, 8], [32, 8, 8], [8, 8], [8],
-  [8, 1], [1]]
+shapes  = [[8, 1], [8], [32, 8, 8], [32, 8, 8], [8, 8], [8],
+  [1, 8], [1]]
 ```
 
 In the printed shapes, the two `[32, 8, 8]` tensors are the real and imaginary parts of
@@ -801,9 +797,11 @@ $$`(a+bi)(c+di)=(ac-bd)+(ad+bc)i,`
 
 and the inverse transform recombines them. This layer expresses complex arithmetic through real
 tensor operations. Its default `spectralPath := .automatic` transforms each spatial axis in turn:
-CUDA execution uses LibTorch FFT operations, while CPU execution and typed graphs use dense
-per-axis operations. Choosing `spectralPath := .denseReference` instead constructs the full-grid
-cosine and sine matrices. Both choices use the same state shapes and learned weights.
+CUDA execution uses LibTorch FFT operations, while CPU execution and typed graphs evaluate the
+rules `Tensor.rfft` and `Tensor.irfft` along each axis. Choosing
+`spectralPath := .denseReference` instead multiplies each axis by the dense DFT matrices of
+`nn.functional.rfft` and `nn.functional.irfft`. Both choices use the same state shapes and learned
+weights.
 
 For a grid with axis lengths $`n_1,\ldots,n_d`, the phase is
 
@@ -824,10 +822,12 @@ count of retained frequencies. The layer's membership test is one line, and you 
 -- frequency coverage.
 open FNO in
 #eval show IO Unit from do
-  let kept := (List.range 32).filter (keepCoordinate 32 8)
+  let kept :=
+    (List.range 32).filter (isRetainedCoordinate 32 8)
   IO.println s!"kept  = {kept}"
   IO.println s!"count = {kept.length} of 32"
-  let wide := (List.range 32).filter (keepCoordinate 32 16)
+  let wide :=
+    (List.range 32).filter (isRetainedCoordinate 32 16)
   IO.println s!"modes=16 keeps {wide.length} of 32"
 ```
 ```leanOutput dpBand (whitespace := lax)
@@ -872,10 +872,10 @@ the same as immutable state.
 
 CPU and GPU use the same full-spectrum model and checkpoint layout. That full-spectrum construction
 supports any number of spatial axes with a uniform representation, at the cost of unused weight
-slices. For $`N=\prod_a n_a` spatial points, its full-grid dense reference takes $`O(N^2)`
-transform work per channel. With dense per-axis transforms, the automatic path takes
-$`O(N\sum_a n_a)`, or $`O(N\sum_a\log n_a)` with native FFTs. These costs describe the transforms,
-not the learned channel maps or the whole training step.
+slices. For $`N=\prod_a n_a` spatial points, both paths transform one axis at a time. With dense
+per-axis products, as on the dense reference path and in the CPU rules, the transforms take
+$`O(N\sum_a n_a)` work per channel, or $`O(N\sum_a\log n_a)` with native FFTs. These costs describe
+the transforms, not the learned channel maps or the whole training step.
 
 Of the 4,193 stored scalars, the two spectral tensors account for 4,096 and the other ninety-seven
 belong to the lifting, pointwise branch, and projection. So a retained-bin representation can

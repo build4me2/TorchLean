@@ -16,6 +16,9 @@ public import TorchLean.NN.Session.Config
 CUDA allocator sampling and drift warnings shared by the TorchLean training loops. `cadence` picks
 how often to sample, and `sample` reads the allocator, prints its statistics and warns when the
 estimated headroom is on course to run out before the last step.
+
+The statistics are those of LibTorch's CUDA allocator (`LibTorch.MemoryStats`), so this part of the
+trainers' device front end imports the LibTorch buffer and control modules.
 -/
 
 @[expose] public section
@@ -40,7 +43,7 @@ def cadence (options : Session.Config)
     (steps requested : Nat) : Nat :=
   if requested != 0 then
     requested
-  else if options.usesCUDA && steps >= 1000 then
+  else if options.isCUDA && steps >= 1000 then
     Nat.max 1 (steps / 10)
   else
     0
@@ -58,14 +61,14 @@ from the first sample, so the step it names is an estimate.
 -/
 def sample (options : Session.Config)
     (watchEvery totalSteps done : Nat) (state? : Option State) : IO (Option State) := do
-  if !options.usesCUDA || watchEvery = 0 || (done != 0 && done % watchEvery != 0) then
+  if !options.isCUDA || watchEvery = 0 || (done != 0 && done % watchEvery != 0) then
     pure state?
   else
-    let stats ← LibTorch.Buffer.Memory.read
+    let stats ← LibTorch.MemoryStats.read
     IO.println s!"  cuda_mem step={done}: {stats.format}"
     let allocated := stats.allocatedBytes.toNat
     let unusedReserved := stats.reservedBytes.toNat - allocated
-    let fraction ← LibTorch.getMemoryFraction
+    let fraction ← LibTorch.getPerProcessMemoryFraction
     let total := stats.deviceTotalBytes.toNat
     let budget := Nat.min total ((Float.ofNat total * fraction).toUInt64.toNat)
     let availableNow := Nat.min

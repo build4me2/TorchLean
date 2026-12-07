@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -157,7 +156,7 @@ coefficients:
 #eval (Schedule.linear 5 (-0.5) 0.5).map
   (fun s => s.alphaBars)
 
-#eval (Schedule.from
+#eval (Schedule.create
     ([0.5, 0.9] : Tensor Float [2])).map
   (fun s => s.alphaBars)
 ```
@@ -219,7 +218,7 @@ def genSched : VPSchedule Float 4 :=
 
 #eval genSched.betas
 
-#eval genSched.alphaBarTensor
+#eval (List.finRange 5).map genSched.alphaBar
 ```
 ```leanOutput genSpecSched
 [0.100000, 0.233333, 0.366667, 0.500000]
@@ -228,21 +227,22 @@ def genSched : VPSchedule Float 4 :=
 [1.000000, 0.900000, 0.690000, 0.437000, 0.218500]
 ```
 
-Four betas give five cumulative coefficients, because the spec sets $`\bar\alpha_0=1` and defines
-$`\bar\alpha_{t+1}=\bar\alpha_t\alpha_t` (a product over $`s<t`). In the runnable layer,
-$`\bar\alpha_t` is the product over $`s\le t`, so its first entry is already $`1-\beta_0`. Both are
-standard, and both are self-consistent. That relationship is recorded in the image-sampling
-specification. In {src "TorchLean/NN/Models/Diffusion/ImageDDIM.lean"}[`ImageDDIM.lean`],
-`VPSchedule.noisyAlphaBars` drops the clean-state entry, and `ImageDDIM.alphaBar_noisyAlphaBars`
-proves that putting it back recovers the original cumulative coefficient at every state index. Then
-the API bridge's `schedule_alphaBar_eq` accounts for the runnable schedule's cyclic training index.
-The shift belongs in the correspondence, not in an informal convention a caller must remember.
+Four betas give five cumulative coefficients, because the spec sets $`\bar\alpha_0=1` for the
+clean state and $`\bar\alpha_{t+1}=\bar\alpha_t\alpha_t` (a product over $`s<t`). The runnable
+table holds only the noisy states, entry $`t` the product over $`s\le t`, so its first entry is
+already $`1-\beta_0`. Both layers read one such table one way. In
+{src "TorchLean/NN/Models/Diffusion/Schedule.lean"}[`Schedule.lean`], `VPSchedule.noisyAlphaBars`
+computes the table in one `cumprod` of the $`\alpha_t`, and `stateAlphaBar` reads state $`t` of a
+table, putting $`\bar\alpha_0=1` in front. `VPSchedule.alphaBar`, the image sampler and the
+runnable `Schedule.alphaBar` (at the noisy state of its cyclic training index) all read their
+coefficients through it, and `VPSchedule.alphaBar_succ` proves the recursion. The shift belongs in
+that one lookup, not in an informal convention a caller must remember.
 
 This correspondence starts from matching coefficient tables. The runnable `Schedule.linear`
-builds its table from `VPSchedule.linear`: after validating the endpoints, it takes the running
-products of that schedule's $`\alpha_t` in one `cumprod` pass. A one-step schedule therefore has
-$`\beta_0=\beta_{\mathrm{start}}` in both layers. A schedule loaded with `Schedule.from` is related
-to a spec schedule only through its table.
+stores the table of `VPSchedule.linear`: after validating the endpoints, it takes that schedule's
+`noisyAlphaBars`, the running products of its $`\alpha_t` in one `cumprod` pass. A one-step
+schedule therefore has $`\beta_0=\beta_{\mathrm{start}}` in both layers. A schedule loaded with
+`Schedule.create` is related to a spec schedule only through its table.
 
 # Forward Noising
 
@@ -254,7 +254,7 @@ $$`x_t
 +\sqrt{1-\bar\alpha_t}\,\epsilon,
 \qquad \epsilon\sim\mathcal N(0,I).`
 
-We use `Diffusion.sample` for both cases: give it a seed to draw reproducible noise, or pass
+We use `Diffusion.trainingSample` for both cases: give it a seed to draw reproducible noise, or pass
 `noise := ...` to use a tensor we already have. The training sample pairs the noised image (with
 its time channel attached) against the noise that produced it:
 
@@ -268,7 +268,7 @@ def genNoise : Tensor Float [1, 1, 2] := [[[1.0, -1.0]]]
   let sched ← IO.ofExcept
     (Schedule.linear 5 0.1 0.5)
   let sample :=
-    Diffusion.sample [1]
+    Diffusion.trainingSample [1]
       ([2] : Tensor Nat [1]) sched genClean 2
       (noise := genNoise)
   IO.println s!"input  = {sample.input}"
@@ -361,7 +361,8 @@ Above, the two step values give different tensors (although distinct keys aren't
 so). Replaying a whole training run also requires its data, configuration, checkpoint state, and
 backend behavior.
 
-Supplying the noise to `Diffusion.sample` ourselves lets us study the noising formula independently
+Supplying the noise to `Diffusion.trainingSample` ourselves lets us study the noising
+    formula independently
 of the generator. In {ref "probability-and-gradients"}[the probability chapter], the formal
 Gaussian law concerns measures. No proof connects that law to the generator's output bits.
 
@@ -548,7 +549,7 @@ def genConf : nn.NoisePredictor.Config 2 :=
   { dataChannels := 3
     spatial := [2, 2]
     hiddenChannels := 2
-    kernelRadius := [1, 1] }
+    kernelRadius := ![1, 1] }
 
 #eval (genConf.inputShape [1], genConf.outputShape [1])
 ```
@@ -590,7 +591,7 @@ constant input confirms the output shape and measures the initial prediction:
 -- complete denoiser.
 #eval do
   let m ← nn.Module.instantiate (nn.build 7 genDenoiser)
-    { device := cpu }
+    { backend := .maintained cpu }
   m.eval
   let out ← m.forward (Tensor.full genIn 0.25)
   IO.println s!"{out}"
@@ -894,8 +895,9 @@ print(per.tolist(), per.sum().item(), per.mean().item())
 
 Per coordinate the values are $`\mu^2/2`, namely $`0.125` and $`0.03125`. Their sum, $`0.15625`, is
 the KL of the joint diagonal Gaussian, which is the quantity in the displayed formula. TorchLean's
-executable `klLoss` returns their mean, $`0.078125`, using a mean over latent coordinates. Other
-objectives can use sums or weighted reductions. Check their definitions before comparing scales.
+executable `klLoss` returns their mean, $`0.078125`, at its default reduction `.mean`, and their
+sum at `.sum`. Other objectives can use weighted reductions. Check their definitions before
+comparing scales.
 
 For a fixed positive latent width, scaling the KL term alone preserves its own minimizers. In a
 reconstruction-plus-KL objective, however, replacing the sum by a mean changes its weight relative
@@ -909,35 +911,37 @@ fresh noise between them would change the function input as well as the posterio
 pathwise calculation is separate from establishing the distribution of a generator that supplies the
 noise.
 
-The nonnegativity theorem below concerns the spec's KL term `VAE.meanKLToStandard` over
-$`\mathbb R`, the mean that `klLoss` returns:
+The nonnegativity theorem below concerns the KL term `VAE.klToStandard`, the program that
+`klLoss` and the training objective run, in the pure interpreter over $`\mathbb R` at either
+reduction:
 
 ```lean (name := genVaeKlType)
--- The theorem concerns the spec's KL mean over ℝ for
--- arbitrary posterior parameters.
-#check @VAE.meanKLToStandard_nonneg
+-- The theorem concerns the KL term over ℝ for arbitrary
+-- posterior parameters and either reduction.
+#check @VAE.klToStandard_nonneg
 ```
 ```leanOutput genVaeKlType (whitespace := lax)
-@VAE.meanKLToStandard_nonneg :
-  ∀ {latent : Shape} (mu logvar : Tensor ℝ latent),
-    0 ≤ VAE.meanKLToStandard mu logvar
+@VAE.klToStandard_nonneg :
+  ∀ {latent : Shape} (mu logvar : Tensor ℝ latent) (reduction : Loss.Reduction),
+    0 ≤ Tensor.item (VAE.klToStandard mu logvar reduction)
 ```
 
-Over $`\mathbb R` the stabilized small-variance branch and the final clamp of the spec agree with
-the closed form, so the theorem covers the definition that `klLoss` evaluates. Applying it to a
-`Float` evaluation needs an argument about rounding.
+Over $`\mathbb R` the stabilized terms of the program, computed at the log-variance clamped to
+$`[-1,1]`, cancel to the closed form (`VAE.klToStandard_eq_sum`), so the theorem covers the
+program that `klLoss` evaluates. Applying it to a `Float` evaluation needs an argument about
+rounding.
 
 The equality case identifies the posterior at which the regularizer vanishes:
 
 ```lean (name := genVaeKlZero)
 -- Inspect both directions of the characterization of zero
 -- KL.
-#check @VAE.meanKLToStandard_eq_zero_iff
+#check @VAE.klToStandard_eq_zero_iff
 ```
 ```leanOutput genVaeKlZero (whitespace := lax)
-@VAE.meanKLToStandard_eq_zero_iff :
-  ∀ {latent : Shape} {mu logvar : Tensor ℝ latent},
-    VAE.meanKLToStandard mu logvar = 0 ↔ mu = 0 ∧ logvar = 0
+@VAE.klToStandard_eq_zero_iff :
+  ∀ {latent : Shape} {mu logvar : Tensor ℝ latent} {reduction : Loss.Reduction},
+    Tensor.item (VAE.klToStandard mu logvar reduction) = 0 ↔ mu = 0 ∧ logvar = 0
 ```
 
 The KL term vanishes exactly when every coordinate is already standard normal. The proof is the
@@ -961,20 +965,19 @@ term moves the encoder output toward a fixed embedding. TorchLean keeps these sc
 {src "TorchLean/NN/Models/VQVAE/Autograd.lean"}[`VQVAE.Autograd`]. Its
 `codebookLoss` detaches the encoder output, while `commitmentLoss` detaches the selected code.
 
-Reconstruction needs a third choice. Here the decoder receives
-`detach(selected) + (encoded - detach(encoded))`, whose forward value over the reals is the
-selected code. Finite floating-point evaluation can change a signed zero, and nonfinite encoder
-values can produce NaN. The incoming decoder cotangent passes to the encoder, while the codebook
-receives no reconstruction gradient through this expression. This is the straight-through
-estimator, whose derivative rule is deliberately specified separately from hard nearest-code
-selection. There is no claim that a hard argmin has this classical derivative.
+Reconstruction needs a third choice. Here the decoder receives `Op.straightThrough` of the
+encoder output and the selected code, whose value is the selected code itself, bit for bit. The
+incoming decoder cotangent passes to the encoder, while the codebook receives no reconstruction
+gradient through this operator. This is the straight-through estimator, whose derivative rule is
+deliberately specified separately from hard nearest-code selection. There is no claim that a hard
+argmin has this classical derivative.
 
 For a latent with $`n` coordinates and an incoming reconstruction cotangent $`g`, the specified
 encoder contribution is $`g + (2\beta/n)(z_e-e_k)`, and the selected code receives
 $`(2/n)(e_k-z_e)`. Unselected code rows receive zero from that assignment. In the spec,
-`straightThroughGrads` spells out these roles. The evaluations below inspect forward loss values,
-and those values alone can't distinguish a correctly detached implementation from one that sends
-both auxiliary gradients through both arguments.
+`straightThroughGradients` spells out these roles. The evaluations below inspect forward loss
+values, and those values alone can't distinguish a correctly detached implementation from one that
+sends both auxiliary gradients through both arguments.
 
 A three-entry codebook over a two-dimensional latent, with an identity encoder and decoder so the
 arithmetic stays visible:
@@ -989,7 +992,7 @@ def genBook : Codebook Float 3 [2] :=
       | 1 => [1.0, 1.0]
       | 2 => [-1.0, 0.5] }
 
-def genVq : VQVAE Float [2] [2] 3 :=
+def genVq : VQVAE Float [2] [] [2] 3 :=
   { encoder := fun x => x
     codebook := genBook
     decoder := fun z => z }
@@ -1000,14 +1003,14 @@ def genNearest {n : Nat} [NeZero n] {latent : Shape}
     (book : Codebook Float n latent)
     (z : Tensor Float latent) : Fin n :=
   let dist (i : Fin n) : Float :=
-    Tensor.meanSquaredError (book.embedding i) z
+    Tensor.mseLoss (book.embedding i) z
   (List.finRange n).foldl
     (fun best i => if dist i < dist best then i else best)
     ⟨0, Nat.pos_of_neZero n⟩
 
 #eval show IO Unit from do
   let dists := (List.finRange 3).map (fun i =>
-    Tensor.meanSquaredError (genBook.embedding i) genObs)
+    Tensor.mseLoss (genBook.embedding i) genObs)
   IO.println s!"distances = {dists}"
   IO.println s!"nearest   = {genNearest genBook genObs}"
 ```
@@ -1017,9 +1020,10 @@ nearest   = 0
 ```
 
 We write the argmin here instead of importing it, because the spec deliberately doesn't contain
-one. `VQVAE.quantized` takes the index as an argument, so the model file says nothing
-about how it was chosen. Taking the index as an argument separates code selection from decoding,
-just as the diffusion functions separate noise generation from noising.
+one. `VQVAE.quantized` takes the codes as an argument, one at each position of a batch (a single
+one here, at the empty batch), so the model file says nothing about how they were chosen. Taking
+the codes as an argument separates code selection from decoding, just as the diffusion functions
+separate noise generation from noising.
 
 PyTorch computes the same three distances the same way:
 
@@ -1042,12 +1046,12 @@ Feeding the winning index back gives the three loss terms:
 -- Reuse the selected index in reconstruction and both
 -- latent penalties.
 #eval show IO Unit from do
-  let idx := genNearest genBook genObs
-  let vq := VQVAE.quantized genVq idx
+  let codes := Tensor.scalar (genNearest genBook genObs)
+  let vq := VQVAE.quantized genVq codes
   let recon :=
-    VQVAE.reconstructionLoss genVq genObs idx
-  let cb := VQVAE.codebookLoss genVq genObs idx
-  let total := VQVAE.loss genVq 0.25 genObs idx
+    VQVAE.reconstructionLoss genVq genObs codes
+  let cb := VQVAE.codebookLoss genVq genObs codes
+  let total := VQVAE.loss genVq 0.25 genObs codes
   IO.println s!"z_q    = {vq}"
   IO.println s!"recon  = {recon}"
   IO.println s!"book   = {cb}"
@@ -1068,7 +1072,7 @@ in this example:
 -- Force a different code to expose the effect of assignment
 -- on the total value.
 #eval show IO Unit from do
-  let one : Fin 3 := 1
+  let one : Tensor (Fin 3) [] := Tensor.scalar 1
   let vq := VQVAE.quantized genVq one
   let total := VQVAE.loss genVq 0.25 genObs one
   IO.println s!"z_q   = {vq}"
@@ -1113,7 +1117,7 @@ quantization distance, but their embeddings can differ, so passing them through 
 produce different reconstructions and reconstruction losses.
 
 `IsNearestCode` compares Euclidean distances, whereas the executable `codebookLoss` uses
-`Tensor.meanSquaredError` (the squared distance divided by the latent size). Over real arithmetic
+`Tensor.mseLoss` (the squared distance divided by the latent size). Over real arithmetic
 and a nonempty latent shape, both give the same nearest codes, since the mean squared error is the
 squared distance divided by a positive constant. Using `IsNearestCode` for the executable mean
 requires spelling out that relationship and the change of scalar arithmetic.
@@ -1149,9 +1153,9 @@ def genD : nn.Builder (nn.Sequential genData genScore) :=
 
 #eval do
   let g ← nn.Module.instantiate (nn.build 1 genG)
-    { device := cpu }
+    { backend := .maintained cpu }
   let d ← nn.Module.instantiate (nn.build 2 genD)
-    { device := cpu }
+    { backend := .maintained cpu }
   g.eval
   d.eval
   let z : Tensor Float32 [1, 2] := [[0.5, -0.5]]
@@ -1159,8 +1163,8 @@ def genD : nn.Builder (nn.Sequential genData genScore) :=
   let fake ← g.forward z
   let scoreFake ← d.forward fake
   let scoreReal ← d.forward real
-  let sf := Tensor.at scoreFake (0, (0, ()))
-  let sr := Tensor.at scoreReal (0, (0, ()))
+  let sf := scoreFake (0, (0, ()))
+  let sr := scoreReal (0, (0, ()))
   IO.println s!"G z     = {fake}"
   IO.println s!"D (G z) = {scoreFake}"
   IO.println s!"D x     = {scoreReal}"
@@ -1219,9 +1223,17 @@ states the discriminator loss at perfect scores:
 
 Evaluating `D (G z)` checks the forward composition. Adversarial training also needs the
 generator's gradient to flow through the discriminator, alternating parameter updates, and control
-over which network receives gradients during each update. Here the API builders are two independent
-supervised models. As the spec docstring states, they aren't constructed from the GAN records, and
-no theorem relates the two. There's no runnable GAN training command.
+over which network receives gradients during each update. The spec writes each objective once, as
+`GAN.discriminatorObjective` and `GAN.generatorObjective` over any interpreter, and
+`GAN.discriminatorLoss` and `GAN.generatorLoss` run them in the pure interpreter.
+`GAN.discriminatorProgram` and `GAN.generatorProgram` run the same objectives on the tape over the
+states of two sequential models. The first takes the generated observation as an input, so its
+gradient reaches only the discriminator. The second takes the discriminator's state as an input, so
+a trainer that holds the generator's state updates only the generator, while the gradient still
+flows through the discriminator. `GAN.discriminatorProgram_eq` and `GAN.generatorProgram_eq` prove
+that both programs evaluate to the losses of `GAN.ofSequential`, the GAN record of the two models
+at their states. That record takes a scalar score, so `D` above would first reshape its one-entry
+score. There's no runnable GAN training command.
 
 Neither objective is a probability, and a negative initialized score is valid for this
 unconstrained scalar output. When comparing GAN runs, identify whose update produced a loss value.
@@ -1379,7 +1391,7 @@ Each result's source determines its scope:
 *
   * KL nonnegativity and its equality case
   * a proof over $`\mathbb R`
-  * the spec's KL term `VAE.meanKLToStandard`, which `klLoss` evaluates
+  * the KL term `VAE.klToStandard`, which `klLoss` evaluates
 *
   * existence of a nearest code
   * a proof over $`\mathbb R`
@@ -1398,13 +1410,12 @@ These examples expose three missing connections:
   channel. The runnable reverse step is `ImageDDIM.stepFromEps` itself. Comparing a loaded schedule
   requires matching its coefficient table, and the sampler stability results take the step's
   Lipschitz or contraction bound as a hypothesis.
-- Over $`\mathbb R`, the KL theorems are about the spec's `VAE.meanKLToStandard`, the mean that
-  `klLoss` returns. The evaluations above run at `Float`, and no theorem bounds the rounding between
+- Over $`\mathbb R`, the KL theorems are about `VAE.klToStandard`, the program that `klLoss`
+  evaluates. The evaluations above run at `Float`, and no theorem bounds the rounding between
   those values and the real-valued ones.
-- The API's generator and discriminator builders are two independent supervised models. The spec's
-  docstring records that they aren't built from its GAN records and have no correspondence theorem.
-  Adding an adversarial trainer requires implementing and testing the alternating updates and
-  stop-gradient paths.
+- `GAN.ofSequential` reads the API's generator and a discriminator with a scalar score as a GAN
+  record, and the two GAN programs over their states evaluate to its losses. Adding an adversarial
+  trainer requires implementing and testing the alternating updates.
 
 # Further Reading
 

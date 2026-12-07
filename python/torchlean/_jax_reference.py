@@ -119,6 +119,12 @@ def _evaluate(closed_jaxpr: Any, arguments: list[Any], equations: list[Any]) -> 
             outputs = [*carry, *[jax.numpy.stack(stacked[::-1] if params["reverse"] else stacked)
                                  if stacked else jax.numpy.zeros(var.aval.shape, var.aval.dtype)
                                  for stacked, var in zip(pieces, equation.outvars[len(carry):])]]
+        elif name == "while" and equation.params["cond_jaxpr"].out_avals[0].shape:
+            # A test of an array: the loop with one test that JAX lowers it to.
+            from .jaxpr import _tested_once
+            outputs = evaluate(jax.make_jaxpr(_tested_once(equation))(*[
+                jax.ShapeDtypeStruct(atom.aval.shape, atom.aval.dtype)
+                for atom in equation.invars]), *operands)
         elif name == "while":
             # The predicate and the body in turn, one primitive at a time.
             params = equation.params
@@ -158,8 +164,11 @@ def foldable(equation: Any) -> bool:
 
 def moved(equation: Any) -> bool:
     """Whether ``known_value`` may fold the result of ``equation`` into a convolution's kernel
-    (``_Builder.fixed``): one result of a primitive of ``_MOVED``, of any type."""
-    return equation.primitive.name in _MOVED and len(equation.outvars) == 1
+    (``_Builder.fixed``): one result of a primitive of ``_MOVED``, of any type but a key's, whose
+    words the importer moves on its own (``_jax_random``)."""
+    from ._jax_random import keyed
+    return equation.primitive.name in _MOVED and len(equation.outvars) == 1 and not keyed(
+        equation.outvars[0].aval)
 
 
 def exact(equation: Any) -> bool:
@@ -275,9 +284,31 @@ def trips(equation: Any, known: list[Any], limit: int) -> int | None:
     return count
 
 
+def _transfers(jaxpr: Any) -> bool:
+    # Whether the function moves a value to a device, in the Jaxpr or in a body it holds: a
+    # function that computes on a GPU and returns ``jax.device_put(y, cpu)`` has its output on the
+    # CPU, though its ``platform_index`` branches selected the GPU's.
+    from .jaxpr import _CALLS
+
+    for equation in jaxpr.eqns:
+        name = equation.primitive.name
+        targets = equation.params["devices"] if name == "device_put" else ()
+        if any(target is not None for target in targets):
+            return True
+        bodies = [call_body(equation).jaxpr] if name in _CALLS else [
+            getattr(held, "jaxpr", held) for value in equation.params.values()
+            for held in (value if isinstance(value, (tuple, list)) else (value,))]
+        if any(hasattr(body, "eqns") and _transfers(body) for body in bodies):
+            return True
+    return False
+
+
 def _platform(values: list[Any]) -> str:
-    platforms = {device.platform for value in values if hasattr(value, "devices")
-                 for device in value.devices()}
+    # The client's own platform, as the lowering reads it: ``device.platform`` is ``gpu`` on CUDA
+    # and on ROCm alike, and ``canonicalize_platform`` resolves ``gpu`` to the first GPU backend
+    # registered, not to the device's.
+    platforms = {getattr(device.client, "_raw_platform", device.client.platform) for value in values
+                 if hasattr(value, "devices") for device in value.devices()}
     return ",".join(sorted(platforms)) if platforms else "unknown"
 
 
@@ -285,13 +316,15 @@ def references(function: Callable[..., Any], *examples: Any) -> dict[str, Any]:
     """The reference outputs of ``function(*examples)``, with how they were computed.
 
     ``reference_outputs`` are the outputs' words, ``reference_platform`` the platform of the devices
-    that computed them (``"cpu"`` for XLA's CPU backend) and ``jaxlib_version`` the version of
-    jaxlib. When ``jax.jit`` compiles any part of the function, or the function holds a ``cond``,
-    a ``scan`` or a ``while`` loop, which XLA compiles whole, the result also holds
-    ``eager_reference_outputs``:
-    the outputs of ``evaluate``, one primitive at a time, which XLA computes without ``jax.jit``'s
-    rewrites. Their platform is in ``reference_platform`` too. Merge
-    the result into the document that ``export`` writes for the same function and examples.
+    that computed them, by the name a ``platform_index`` compares with its branches' names
+    (``"cpu"`` for XLA's CPU backend, ``"cuda"`` or ``"rocm"`` for a GPU, ``"unknown"`` where no
+    output is on a device or the function moves a value to a device with ``jax.device_put``, which
+    ``Capture.check`` does not run or compare), and ``jaxlib_version``
+    the version of jaxlib. When ``jax.jit`` compiles any part of the function, or the function
+    holds a ``cond``, a ``scan`` or a ``while`` loop, which XLA compiles whole, the result also
+    holds ``eager_reference_outputs``: the outputs of ``evaluate``, one primitive at a time, which
+    XLA computes without ``jax.jit``'s rewrites. Their platform is in ``reference_platform`` too.
+    Merge the result into the document that ``export`` writes for the same function and examples.
 
     The examples and the output leaves are taken as JAX arrays (``canonical``), so a NumPy float64
     leaf is the float32 value the trace computes when 64-bit mode is off. An output whose element
@@ -325,5 +358,5 @@ def reference_outputs(closed: Any, examples: list[Any], result: Any) -> dict[str
         eager = canonical(evaluate(closed, *examples))
         record["eager_reference_outputs"] = [encode(value) for value in eager]
         computed += eager
-    record["reference_platform"] = _platform(computed)
+    record["reference_platform"] = "unknown" if _transfers(closed.jaxpr) else _platform(computed)
     return record

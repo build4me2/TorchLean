@@ -12,15 +12,15 @@ import threading
 
 import torch
 
-from . import _hop
+from . import _dynamic, _hop, _pullback
 from ._bind import bind_arguments
 from ._emit import _UnsupportedOperator, _lower_kind
 from ._fx import (_CHECKER, _CONVERSIONS, _TENSOR_VALUES, _is_getitem, _is_op, _node_dtype,
                   _target_name, _top_k_mask, _tuple_shapes_of_node, _zeros_like)
 from ._pointwise import _reflected_division
-from ._structure import (_DROPOUT_MASKS, _FOLDED, _UninitializedRead, _complex_dtype, _complex_reader,
-                         _complex_value, _component_producer, _project_results, _projection,
-                         _read_signature)
+from ._structure import (_DROPOUT_MASKS, _FOLDED, _RESULTS, _UninitializedRead, _complex_dtype,
+                         _complex_reader, _complex_value, _component_producer, _project_results,
+                         _projection, _read_signature)
 
 
 def _routing_helpers(graph):
@@ -123,16 +123,39 @@ def _inline_composite(graph, node):
     graph.erase_node(node)
 
 
+def _lowered(node, model):
+    # Whether the capture reads `node` as the operator it is: a tuple-valued operator through its
+    # components, `zeros_like` as a broadcast zero (refused with a dtype), any other by its kind.
+    # An operator it has no lowering of may be ATen's derivative of one it has, which
+    # `_pullback.rewrite` reads as that operator's pullback. Derivative formulas create zeros
+    # with `zeros_like` (`bernoulli`'s is `zeros_like(grad)`), so it is never read that way.
+    if _component_producer(node) or _is_op(node, ('aten.zeros_like.default',)):
+        return True
+    if _tuple_shapes_of_node(node):
+        return False
+    try:
+        _lower_kind(node, model)
+    except _UnsupportedOperator:
+        return False
+    except NotImplementedError:
+        pass
+    return True
+
+
 def _check_graph_operators(graph, model):
     # The one binding of the graph's keywords (`torch.cumsum(x, axis=0)` is `dim=0`): every
     # capture runs this check before it lowers, and the lowerings read canonical keywords only.
     # A composite operator without a lowering of its own becomes the operators of its composite,
     # and the check runs again on the graph that holds them. The graphs of a control-flow
-    # operator that may run (`_hop.selected`) are checked in turn, each with its operands.
+    # operator that may run (`_hop.selected`) are checked in turn, each with its operands. A size
+    # or number that torch.export reads from the data at run time is made fixed first
+    # (`_dynamic.rewrite`).
     mode_refusal = _mode_refusal(graph)
     if mode_refusal is not None:
         raise NotImplementedError(mode_refusal)
     bind_arguments(graph)
+    _pullback.rewrite(graph, lambda node: _lowered(node, model))
+    _dynamic.rewrite(graph)
     helpers = _routing_helpers(graph)
     composites = []
     for node in graph.nodes:
@@ -287,14 +310,17 @@ _DIALECT = [None]
 
 
 def _reset(signature=None, checker=None):
-    # Empty the capture's module state (the lifted tensors, the folded index constants and the
-    # dropout masks), read the buffers of the exported signature `signature` (None for FX) and
-    # record `checker`. The capture's records follow its op table.
+    # Empty the capture's module state (the lifted tensors, the folded index constants, the
+    # dropout masks, the nodes of tuple-valued operators and the count of the branches of run-time
+    # sizes), read the buffers of the exported signature `signature` (None for FX) and record
+    # `checker`. The capture's records follow its op table.
     _CHECKER[0] = checker
+    _dynamic._MADE[0] = 0
     _DIALECT[0] = None
     _TENSOR_VALUES.clear()
     _FOLDED.clear()
     _DROPOUT_MASKS.clear()
+    _RESULTS.clear()
     _read_signature(signature)
 
 

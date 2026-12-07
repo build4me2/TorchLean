@@ -4,9 +4,14 @@ title: Bug Zoo
 
 # Bug Zoo
 
-A loss can round to zero while the true loss is positive. An attention mask can leak a small
-weight onto a future token. We put these failures in Lean so we can pin down the calculation
-and try a formula or representation that avoids it.
+Here we'll look at mistakes that are easy to miss in ordinary machine-learning tests. Our program
+may still return a tensor, loss, or token sequence even when it computes something different from
+what we intended.
+
+We'll keep each example small: state the intended behavior in Lean, examine how an implementation
+can depart from it, and identify any runtime assumptions left outside the proof. Between them, the
+examples cover attention, decoding, data boundaries, normalization, losses, compilation, floating
+point, and geometry.
 
 ## Attention and Autoregressive Decoding
 
@@ -65,9 +70,11 @@ Some formulas fail from rounding alone.
 takes standard formulas such as softmax cross-entropy at the logits `[9, -9, -9]` in binary32, the
 cosine loss, and the probability clamp at `1 - epsilon`. For each one, the kernel checks an input
 on which it fails, and a theorem covers the stable formula TorchLean computes.
-[`LibraryBugs.lean`](https://github.com/lean-dojo/TorchLean/blob/main/TorchLeanExamples/DeepDives/Floats/LibraryBugs.lean),
+[`LibraryBugs.lean`](https://github.com/lean-dojo/TorchLean/blob/main/TorchLeanExamples/DeepDives/Floats/LibraryBugs.lean)
+and its two continuations,
 [`SurvivalComplement.lean`](https://github.com/lean-dojo/TorchLean/blob/main/TorchLeanExamples/DeepDives/Floats/ProbBugs/SurvivalComplement.lean)
-and [`FocalPower.lean`](https://github.com/lean-dojo/TorchLean/blob/main/TorchLeanExamples/DeepDives/Floats/LossBugs/FocalPower.lean)
+and
+[`FocalPower.lean`](https://github.com/lean-dojo/TorchLean/blob/main/TorchLeanExamples/DeepDives/Floats/LossBugs/FocalPower.lean),
 do the same for formulas from PyTorch, JAX, Hugging Face Transformers,
 TRL, Stable-Baselines3, diffusers, PyTorch Geometric, TensorFlow Probability, torchvision and
 xLSTM, each beside a formula with the same real value that doesn't fail there. These files check
@@ -94,7 +101,7 @@ scripts/lake.sh exe verify -- camera-box3d-cert
 ```
 
 You inspect the other entries through their checked Lean definitions and theorems. A separate
-command, `scripts/lake.sh exe verify -- all`, runs the bundled checks opted in through
+command, `scripts/lake.sh exe verify -- all`, runs the five bundled checks opted in through
 `includeInAll` and leaves out external, interactive, and longer workflows (`verify -- list` shows
 the complete registry).
 
@@ -117,13 +124,15 @@ Here are the source files and the contracts they expose.
 ## Two Checked Statements
 
 Let's look more closely at two of the statements. For hard-masked attention, we prove that every
-strict-future key receives exactly zero weight:
+key past the mask's diagonal, `i + diagonal < j`, receives exactly zero weight. With
+`diagonal = 0` that's every strict-future key, the usual causal mask:
 
 ```text
-theorem TorchLean.Softmax.hardMasked_causalMask_eq_zero
-    {n : Nat} (scores : TorchLean.Tensor ℝ [n, n])
-    (i j : Fin n) (hij : i.val < j.val) :
-    TorchLean.Tensor.get2 (TorchLean.Softmax.hardMasked scores (TorchLean.Attention.causalMask n)) i j = 0
+theorem TorchLean.Softmax.innermost_causalMask_eq_zero
+    {nQ nK diagonal : Nat} (scores : TorchLean.Tensor ℝ [nQ, nK])
+    (i : Fin nQ) (j : Fin nK) (hij : i.val + diagonal < j.val) :
+    TorchLean.Tensor.get2 (TorchLean.Softmax.innermost scores
+      (some (TorchLean.Attention.causalMask nQ nK diagonal))) i j = 0
 ```
 
 Lean defines core `Float32` operations through `Float32.Model`. FloatLib supplies the scalar

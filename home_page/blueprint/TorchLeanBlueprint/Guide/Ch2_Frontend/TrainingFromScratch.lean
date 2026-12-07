@@ -5,7 +5,7 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
+import TorchLean.Tensor.Operations
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -37,7 +37,7 @@ import TorchLean.Verify.Trainer
 
 open Verso.Genre Manual
 open Verso.Genre.Manual.InlineLean
-open TorchLean Trainer.Objective Trainer Arithmetic
+open TorchLean Trainer Arithmetic
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 
 /-! Guide page: one training update of the running MLP, step by step. -/
@@ -132,7 +132,7 @@ learning rate of `0.03`. Passing seed 2026 here reproduces the initial weights u
 -- the command-line run above.
 def tfTrainer (seed : Nat) : Trainer [2] [1] :=
   Trainer.create tfModel
-    { objective := mse
+    { objective := .mse
       optimizer := optim.adam { lr := 0.03 }
       seed := seed }
 ```
@@ -266,15 +266,17 @@ def tfTarget (x : Tensor Float [2]) : Tensor Float [1] :=
   [0.8 * relu (x[0] + x[1])
      - 0.4 * relu (x[1] - x[0]) + 0.2]
 
-def tfData : Trainer.Dataset [2] [1] :=
-  let inputs := Data.Synthetic.squareGrid (-1.0) 1.0 5
+def tfData : Data.Dataset [2] [1] :=
+  let axis : Tensor Float [5] :=
+    Tensor.linspace (-1.0) 1.0 5
+  let inputs := Tensor.cartesianProd [5, 5] (axis, axis, ())
   Data.fromTensors inputs
     (Tensor.mapLeading [5 * 5] tfTarget inputs)
 ```
 
-`Data.Synthetic.squareGrid` builds a $`5\times5` grid as a `Tensor Float [25, 2]`, and
-`Tensor.mapLeading` applies `tfTarget` to each of the 25 leading rows. Materializing the dataset
-shows what the trainer will actually see:
+`Tensor.linspace` and `Tensor.cartesianProd` build a $`5\times5` grid as a
+`Tensor Float [25, 2]`, and `Tensor.mapLeading` applies `tfTarget` to each of the 25 leading rows.
+Materializing the dataset shows what the trainer will actually see:
 
 ```lean (name := tfDataRun)
 -- Read the first materialized item to connect the grid
@@ -449,45 +451,47 @@ Language models are the standard case: learned parameters, logits, and the scala
 floating-point type `α`, while token inputs and targets use bounded indices such as `Fin vocab`.
 TorchLean's public objective API keeps that distinction in its type:
 
-```lean (name := tfDataStep)
+```lean (name := tfPackStep)
 -- The reusable step accepts β-valued data while its
 -- objective and parameters use α.
-#check @Module.Objective.dataStep
+#check @nn.ObjectiveModule.packStep
 ```
 
-```leanOutput tfDataStep (whitespace := lax)
-@Module.Objective.dataStep : {α β : Type} →
+```leanOutput tfPackStep (whitespace := lax)
+@nn.ObjectiveModule.packStep : {α β : Type} →
   [inst : Storage α] →
     [inst_1 : Storage β] →
-      [inst_2 : Context α] →
+      [Context α] →
         [FromFloat α] →
-          {stateShapes : List Shape} →
-            {firstShape secondShape : Shape} →
-              Module.Objective α β stateShapes [] [firstShape, secondShape] →
-                optim.Optimizer →
-                  IO (Tensor β firstShape → Tensor β secondShape → IO Unit)
+          {stateShapes inputShapes dataInputShapes : List Shape} →
+            nn.ObjectiveModule α β stateShapes inputShapes dataInputShapes →
+              optim.Config →
+                IO (TensorPack α inputShapes → TensorPack β dataInputShapes → IO Unit)
 ```
 
-Its outer `IO` action creates a reusable step function taking two `β` tensors. Those tensors
-contain tokens, and the step updates module state and returns `Unit`. The floating-point type `α`
-belongs to the objective and to the values returned by loss evaluation. A character-level GPT uses
-this interface in {src "TorchLeanExamples/Models/Sequence/CharGPT.lean"}[`CharGPT.lean`]:
+Its outer `IO` action creates a reusable step function taking a pack of `α` inputs and a pack of
+`β` data tensors. A language model has no `α` inputs and two `β` tensors, the input and target
+tokens, and the step updates module state and returns `Unit`. The floating-point type `α` belongs
+to the objective and to the values returned by loss evaluation. A character-level GPT uses this
+interface in {src "TorchLeanExamples/Models/Sequence/CharGPT.lean"}[`CharGPT.lean`]:
 
 ```
 -- Keep discrete token tensors at the data boundary and
 -- floating-point logits at the prediction
 -- boundary.
-let trainStep ← module.dataStep <|
+let trainStep ← module.packStep <|
   optim.adamW { lr := train.training.lr }
 let evaluateLoss ← module.dataLossEvaluator evalDef
 let predict ← module.indexedPredictor model
+trainStep Pack.nil (Pack.pair inputTokens targetTokens)
 ```
 
 `inputTokens` and `targetTokens` keep their discrete element type, while the returned loss and
 logits use `α`. `dataLossEvaluator` creates a reusable evaluator when repeated loss measurements
 should share the trained state. These functions hide the heterogeneous runtime context and its
-session lifecycle. `TensorPack` is the typed internal representation of differently shaped
-parameters and graph inputs, but normal indexed-model code doesn't construct or deconstruct it.
+session lifecycle. `TensorPack` is the typed representation of differently shaped tensors: the
+step takes its inputs and data as packs, built with `Pack.nil`, `Pack.singleton` and `Pack.pair`,
+while the loss evaluator and the predictor take plain tensors.
 
 The distinction between `α` and `β` is computational as well as notational. A token chooses a row
 of an embedding table. That row contains floating-point parameters that can receive gradients,
@@ -599,7 +603,7 @@ same story with one buffer instead of two, and decoupled weight decay
 
 TorchLean also provides SGD, momentum SGD, AdamW, AdaGrad, RMSProp, Adadelta, and Muon-related
 module-level runtime configuration. Muon requires an explicit orthogonalization backend and is
-not one of the opaque `optim.Optimizer` constructors accepted by every high-level trainer path.
+not one of the opaque `optim.Config` constructors accepted by every high-level trainer path.
 Their state and laws remain optimizer-specific.
 
 # Update Counts And Gradient Accumulation
@@ -671,7 +675,7 @@ def tfBatchedModel :
     nn.linear 8 1 (batchShape := [5])
   ]
 
-def tfBatchedData : Trainer.Dataset [5, 2] [5, 1] :=
+def tfBatchedData : Data.Dataset [5, 2] [5, 1] :=
   Data.batch 5 tfData (shuffle := true) (seed := 2026)
 ```
 
@@ -682,7 +686,7 @@ Training it is the same call, and the summary tells us that the batch axis cost 
 -- batched training run starts.
 #eval show IO Unit from do
   let trainer := Trainer.create tfBatchedModel
-    { objective := mse
+    { objective := .mse
       optimizer := optim.adam { lr := 0.03 }
       seed := 2026 }
   trainer.printSummary "batched model"
@@ -750,34 +754,29 @@ the matching architecture.
 # Device Selection And Backend Profiles
 
 Programmatically, `Trainer.Config` extends `Trainer.RunConfig`, so the device can be set in the
-same record as the objective and seed. `withDevice` (inherited from `Session.Config`) checks the
-device against the table of maintained backend profiles and returns the checked `Session.Config` or
-the reason, and `{ run with toConfig := checked }` puts an accepted one back into the run:
+same record as the objective and seed. Its `backend` field (inherited from `Session.Config`)
+selects the maintained backend profile of a device, and the run's device is that profile's:
 
 ```lean (name := tfDevices)
--- Profile lookup returns either an accepted configuration
--- or the reason no profile was found.
+-- Selecting a device picks its maintained profile, and
+-- nothing runs until a session opens.
 #eval show IO Unit from do
   let run : Trainer.RunConfig :=
     { optimizer := optim.adam { lr := 0.03 } }
   for device in [Backend.Device.cpu, .cuda] do
-    match run.withDevice device with
-    | .ok checked =>
-        let onDevice : Trainer.RunConfig :=
-          { run with toConfig := checked }
-        IO.println s!"{onDevice.device.cliName}: accepted"
-    | .error message =>
-        IO.println s!"{device.cliName}: {message}"
+    let onDevice : Trainer.RunConfig :=
+      { run with backend := .maintained device }
+    let profile := onDevice.effectiveBackendProfile
+    IO.println s!"{onDevice.device.cliName}: {profile.name}"
 ```
 
 ```leanOutput tfDevices (whitespace := lax)
-cpu: accepted
-cuda: accepted
+cpu: checked_cpu
+cuda: libtorch_cuda
 ```
 
-Even the CPU-only guide build accepts `cuda` at this stage. `withDevice` checks whether a
-maintained profile exists, and opening a session later checks whether the binary can execute it.
-CUDA execution also requires a binary linked with the native runtime:
+Even the CPU-only guide build selects `cuda` at this stage. Opening a session later checks whether
+the binary can execute it. CUDA execution also requires a binary linked with the native runtime:
 
 ```terminal
 # The CUDA request needs a native-runtime build; the report
@@ -871,20 +870,23 @@ You can also write the same file after the fact with `trained.save` and read it 
 Loading through `Trainer.load` instead produces a result whose `steps` is zero and whose two losses
 are both the mean loss of the restored parameters on the supplied data, as printed above.
 
-This is a *model-state* checkpoint, not a complete training snapshot. The eager CUDA runtime can
-save Adam or AdamW moments and step counters separately with `Checkpoint.Optimizer.save`, then
-restore them with `Checkpoint.Optimizer.load`. That binary file records the optimizer kind, the
-moment-defining hyperparameters, every parameter shape, the `requiresGrad` mask, and the eager
-session's random counter. Loading rejects a different optimizer configuration or parameter schema
-instead of silently attaching moments to the wrong model. Integer metadata and float32 payloads are
-encoded little-endian, and a save is written to a fresh sibling file before it replaces the
-destination. Its format is version
-5.
+This is a *model-state* checkpoint, not a complete training snapshot. A session writes the
+complete one with `saveRun` and continues from it with `loadRun`: the parameters, the optimizer
+state of every optimizer, on the host or on the GPU, the random counter and the step count.
+`loadRun` refuses a run saved with other settings, in another scalar or with a model of another
+identity (`nn.Sequential.identity`, the operations its forward issues in training and in evaluation
+mode, its constants as the run's scalar holds them), such as one with the same parameters and
+another activation. The
+eager CUDA runtime can also save the optimizer state a GPU holds by itself with
+`Checkpoint.Optimizer.save`, and restore it with `Checkpoint.Optimizer.load`. Both write blocks:
+numbers and byte strings whose encoding decodes back by theorem
+(`Checkpoint.Blocks.decode_encode`). Loading rejects a different parameter schema or Adam
+configuration instead of silently attaching moments to the wrong model, and a save is written
+to a fresh sibling file before it replaces the destination.
 
 Even that optimizer file isn't a complete training snapshot. Replaying the next batch also needs
-the loader or stream position and any external generator state. The eager dropout counter is saved
-when the caller supplies it, but a file saved without it loads with a warning and can't reproduce
-stochastic continuation. Interpreting the result also needs the model, preprocessing, arithmetic
+the loader or stream position and any external generator state. The eager dropout counter is
+always in the file. Interpreting the result also needs the model, preprocessing, arithmetic
 semantics, backend profile, and device. A model-state checkpoint remains appropriate for inference
 or a fresh optimizer run. Pairing it with native optimizer state resumes more of an Adam
 trajectory, but only the state that those two files contain.
@@ -935,6 +937,7 @@ Session.steps
 Session.predict
 Session.loss
 Session.eval
+Session.bind
 Session.state
 Session.save
 Session.load
@@ -951,7 +954,7 @@ loss as a host `Float`. Evaluation over a `Data.SampleStream` uses
 
 `trainer.train` itself opens a session, loops over `step`, and calls `finish`. Writing that loop
 gives us access to the live parameters between updates, with the same model and autograd semantics.
-`finish` packages them as the usual `Trainer.Result`.
+`finish` packages them as the usual `Trainer.TrainedModel`.
 
 Loading into an existing session has a different lifecycle from constructing a restored result.
 `Session.load` replaces the model parameters and buffers but keeps that session's optimizer history
@@ -981,14 +984,14 @@ abbrev TrainingScalar :=
 def tfWideStep : IO (Option Rat) := do
   let model := nn.build 0 (nn.linear 1 1)
   let trainer := Trainer.create model
-    { objective := mse
+    { objective := .mse
       optimizer := optim.sgd { lr := 0.0625 } }
   let a : TrainingScalar :=
     Rat.cast (1 + 1 / (2 ^ 100 : Nat) : Rat)
   let state : TensorPack TrainingScalar
       (nn.Sequential.stateShapes model) := .fill a
-  let session ← trainer.openTyped
-    (α := TrainingScalar) (initialState? := some state)
+  let session ← trainer.open (.cpu TrainingScalar)
+    (initialState? := some state)
   let input : Tensor TrainingScalar [1] := [2]
   let sample : Sample.Supervised TrainingScalar [1] [1] :=
     { input, target := Tensor.zeros [1] }
@@ -1022,14 +1025,14 @@ session doesn't supply a verifier or a CUDA provider.
 
 ## Learning-Rate Schedules
 
-`Trainer.Scheduler.Config` provides constant rates, step and exponential decay, linear warm-up,
+`Trainer.Schedule` provides constant rates, step and exponential decay, linear warm-up,
 cosine decay, cyclic triangles, one-cycle schedules, and warm-up followed by cosine decay. Here
 a step schedule halves a rate of `0.1` after every three completed optimizer updates:
 
 ```lean (name := tfDecay)
 -- Index the schedule by completed updates, including zero
 -- before the first update.
-def tfDecay := Trainer.Scheduler.Config.step 0.1 3 0.5
+def tfDecay := Trainer.Schedule.step 0.1 3 0.5
 
 #eval (List.range 10).map
   tfDecay.rate
@@ -1112,7 +1115,7 @@ of `0.0001`, four warm-up updates and twelve total, the whole curve fits on one 
 -- Include the endpoint at index twelve to show where cosine
 -- decay reaches its floor.
 def tfWarmup :=
-  Trainer.Scheduler.Config.warmupCosine 0.001 0.0001 4 12
+  Trainer.Schedule.warmupCosine 0.001 0.0001 4 12
 
 #eval (List.range 13).map
   tfWarmup.rate
@@ -1137,7 +1140,7 @@ function with larger counts:
 -- Sample both warm-up and decay indices. Six-decimal
 -- printing can hide the smallest rates.
 def tfPretraining :=
-  Trainer.Scheduler.Config.warmupCosine
+  Trainer.Schedule.warmupCosine
     0.0006 0.00006 2000 162761
 
 #eval [0, 1, 1000, 2000, 100000, 162761].map
@@ -1151,7 +1154,7 @@ def tfPretraining :=
 At six decimals the first entry looks like zero, but it is $`3\times10^{-7}`, and the second is
 $`6\times10^{-7}`. Halfway through warm-up the rate is half the peak, at update 2000 it is the peak
 `0.0006`, and at the final update it is the floor `0.00006`. At and after `totalSteps`,
-`Config.rate` returns the floor exactly. The scheduler changes optimizer state only. It doesn't
+`Schedule.rate` returns the floor exactly. The scheduler changes optimizer state only. It doesn't
 depend on a particular model, loss, dataset, or device. If the requested warm-up is longer than the
 run, TorchLean clamps it to `totalSteps`.
 
@@ -1260,7 +1263,7 @@ Keep the model, seed, dataset, and step count fixed and change only the optimize
 -- same number of updates.
 def tfSgdTrainer : Trainer [2] [1] :=
   Trainer.create tfModel
-    { objective := mse
+    { objective := .mse
       optimizer := optim.sgd { lr := 0.03 }
       seed := 2026 }
 

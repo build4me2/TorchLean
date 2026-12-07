@@ -2,16 +2,42 @@
 title: JAX Computations and Lean Proofs
 ---
 
-I wanted to take a model someone had already written in JAX and use Lean to ask a question
-about it. Maybe we want to know if an attention implementation computes the formula in a
-paper, or what happens to the predictions when we lower the precision. I'd like to do that
-without rewriting the model or asking anyone to switch backends.
+I've been thinking about how we can bring Lean closer to the code people already
+write for machine learning. If we have a model in JAX or PyTorch, can we keep that
+code and prove something about its computations without writing the model again
+in Lean? That's what we're working toward with TorchLean's intermediate
+representation (IR). The idea is to capture the tensor operations from the original code and
+translate the supported ones into our IR. Then we can work with their Lean definitions,
+reuse mathlib and our tensor lemmas, and bring in FloatLib when rounding matters.
+We need to keep the shapes, axes, constants and precision choices along the way.
+Otherwise, we could end up proving something about a different computation.
 
-TorchLean reads the supported operations in a traced Jaxpr into its tensor IR, keeping the
-axes, constants, and precision choices. We can inspect the graph, run it with FloatLib
-arithmetic, and use Lean to prove properties of its semantics. The JAX program still runs on
-its usual backend. Connecting a proof about the imported graph to that run requires a faithful
-translation and a model of the backend arithmetic.
+Thinking about the future, I'd love to be able to take an attention implementation
+and ask whether it computes the formula we intended, or take a normalization layer
+and prove which transformations leave its output unchanged. We could also study
+what changes when we train or run a model at a lower precision. The model would
+still run with its usual backend; we'd use Lean to work through these questions
+about the imported computation.
+
+We're still building the IR and its importers. Today we accept supported Jaxpr,
+StableHLO modules and captured PyTorch graphs, check them, and run reference computations.
+A StableHLO module comes in the same way whichever of JAX, TensorFlow or PyTorch wrote it
+(see [From StableHLO](#from-stablehlo)). Some graphs also have Lean proofs, including the
+permutation theorem below. Importing a graph does not itself prove the translation faithful
+or verify the kernels that JAX or PyTorch executes. The numerical issues we found were in our
+translation and reference paths. For example, replacing division with multiplication by a
+rounded reciprocal can change the answer. We corrected the JAX division path; the [PyTorch
+import notes](https://github.com/lean-dojo/TorchLean/blob/main/docs/PYTORCH.md) describe where
+capture still differs from eager PyTorch. These examples have not identified a bug in JAX or
+XLA.
+
+For an ML engineer considering lower precision, this gives us a way to
+inspect where a captured model rounds its values and run that calculation in
+Lean. We can measure accuracy on test data, then state a separate mathematical
+property of the imported computation. The MNIST example below starts with that
+familiar train-and-evaluate workflow.
+
+Let's start with a JAX function we might already have in a project:
 
 ```python
 import jax.numpy as jnp
@@ -20,9 +46,12 @@ def sum_squares(x):
     return jnp.sum(x * x)
 ```
 
-Reordering a real vector leaves its sum of squares unchanged. We'll prove that for every
-permutation of the imported graph's inputs. Then we'll bring in a two-layer network and a
-trained MNIST classifier to see what changing precision does to the predictions.
+Reordering the entries should not change the sum of their squares. We can test a few
+permutations in Python, but here we'll state that property for every real vector and
+every permutation, and prove it about the graph's Lean semantics.
+
+We'll start small so we can follow the whole computation. After that, we'll bring
+in a two-layer JAX network, including its weights and biases, through the same IR.
 
 ## Use the JAX function directly
 
@@ -154,7 +183,7 @@ b2 = jnp.zeros((output_width,), dtype=dtype)
 
 report = torchlean.verify(
     mlp, x, w1, b1, w2, b2, frontend="jax",
-    checks=("structure", "types", "compare"),
+    checks=("types", "compare"),
 )
 print(report["ok"])
 print(report["checks"])
@@ -162,7 +191,7 @@ print(report["checks"])
 
 The divisions above prepare the example tensors before capture. The network
 function itself uses matrix multiplication, addition and ReLU. We checked this
-five-input example: the graph passed its structure and type checks, and the
+five-input example: the graph passed its type checks, and the
 reference output matched JAX's complete binary64 words for these arguments.
 The result has shape `[batch, output_width]`, here `[3, 2]`.
 
@@ -208,15 +237,15 @@ checkpoint in all three formats and measures accuracy on the test set.
 
 For replay, the script captures the first test image and the learned
 parameters for each format, then calls `torchlean.verify` on each artifact with
-`checks=("structure", "types", "execute")`. Those checks inspect the captured
+`checks=("types", "execute")`. Those checks inspect the captured
 graph and run Lean's reference computation for that input. They do not prove the
 training procedure correct or bound the accuracy loss from changing precision.
 
 The output directory contains the checkpoint in `weights.npz` and the accuracies
 and run details in `summary.json`. For bfloat16, `bfloat16.json` keeps the capture
-and its input words, `bfloat16-checks.json` holds the structure, type and execution
-report, and `bfloat16-compare.json` holds the bitwise comparison. The other formats
-use the same naming pattern. The capture also records the JAX execution platform
+and its input words, `bfloat16-checks.json` holds the type and execution report,
+and `bfloat16-compare.json` holds the bitwise comparison. The other formats use
+the same naming pattern. The capture also records the JAX execution platform
 and jaxlib version.
 Use `--image-index 42` to capture a different test image with the same training
 settings. `--width`, `--batch`, `--epochs`, `--seed` and `--rate` control the
@@ -261,7 +290,7 @@ the measured distance must be below half the margin, or the decision is reported
 as inconclusive.
 
 These proofs concern the recorded output vectors; they do not re-execute the graphs.
-`TorchLean.Capture.checkError_sound` shows that a check which replays both
+`TorchLean.Capture.checkErrorBound_sound` shows that a check which replays both
 programs bounds their actual outputs. A closed proof of that check for this network
 would need the kernel to evaluate the typed run over all the embedded parameter
 words, which is impractical at this size. This is still a concrete-input result, not
@@ -279,7 +308,7 @@ same trained checkpoint across its row:
 | Float16 | 9,354 | 9,353 | 9,352 |
 | Bfloat16 | 9,351 | 9,351 | 9,351 |
 
-All nine captures passed the structure, type and execution checks on the first
+All nine captures passed the type and execution checks on the first
 test image, whose label is 7. Both JAX and Lean predicted 7 in every case. All
 float16 and bfloat16 sample comparisons matched exactly; all three float32
 comparisons detected different output bits. For the bfloat16-trained checkpoint,
@@ -349,7 +378,7 @@ arithmetic:
 | Computation | What we checked |
 | --- | --- |
 | Two-layer MLP | Matrix products, bias broadcasting and ReLU; the binary64 output matched JAX's complete words. The five-input network above also passed an exact-word comparison. |
-| Batched contraction | Batch and contraction axes were retained in the IR contraction operator; the supplied batched outputs were compared. |
+| Batched contraction | Batch and contraction axes were retained in the IR contraction operator; the supplied batched outputs agreed. |
 | `jax.grad(sum_squares)` | JAX's generated gradient program entered the IR and its sample output agreed. This did not prove the derivative rule. |
 | Reshape, transpose, broadcast and concatenation | The imported shapes and sample tensor entries agreed after the transformations. |
 | Several returned tensors | Every designated output was checked in the captured order. |
@@ -380,7 +409,7 @@ in JAX's order, because a correctly rounded power can differ from that product i
 the last bit.
 
 XLA's compiled CPU code does not always keep that meaning. It can multiply by the
-rounded reciprocal of a broadcast divisor, giving different words from the IEEE
+rounded reciprocal of a broadcast divisor, so its `x / 3.0` can differ from the IEEE
 quotient. It also flushes subnormal values to zero,
 approximates the reciprocal square root, and under `jax.jit` rewrites some divisions
 and constant powers. The adapter does not copy these rewrites; it records whether the
@@ -388,7 +417,7 @@ function is one `jax.jit` call. A comparison that finds different words fails. T
 checker then runs the program again as XLA computes it, and only if that run reproduces
 the reference does the failure list the documented behaviour it is consistent with. A
 wrong operand order next to the division by `3.0` lists nothing. The
-[IR guide](https://github.com/lean-dojo/TorchLean/blob/main/TorchLean/NN/IR/README.md#frontend-lowering)
+[IR guide](https://github.com/lean-dojo/TorchLean/blob/main/docs/IR.md#differences-from-xla-cpu-execution)
 lists what we measured.
 
 Precision labels also need executable meaning. We changed a multiplication's
@@ -398,9 +427,10 @@ float64 → float32 → float64 round trip, the input `16777217` became `1677721
 The outputs agreed with JAX, and the typed run reported `inexact = true`.
 So both implementations agreed, even though the conversion lost the final digit.
 
-Square root needs an explicit policy too. JAX's root imports as `Op.sqrt` with the `.raw` policy,
-including its behavior on negative inputs and signed zero. A guarded root is a different
-operation; agreement on a positive capture sample would not justify substituting it.
+Square root needs similar care. JAX's raw square root and the IR's guarded square
+root behave differently for negative inputs and signed zero. JAX's root imports as
+`Op.sqrt` at `.unclamped`, the raw one, and a positive capture sample cannot justify
+replacing it with the guarded root for other inputs.
 
 These are findings about our import and reference-execution paths. We have not
 identified them as bugs in JAX or XLA. For a network, such details matter before
@@ -457,35 +487,37 @@ automatically produce such a bound for the MLP comparison above.
 
 ## Which computations can we import?
 
-The adapter (`torchlean.jaxpr`) imports 167 of the 219 `lax` primitives of JAX 0.11.1 and rejects
-the others by name. It handles static tensor computations built from supported
+The adapter (`torchlean.jaxpr`) handles tensor computations built from supported
 elementwise arithmetic and elementary functions, explicit broadcasting, reshape,
 transpose, concatenation, sums, and `dot_general` contractions. Floating-point contractions
 record their batch and contracted axis pairs in the IR contraction operator.
 Supported `jit` and custom-JVP wrappers are inlined using their
 forward bodies; this does not verify their custom derivative rules.
-Nondefault dot precision and algorithm choices are rejected: with them FP32 inputs and outputs
-can use BF16 or TF32 multiplication internally, which the IR's FP32 matrix product does not.
+Nondefault dot precision and algorithm choices are rejected for now, except `HIGHEST` on binary32
+or binary64 operands, which asks for their own format. FP32 inputs and outputs can still use BF16
+or TF32 multiplication internally; we must represent that choice before accepting it, rather than
+silently turning it into an ordinary FP32 matrix product.
 
-Close over parameter tensors or pass them as runtime arguments to `torchlean.verify`.
-Each argument keeps its own shape and dtype; the returned tensors may also have different shapes and
-dtypes. The artifact records tensor argument order, including tensor leaves in built-in lists,
-tuples and dictionaries. The low-level `torchlean.jaxpr.export` interface takes flat tensor
-arguments. `cond`, `scan`, and `while` can preserve structured control flow in the IR.
-The [branches and loops example](../verify/#branches-and-loops) runs a loop whose trip
-count depends on a tensor input. `gather`, `scatter`, and their relatives become registered
-operators at runtime indices. Effects and primitives without a lowering are refused by name. `div`,
-`pow`, `neg`, `rsqrt` and `erf` import as IR pointwise operators, so JAX's mean and LayerNorm
-expansions import; integer division rounds toward zero, as `lax.div` does. In binary16 and bfloat16,
-`pow`, `rsqrt` and `erf` are computed in binary32 and rounded once, as XLA's CPU backend computes
-them. A conversion imports as one cast, which rounds the exact value once; XLA's CPU backend rounds
-an integer or binary64 value converted to binary16 or bfloat16 twice, through binary32, so the two
-can differ near a rounding boundary. `integer_pow` imports as XLA's multiplication schedule. The
-reference target has no binary error function, so a graph using `erf` passes its structure and type
-checks but does not execute. JAX's exact GELU uses `erfc`, which imports as `Op.special`, the real
-function; no binary format executes it, so such a graph does not execute either. Square root
-imports as IEEE's root at every operand, `Op.sqrt` at `.raw`. JAX's softmax expansion imports with
-its `reduce_max` and its non-finite constants, which keep only their exact element words.
+Close over parameter tensors or pass them as runtime arguments to `torchlean.verify`. Each argument
+keeps its own shape and dtype; the returned tensors may also have different shapes and dtypes. The
+artifact records the argument order, including the tensor leaves of built-in lists, tuples and
+dictionaries, while the low-level `torchlean.jaxpr.export` takes flat tensor arguments. `cond`,
+`scan` and `while` keep their structure in the IR, and the
+[branches and loops example]({{ '/examples/verify/#branches-and-loops' | relative_url }})
+runs a loop whose trip count depends on a tensor input. `gather`, `scatter` and their relatives
+become registered operators at runtime indices. Effects and primitives without a lowering are
+rejected by name. `div`, `pow`, `neg`, `rsqrt` and `erf` import as IR pointwise operators, so JAX's
+mean and LayerNorm expansions import; integer division rounds toward zero, as `lax.div` does. In
+binary16 and bfloat16, `pow`, `rsqrt` and `erf` are computed in binary32 and rounded once, as XLA's
+CPU backend computes them. A conversion imports as one cast, which rounds the exact value once;
+XLA's CPU backend rounds an integer or binary64 value converted to binary16 or bfloat16 twice,
+through binary32, so the two can differ near a rounding boundary. `integer_pow` imports as XLA's
+multiplication schedule. The reference target has no binary error function, so a graph using `erf`
+passes its type checks but does not execute. JAX's exact GELU uses `erfc`, which imports as
+`Op.special`, the real function; no binary format executes it, so such a graph does not execute
+either. Square root imports as IEEE's root at every operand, `Op.sqrt` at `.unclamped`. JAX's
+softmax expansion imports with its `reduce_max` and its non-finite constants, which keep only their
+exact element words.
 
 ### Linear algebra
 
@@ -498,21 +530,23 @@ import jax.numpy as jnp
 import torchlean
 
 a = jnp.array([[4., 2.], [2., 2.]], dtype=jnp.float32)
-report = torchlean.verify(lax.linalg.cholesky, a, checks=("structure", "types", "compare"))
+report = torchlean.verify(lax.linalg.cholesky, a, checks=("types", "compare"))
 print(report["ok"])  # True
 ```
 
 Here the lower-triangular factor has rows $[2,0]$ and $[1,1]$. The importer also has
 programs for triangular solves, Cholesky updates, Householder products and applications,
-LU pivot permutations, and tridiagonal solves. Each has its own dtype and input
-restrictions in the [IR linear-algebra reference](https://github.com/lean-dojo/TorchLean/blob/main/TorchLean/NN/IR/README.md#jax-reductions-and-linear-algebra).
+LU pivot permutations, tridiagonal solves, and the QR, LU, SVD, symmetric and general eigenvalue,
+Schur, Hessenberg and tridiagonal factorizations. Each has its own dtype and input
+restrictions in the [IR linear-algebra reference](https://github.com/lean-dojo/TorchLean/blob/main/docs/IR.md#jax-reductions-and-linear-algebra).
 
 On the proof side, we can specify what it means for an output to be a QR, LU, SVD,
 eigenvalue, Schur, Hessenberg, or tridiagonal decomposition. For example, the real
 Schur existence theorem gives an orthogonal $Q$ and a quasi-triangular $T$ with
 $A = QTQ^\top$. These relations give us statements to prove about a factorization.
 Connecting a JAX import or the output of a native routine to its relation requires
-a separate correctness proof. See [the factorization specifications](https://github.com/lean-dojo/TorchLean/blob/main/TorchLean/Tensor/Factorization/Decomposition.lean)
+a separate correctness proof. See
+[the factorization specifications](https://github.com/lean-dojo/TorchLean/blob/main/TorchLean/Tensor/Factorization/Decomposition.lean)
 and [the real Schur theorem](https://github.com/lean-dojo/TorchLean/blob/main/TorchLean/Tensor/Factorization/RealSchur.lean).
 
 ## Mixed precision
@@ -526,7 +560,7 @@ def mixed_square(x):
 
 report = torchlean.verify(
     mixed_square, jnp.array([1.25, 2.5], dtype=jnp.float64), frontend="jax",
-    checks=("structure", "types", "compare"),
+    checks=("types", "compare"),
 )
 ```
 
@@ -574,7 +608,8 @@ Contractions instead accumulate in binary32 and round the result to the format. 
 operations, including division and the elementary functions, also use binary32, which holds every
 float8 value, before rounding to the format. For the 20 elementary functions, such as
 `exp`, `log` and `tanh`, a test checks at every word of each format that this gives the exact
-value rounded once; no theorem proves it. Operations such as `atan2` and `pow` use binary64 before rounding.
+value rounded once; no theorem proves it. Operations such as `atan2` and `pow` use binary64
+before rounding.
 
 `TorchLean.IR.Binary.cast_value` proves that the binary cast returns FloatLib's specified
 directed conversion, including exceptional encodings. It does not verify XLA's
@@ -596,17 +631,76 @@ last axis. FFTs, complex products, and elementary functions such as `log` and `s
 that representation. For the complex elementary functions, FloatLib supplies the configured
 binary implementation. Under the rounding theorems' premises, each component is the corresponding
 principal value rounded once. The derivative certificates concern the smooth domains of the exact
-functions. See [complex import and rounding](https://github.com/lean-dojo/TorchLean/blob/main/TorchLean/NN/IR/README.md#complex-values).
+functions. See [complex import and rounding](https://github.com/lean-dojo/TorchLean/blob/main/docs/IR.md#complex-values).
 
 The importer also accepts the special functions of `lax`, `rng_uniform` with TorchLean's generator,
-and `top_k`.
-The special functions (`Op.special`) are specified
-over the reals only: no binary format executes them, and their derivative certificate holds for
-`igamma` and `igammac` where both arguments are positive, for `zeta` where `s > 1` and `q > 0`, and
-for `betainc` where `a` and `b` are positive and `x ∈ (0, 1)`.
+and `top_k`. The special functions (`Op.special`) are specified over the reals only: no binary
+format executes them, and their derivative certificate holds for `igamma` and `igammac` where both
+arguments are positive, for `zeta` where `s > 1` and `q > 0`, and for `betainc` where `a` and `b`
+are positive and `x ∈ (0, 1)`.
 
 The proofs on this page concern the accepted graph's Lean semantics. The Python
 translation and the link to XLA execution remain outside those proofs.
+
+## From StableHLO
+
+What about a program that never was a Jaxpr? JAX, TensorFlow and PyTorch (through torch_xla) all
+write StableHLO, so a module in that format gets us in from all three. Here is the function
+`main` that `jax.jit(sum_squares).lower(x).as_text()` writes at a binary32 vector of length 4,
+with its values renamed and without the enclosing `module` and the attributes.
+`torchlean.stablehlo` imports it, and `capture` keeps the arguments and the outputs that a run of
+the module gave:
+
+```python
+import numpy as np
+import torchlean
+from torchlean import stablehlo
+
+module = """
+func.func @main(%x: tensor<4xf32>) -> tensor<f32> {
+  %squares = stablehlo.multiply %x, %x : tensor<4xf32>
+  %zero = stablehlo.constant dense<0.0> : tensor<f32>
+  %sum = stablehlo.reduce(%squares init: %zero) applies stablehlo.add across dimensions = [0]
+      : (tensor<4xf32>, tensor<f32>) -> tensor<f32>
+  return %sum : tensor<f32>
+}
+"""
+x = np.arange(1, 5, dtype=np.float32)
+document = stablehlo.capture(module, x, outputs=[np.float32(30)])
+report = torchlean.verify(document, checks=("types", "compare"))
+print(report["ok"])
+```
+
+```text
+True
+```
+
+The module can be MLIR text, as here, or bytecode, plain or a portable artifact. We checked fifteen
+small modules from the three producers (JAX 0.12.1, TensorFlow 2.22 and PyTorch 2.8 through
+torch_xla 2.8), recorded with their arguments and the producer's outputs: each is imported, run in
+Lean and compared word for word. One catch is that the importer parses with JAX's MLIR bindings,
+so JAX has to be installed even when TensorFlow or PyTorch wrote the module.
+
+Each operation runs as the `jax.lax` calls that the spec describes, and the Jaxpr importer reads
+the trace, so both routes share one table of operators. An operation the IR has no operator for is
+refused by name. On CPU, JAX lowers `lax.linalg.cholesky` to a LAPACK call, which the module does
+not contain:
+
+```text
+StableHLO import: stablehlo.custom_call @lapack_spotrf_ffi: it calls code outside the module
+```
+
+The spec leaves the order of a reduction to the backend. The IR runs `reduce` as its left fold,
+with the init value once, and a theorem about the imported program is about that fold. So what
+does that tell us about the backend's sum? TorchLean's error bound of an ordered sum holds in
+every order that covers the init value and each entry once (a tree's order is
+`Tensor.ReduceOrder.ofTree`), in an IEEE format whose addition is correctly rounded, as long as
+the sum computed in that order is finite. A finite exact sum doesn't guarantee that for every
+order, and the bound's constant grows with the tree's depth. So we can state the bound of a sum
+at the tree the backend actually used, which `TorchLean.Reveal` can record. The
+[package README](https://github.com/lean-dojo/TorchLean/blob/main/python/README.md#stablehlo)
+lists every operation of the spec with the IR operators it becomes or the reason it is refused,
+and the commands that get a module out of each producer.
 
 ## What the IR covers
 

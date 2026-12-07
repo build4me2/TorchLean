@@ -64,7 +64,7 @@ def embedding {num dim : Nat} (weight : Tensor α [num, dim]) {t : Shape}
 `dY` whose index names it, in row-major order of `indices`. -/
 def embeddingBackward [Add α] [Zero α] {num dim : Nat} {t : Shape}
     (indices : Tensor (Fin num) t) (dY : Tensor α (t ++ [dim])) : Tensor α [num, dim] :=
-  scatter .sum (full [num, dim] 0) (Shape.selectDims [num, dim] ⟨0, Nat.zero_lt_two⟩)
+  scatter (.reduce .sum) (full [num, dim] 0) (Shape.selectDims [num, dim] ⟨0, Nat.zero_lt_two⟩)
     (map (fun i => some fun k => Fin.cast (congrArg (Shape.extent _)
       (Shape.get_selectDims [num, dim] ⟨0, Nat.zero_lt_two⟩ k).symm) i) indices) dY
 

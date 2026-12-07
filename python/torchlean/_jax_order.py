@@ -201,8 +201,8 @@ class OrderImport:
 
     def top_k(self, name: str, operand: int, params: dict[str, Any], shapes: list[list[int]],
               index: DType) -> list[int]:
-        """``lax.top_k`` and ``approx_top_k``: the IR's stable ``topk`` for the values and
-        ``Op.topk``'s second output for the indices, in the primitive's index dtype.
+        """``lax.top_k`` and ``approx_top_k``: one step of the IR's stable ``Op.topk``, whose
+        first output is the values and whose second the indices, in the primitive's index dtype.
 
         Equal entries keep their input order, which is the order ``lax.top_k`` documents for
         ``is_stable`` (``is_stable=False`` leaves it open). XLA's CPU code ranks in IEEE
@@ -275,12 +275,12 @@ class OrderImport:
             return [reversed_(self.slice(keys, starts, stop, steps)), indices]
         if k > 0:
             operand = self.decided(operand, axis, mixed_zeros=not approximate)
-        values = self.node("topk", [operand], shapes[0], dtype=scalar, dim=axis, k=k,
-                           largest=largest)
-        indices = self.registered("topk", [{"shape": source}, {"nat": axis}, {"nat": k},
-                                           {"bool": largest}], [operand], shapes[1], scalar,
-                                  output=1, dtype=index)
-        return [values, indices]
+        # One `Op.topk` step: the values are its result 0, and the indices its result 1 in the
+        # index dtype.
+        values = self.registered("topk", [{"shape": source}, {"nat": axis}, {"nat": k},
+                                          {"bool": largest}], [operand], shapes[0], scalar,
+                                 dtype=scalar)
+        return [values, self.node("result", [values], shapes[1], dtype=index, output=1)]
 
     def decided(self, x: int, axis: int, mixed_zeros: bool = True) -> int:
         """``x``, or a read at index 1 of a one-entry tensor, whose range check fails at execution,

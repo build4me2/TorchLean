@@ -51,7 +51,7 @@ payload passes `Payload.check`. -/
 theorem load_ok {document : Json} {flow : IR.Flow (IR.Program × IR.Program.Payload .reference)}
     {fuel : Nat} (h : load document = .ok (flow, fuel)) :
     ∀ b ∈ flow.blocks, b.1.check .reference = .ok () ∧ b.2.check b.1 = .ok () := by
-  obtain ⟨_, -, h⟩ := IR.bind_eq_ok.1 h
+  obtain ⟨_, -, h⟩ := Except.bind_eq_ok_iff.1 h
   exact (IR.loadFlow_ok h).1
 
 end TorchLean.JAX

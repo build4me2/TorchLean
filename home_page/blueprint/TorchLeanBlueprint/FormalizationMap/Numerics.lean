@@ -30,8 +30,8 @@ open FloatLib.Floats.Formats.BinaryInterchange (Model FloatFormat)
 
 The numerical chain begins with a bit-level operation and ends with its mathematical meaning. For
 binary32, the executable format includes signed zeros, infinities, and NaNs; finite values then
-connect to the rounded-real `FP32` model. Scalar bounds carry the resulting error through a tensor
-operation or a graph.
+connect to the rounded reals `Rounded .binary32`. Scalar bounds carry the resulting error through a
+tensor operation or a graph.
 
 :::group "generic_numerics"
 Generic formats, rounding, and quantization.
@@ -96,10 +96,10 @@ multiplying by the positive scale from {uses "affine_quantizer"}[the quantizer].
 Proof-oriented and executable accounts of IEEE 754 binary32.
 :::
 
-:::definition "rounded_real_fp32" (parent := "binary32_semantics") (lean := "TorchLean.FP32")
-`FP32` specializes {uses "representable_float_grid"}[the generic format theory] to a proof-oriented
-nearest-even model over real values. It leaves out NaNs, infinities, and the upper exponent cutoff,
-so claims about those cases belong to FloatLib binary32.
+:::definition "rounded_real_fp32" (parent := "binary32_semantics") (lean := "TorchLean.Rounded")
+`Rounded format` specializes {uses "representable_float_grid"}[the generic format theory] to a
+proof-oriented nearest-even model over real values. It leaves out NaNs, infinities, and the upper
+exponent cutoff, so claims about those cases belong to FloatLib binary32.
 :::
 
 :::theorem "fp32_rounding_accuracy" (parent := "binary32_semantics") (lean := "FloatLib.Floats.Formats.BinaryInterchange.Model.abs_roundAt_sub_le")
@@ -161,7 +161,7 @@ verification claim). This differs from the finite refinement theorem, whose conc
 decoded result with rounded-real arithmetic and therefore needs its finite-path premise.
 :::
 
-:::theorem "correctly_rounded_inverse_trigonometric" (parent := "binary32_semantics") (lean := "TorchLean.InverseTrigonometric.toReal_atan")
+:::theorem "correctly_rounded_inverse_trigonometric" (parent := "binary32_semantics") (lean := "TorchLean.ConfiguredBinary.InverseTrigonometric.toReal_atan")
 In every IEEE format, TorchLean's `atan` of a finite input is finite and is the nearest-even
 rounding of the real arctangent. `toReal_asin`, `toReal_acos` and `toReal_atan2` state the same for
 the inverse sine and cosine on $`[-1,1]` and for the principal argument. These functions form the
@@ -179,7 +179,7 @@ in magnitude (below the overflow threshold of every IEEE format), its rounding i
 Operator bounds composed across programs.
 :::
 
-:::theorem "compositional_forward_approximation" (parent := "runtime_error_bounds") (lean := "TorchLean.FwdGraph.eval_approx")
+:::theorem "compositional_forward_approximation" (parent := "runtime_error_bounds") (lean := "TorchLean.RuntimeApprox.eval_approx")
 Local approximation contracts over {uses "shape_indexed_tensors"}[typed tensors] compose through
 forward graph evaluation.
 :::
@@ -189,7 +189,7 @@ Forward graph induction carries every local contract through
 {uses "shape_indexed_tensors"}[the stored typed context].
 :::
 
-:::theorem "compositional_reverse_approximation" (parent := "runtime_error_bounds") (lean := "TorchLean.RevGraph.backprop_approx")
+:::theorem "compositional_reverse_approximation" (parent := "runtime_error_bounds") (lean := "TorchLean.RuntimeApprox.backprop_approx")
 Given approximate inputs and cotangent seeds, local forward and backward contracts compose into an
 approximation bound for every gradient produced by reverse graph evaluation.
 :::
@@ -210,8 +210,8 @@ least `η`, and the approximate denominator is within $`\mathtt{epsy} < \eta` of
 up to the bound: the numerator error divided by the effective margin $`\eta - \mathtt{epsy}`, the
 denominator error times $`|\mathtt{xhat}| + \mathtt{epsx}` divided by the squared margin, and half
 an ULP of the quotient $`\mathtt{xhat} / \mathtt{yhat}` under {uses "generic_grid_rounding"}[grid
-rounding]. `NF.approx_div_of_pos_lb` proves the bound, and the sigmoid, softmax and attention
-bounds are built on top of it.
+rounding]. `NF.approx_div_of_denominatorError_lt_lowerBound` proves the bound, and the sigmoid,
+softmax and attention bounds are built on top of it.
 :::
 
 :::theorem "nf_sigmoid_bound_regression" (parent := "runtime_error_bounds") (lean := "TorchLean.NF.reciprocalSigmoidBoundScalar_le_one")
@@ -233,7 +233,7 @@ Each of the three terms of {uses "nf_positive_division_bound"}[the division boun
 against the hypotheses, and the estimates are summed.
 :::
 
-:::definition "numerical_optimizer_contract" (parent := "runtime_error_bounds") (lean := "TorchLean.OptimizerContract")
+:::definition "numerical_optimizer_contract" (parent := "runtime_error_bounds") (lean := "TorchLean.optim.Contract")
 `OptimizerContract` packages specification and runtime optimizer states, their approximation
 relation, an update bound, any domain checks, and the theorem that one update respects the bound.
 :::
@@ -255,7 +255,7 @@ training, the application chooses the tensor at that context index, so the gradi
 the parameter value that receives the update.
 :::
 
-:::theorem "online_softmax_real_value" (parent := "runtime_error_bounds") (lean := "TorchLean.Tensor.attention_online_eq")
+:::theorem "online_softmax_real_value" (parent := "runtime_error_bounds") (lean := "TorchLean.Tensor.scaledDotProductAttention_online_eq")
 Over the reals, attention by FlashAttention's online schedule (one pass over blocks of keys with a
 running maximum and a rescaled normalizer) equals attention by the two-pass schedule, for every
 block size, mask, scale and multiplier. `Tensor.softmax_online_eq` states the same for softmax at
@@ -267,7 +267,7 @@ After any prefix of blocks with running maximum $`M`, the state holds the normal
 weighted sum shifted by $`M`, so the rescalings cancel and the quotient is the softmax average.
 :::
 
-:::theorem "online_softmax_rounding" (parent := "runtime_error_bounds") (lean := "TorchLean.OnlineSoftmax.onlineAverage_error")
+:::theorem "online_softmax_rounding" (parent := "runtime_error_bounds") (lean := "TorchLean.Softmax.Online.onlineAverage_error")
 For one query, in every IEEE format, for every partition of the keys into blocks of at most $`B`
 keys and with gradual underflow, the computed online softmax average is finite and within an
 explicit bound of the exact average, given finite inputs, bounded scores and values, and range
@@ -281,7 +281,7 @@ The roundings of the shifts against the running maximum add up to $`u(M-s)`, bec
 only grows.
 :::
 
-:::theorem "transformer_block_rounding" (parent := "runtime_error_bounds") (lean := "TorchLean.TransformerBlock.Arithmetic.sqrt_sum_sq_block_sub_le")
+:::theorem "transformer_block_rounding" (parent := "runtime_error_bounds") (lean := "TorchLean.Roundoff.TransformerBlock.Arithmetic.sqrt_sum_sq_block_sub_le")
 For every arithmetic whose operations, products, stores, sums, exponential and activation meet
 mixed-error contracts, each token of a pre-normalization transformer block evaluated in that
 arithmetic is within an explicit Euclidean distance of the exact block, given bounds on the exact
@@ -296,9 +296,11 @@ $`\ell^1` for softmax scores that move by at most $`t`.
 :::
 
 :::definition "checked_numerical_certificate" (parent := "runtime_error_bounds") (lean := "TorchLean.NumericalCertificate.Checked")
-A checked numerical certificate retains the submitted artifact together with the
-canonical source ranges, node-range trace, accepted kernel plan, and proofs that the recomputed
-trace and audit match the artifact. Real-valued enclosure is a separate theorem.
+A checked numerical certificate retains the backend profile, the graph and the submitted artifact
+together with the canonical source ranges, node-range trace and accepted kernel plan, the equations
+that reconstruct each of them from the profile, the graph and the artifact's source assumptions,
+and proofs that the artifact names the profile and that the recomputed trace and audit match it.
+Real-valued enclosure is a separate theorem.
 
 This distinction separates consistency of submitted data from mathematical soundness of the range
 transfer. Reconstructing the same interval twice proves agreement with the range transfers, but
@@ -313,10 +315,10 @@ each real node value lies in its checked interval.
 :::
 
 :::theorem "checked_numerical_execution" (parent := "runtime_error_bounds") (lean := "TorchLean.NumericalCertificate.CheckedExecution.errorTrace")
-A checked IEEE replay plus a separately supplied
-{uses "proved_real_enclosure_trace"}[real-execution enclosure] for the same
+A checked IEEE replay, which keeps its payload, inputs and run equation, plus a separately
+supplied {uses "proved_real_enclosure_trace"}[real-execution enclosure] for the same
 {uses "checked_numerical_certificate"}[certificate] yields a graph-wide pointwise error trace whose
-budget at each node is the width of its checked interval.
+budget at each node is the width of its checked interval, whatever the two runs' inputs are.
 :::
 
 :::proof "checked_numerical_execution"

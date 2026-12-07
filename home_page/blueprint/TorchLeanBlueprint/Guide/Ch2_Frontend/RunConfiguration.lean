@@ -5,7 +5,7 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
+import TorchLean.Tensor.Operations
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -37,7 +37,7 @@ import TorchLean.Verify.Trainer
 
 open Verso.Genre Manual
 open Verso.Genre.Manual.InlineLean
-open TorchLean Arithmetic Backend.Device Trainer.Objective
+open TorchLean Arithmetic Backend.Device
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 
 /-! Guide page: the runtime configuration and flags of a model run. -/
@@ -107,7 +107,7 @@ TorchLean.Arithmetic.complex : Arithmetic
 
 Of these three constructors, the supervised trainer accepts two. As the errors below show, the
 lower dispatcher can execute complex binary32, but the supervised interface exchanges real data and
-results. Complex training instead uses a hand-written real loss with `autograd.complex.grad`,
+results. Complex training instead uses a hand-written real loss with `autograd.Complex.grad`,
 followed by `nn.sgdStep` on complex state. You can see this separate path in the
 `complex_regression` command, which preserves both components in predictions and checkpoints.
 
@@ -130,21 +130,21 @@ TorchLean.Backend.Device.cuda : Backend.Device
 Both have maintained runtime profiles, `checked_cpu` and `libtorch_cuda`. A CPU-only build still
 names `cuda`, so naming a device doesn't mean an executable provider is linked for it.
 
-`withDevice` checks for a maintained profile before execution. `validateForExecution` also checks
-whether the linked binary can provide the requested runtime:
+A configuration's `backend` selects the maintained profile of a device or a profile the caller
+supplies, and the configuration's device is that profile's. `validateForExecution` checks whether
+the linked binary can provide the requested runtime:
 
 ```lean (name := runValidate)
--- Pure profile lookup and effectful execution validation
+-- Pure profile selection and effectful execution validation
 -- answer different questions.
-#check @Session.Config.withDevice
+#check @Session.Config.effectiveBackendProfile
 
 #check @Session.Config.validateForExecution
 ```
 
 ```leanOutput runValidate (whitespace := lax)
-Session.Config.withDevice : Session.Config →
-  Backend.Device →
-  Except String Session.Config
+@Session.Config.effectiveBackendProfile :
+  Session.Config → optParam Bool true → Backend.Profile
 ```
 
 ```leanOutput runValidate (whitespace := lax)
@@ -152,32 +152,32 @@ Session.Config.validateForExecution :
   Session.Config → IO Unit
 ```
 
-Because the first returns `Except String Config`, its failure is a value that you can inspect
-without running anything. Checking both devices takes a few lines:
+The first is a pure function, so the profile a configuration selects can be inspected without
+running anything. Checking both devices takes a few lines:
 
 ```lean (name := runProfiles)
--- Check maintained defaults without requiring the named
+-- Inspect maintained defaults without requiring the named
 -- devices to be present.
 #eval do
   let devices : List Backend.Device :=
     [.cpu, .cuda]
   devices.forM fun d => do
-    let name := d.cliName
-    match Session.Config.withDevice {} d with
-    | .ok _ => IO.println s!"{name}: maintained profile"
-    | .error msg => IO.println s!"{name}: {msg}"
+    let config : Session.Config :=
+      { backend := .maintained d }
+    IO.println s!"{d.cliName}: \
+      {config.effectiveBackendProfile.name}"
 ```
 
 ```leanOutput runProfiles (whitespace := lax)
-cpu: maintained profile
-cuda: maintained profile
+cpu: checked_cpu
+cuda: libtorch_cuda
 ```
 
 A custom backend needs both a profile describing admissible kernels and runtime implementations
 that execute them. Supplying capsule metadata alone doesn't implement a provider.
 
-With an `Except String Config` result, a caller can handle a missing profile before entering `IO`,
-and execution validation then checks the linked runtime and device availability. Beyond these
+Selecting a profile cannot fail, and execution validation then checks the linked runtime, the
+profile's implementation table for its device and device availability. Beyond these
 checks, individual operations have their own shape, layout, arithmetic, and gradient requirements.
 
 # Runtime Flags
@@ -262,18 +262,19 @@ capsule of that operator, and the session records it with the implementation the
 on the CPU, the operator's rule in `Op.rule?`, which supplies its value and its local VJP. A
 capsule bundles a provider, a trust level, a VJP owner, and a numerical policy, and
 `--show-backend` prints each capsule name the first time the session selects it. Here is the
-entry for addition, wrapped to fit the page (in the terminal each of these is a single line):
+entry for the affine layer, wrapped to fit the page (in the terminal each of these is a single
+line):
 
 ```
-  add: reference.add provider=reference trust=checked
-    vjp=torchlean-tape reduction=n/a
-    shape: shape safety for add; guarded at runtime by
+  linear: reference.linear provider=reference trust=checked
+    vjp=torchlean-tape reduction=fixed-left
+    shape: shape safety for linear; guarded at runtime by
       portable runtime shape checks
-    layout: canonical-tensor layout compatibility for add;
+    layout: canonical-tensor layout compatibility for linear;
       guarded at runtime by typed tensor layout
-    value: add forward refines its TorchLean semantics;
+    value: linear forward refines its TorchLean semantics;
       uses canonical definition TorchLean.Op.rule? directly
-    vjp: add torchlean-tape VJP refines its TorchLean
+    vjp: linear torchlean-tape VJP refines its TorchLean
       semantics; uses canonical definition TorchLean.Op.rule? directly
 ```
 
@@ -282,9 +283,10 @@ runtime guards and two cite the canonical definition that the CPU tape runs. The
 identify the declared evidence for the selected capsule, but they don't assert a theorem.
 {ref "verification"}[Verification And Certificates] develops the proof interfaces.
 
-Our twenty-step CPU run selects seven capsules. Each entry's first word is the operator's tag, its
-constructor name in `TorchLean.Op`, so the loss reads `mseLoss` while its capsule is named
-`reference.mse_loss`. Tabulating the first line of each entry:
+Our twenty-step CPU run selects three capsules. Each entry's first word is the operator's tag, its
+constructor name in `TorchLean.Op`, and a reference capsule is named after it: each `nn.linear` of
+the model records one `linear` operator, and the loss is `mseLoss`. Tabulating the first line of
+each entry:
 
 :::table +header
 *
@@ -293,30 +295,10 @@ constructor name in `TorchLean.Op`, so the loss reads `mseLoss` while its capsul
   * VJP owner
   * Reduction policy
 *
-  * `reshape`
-  * `reference.reshape`
-  * `torchlean-tape`
-  * `n/a`
-*
-  * `permute`
-  * `reference.permute`
-  * `torchlean-tape`
-  * `n/a`
-*
-  * `matmul`
-  * `reference.matmul`
+  * `linear`
+  * `reference.linear`
   * `torchlean-tape`
   * `fixed-left`
-*
-  * `broadcast`
-  * `reference.broadcast`
-  * `torchlean-tape`
-  * `n/a`
-*
-  * `add`
-  * `reference.add`
-  * `torchlean-tape`
-  * `n/a`
 *
   * `relu`
   * `reference.relu`
@@ -324,7 +306,7 @@ constructor name in `TorchLean.Op`, so the loss reads `mseLoss` while its capsul
   * `n/a`
 *
   * `mseLoss`
-  * `reference.mse_loss`
+  * `reference.mseLoss`
   * `torchlean-tape`
   * `fixed-left`
 :::
@@ -362,7 +344,7 @@ A fourth observation is the held-out prediction. Its target is `0.2`, and its tr
 `0.369533`. A lower training loss doesn't make that particular prediction exact. Keeping it
 separate makes the log useful even when individual update losses fluctuate.
 
-These seven capsule kinds describe the operations needed by the model and loss, and they aren't a
+These three capsule kinds describe the operations needed by the model and loss, and they aren't a
 count of kernel launches or arithmetic instructions. Repeated operations may choose the same
 capsule, and a report with no new entries during prediction doesn't mean prediction performed no
 work. It means that report contains no additional selections to display for that session.
@@ -387,9 +369,11 @@ def runTarget (x : Tensor Float [2]) : Tensor Float [1] :=
   [rise - fall + 0.2]
 
 def runInputs : Tensor Float [25, 2] :=
-  Data.Synthetic.squareGrid (-1.0) 1.0 5
+  let axis : Tensor Float [5] :=
+    Tensor.linspace (-1.0) 1.0 5
+  Tensor.cartesianProd [5, 5] (axis, axis, ())
 
-def runData : Trainer.Dataset [2] [1] :=
+def runData : Data.Dataset [2] [1] :=
   Data.fromTensors runInputs
     (Tensor.mapLeading [25] runTarget runInputs)
 
@@ -400,10 +384,10 @@ def runPoint : Tensor Float [2] := [0.25, -0.75]
 def trainerOn (arithmetic : Arithmetic)
     (device : Backend.Device) : Trainer [2] [1] :=
   Trainer.create runModel
-    { objective := mse
+    { objective := .mse
       optimizer := optim.adam { lr := 0.03 }
       arithmetic := arithmetic
-      device := device
+      backend := .maintained device
       seed := 2026 }
 ```
 
@@ -436,30 +420,10 @@ table:
   * CUDA capsule
   * CUDA reduction policy
 *
-  * `reshape`
-  * `reference.reshape`
-  * `libtorch.reshape`
-  * `n/a`
-*
-  * `permute`
-  * `reference.permute`
-  * `libtorch.permute`
-  * `n/a`
-*
-  * `matmul`
-  * `reference.matmul`
-  * `libtorch.matmul`
+  * `linear`
+  * `reference.linear`
+  * `libtorch.linear`
   * `implementation-defined`
-*
-  * `broadcast`
-  * `reference.broadcast`
-  * `libtorch.broadcast`
-  * `n/a`
-*
-  * `add`
-  * `reference.add`
-  * `libtorch.add`
-  * `n/a`
 *
   * `relu`
   * `reference.relu`
@@ -467,7 +431,7 @@ table:
   * `n/a`
 *
   * `mseLoss`
-  * `reference.mse_loss`
+  * `reference.mseLoss`
   * `libtorch.mse_loss`
   * `implementation-defined`
 :::
@@ -477,9 +441,9 @@ for each tested operation, and operations without one record a LibTorch trust bo
 guards move to CUDA FFI size and rank checks at the Lean and native boundary. The default GPU
 profile admits those external implementation assumptions, but the strict checked profile doesn't.
 
-Local VJP ownership depends on the operation. ReLU and broadcast use `backend-vjp`: their
-derivatives call native backward primitives. Matmul, addition, MSE, reshape, and permutation retain
-`torchlean-tape`: Lean composes their derivatives from LibTorch numerical operations. In both cases
+Local VJP ownership depends on the operation. ReLU uses `backend-vjp`: its derivative calls a
+native backward primitive. The affine layer and MSE retain `torchlean-tape`: Lean composes their
+derivatives from LibTorch numerical operations. In both cases
 TorchLean records and traverses the tape, with LibTorch autograd recording disabled. For numerical
 comparison, the two reducing operations move from `fixed-left` to `implementation-defined`.
 
@@ -528,7 +492,7 @@ arithmetic a compiler actually emits {Informal.citep boldo2015}[]. FloatLib supp
 format and arithmetic used here. For higher precision, select a valid FloatLib binary format in
 typed CPU tensors and graphs, because the trainer flag shown above remains fixed to binary32.
 
-For typed training, `trainer.openTyped (α := α)` keeps inputs, state, predictions, and losses in
+For typed training, `trainer.open (.cpu α)` keeps inputs, state, predictions, and losses in
 the chosen scalar type on CPU. It rejects GPU devices and custom backend profiles. Supply
 `initialState?` when the parameters need precision beyond the seeded `Float` initializers, because
 converting those initializers into a wider format doesn't add precision. Even in typed training,
@@ -581,8 +545,9 @@ Agreement on one model, one seed, and one dataset is a test result. A differenti
 hardware instruction and a bit-level implementation can expose rounding, tie, or sign errors
 exercised by its inputs and assertions. It says nothing about inputs we didn't try.
 {ref "floats"}[Floating Point Semantics] tells the theorem-side story: there the proof-oriented
-`FP32` model and exact `Real` appear in statements, not in `IO`, and the finite and no-overflow
-bridge from `FP32` to FloatLib binary32 is stated. `FP32` rounds reals at binary32 precision with
+`Rounded .binary32` model and exact `Real` appear in statements, not in `IO`, and the finite and
+no-overflow bridge between `Rounded .binary32` and FloatLib binary32 is stated. `Rounded .binary32`
+rounds reals at binary32 precision with
 gradual underflow, and it doesn't model overflow, NaN, infinity, or signed zero, which is why the
 bridge has hypotheses.
 
@@ -608,20 +573,20 @@ Matching the public input type alone does not establish matching internal arithm
 -- the optimizer settings.
 def runCpu : Trainer.RunConfig :=
   { arithmetic := native
-    device := cpu
+    backend := .maintained cpu
     optimizer := optim.adam { lr := 0.03 } }
 
 def runIeeeCpu : Trainer.RunConfig :=
   { runCpu with arithmetic := ieee }
 
 def runCuda : Trainer.RunConfig :=
-  { runCpu with device := cuda }
+  { runCpu with backend := .maintained cuda }
 
 /-- Bind a run configuration to an objective and a seed. -/
 def trainerFromRun (run : Trainer.RunConfig) :
     Trainer [2] [1] :=
   Trainer.create runModel
-    { run with objective := mse, seed := 2026 }
+    { run with objective := .mse, seed := 2026 }
 
 #eval do
   let runs := [runCpu, runIeeeCpu, runCuda]
@@ -638,8 +603,8 @@ cuda native
 
 Record update syntax makes `runIeeeCpu` and `runCuda` each differ from `runCpu` in exactly one
 field. `RunConfig` extends `Session.Config` with the optimizer and arithmetic, and `Trainer.Config`
-extends `RunConfig` with the objective, so one record update such as
-`{ run with objective := mse, seed := 2026 }` produces a full `Trainer.Config`. That lets you reuse
+extends `RunConfig` with the target and the objective, so one record update such as
+`{ run with objective := .mse, seed := 2026 }` produces a full `Trainer.Config`. That lets you reuse
 one runtime configuration across several objectives. `run.toConfig` is the `Session.Config` that
 the session layer actually validates, which is the value that `validateForExecution` inspects.
 
@@ -647,9 +612,8 @@ Record updates go the other way too: `{ runtime with optimizer := ... }` starts 
 a `Session.Config` parsed from the command line. A sweep therefore declares the model once, keeps
 one base `RunConfig`, and derives each cell of the sweep from it.
 
-Constructing `runCuda` doesn't open CUDA. These labels print only the device and arithmetic fields
-of each record and omit optimizer settings and provider overrides. Save those fields too when
-comparing runs.
+Constructing `runCuda` doesn't open CUDA. These labels print only the device and arithmetic of each
+record and omit optimizer settings and supplied profiles. Save those fields too when comparing runs.
 
 # Graph Lowering And Direct Execution
 
@@ -687,7 +651,7 @@ model-facing view of that same type, and its `forward` splits the leaves back in
 talking about the first that keeps the parameters and the input apart.
 
 `nn.TypedGraphModel` is an `abbrev`, so it is transparent to dot
-notation. Writing `g.forward state input` resolves to the raw `TypedGraph.WithData.forward`, which
+notation. Writing `g.forward state input` resolves to the raw `TypedGraph.forward`, which
 wants one `TensorPack` over the concatenated leaves and the unit data `()`, and rejects the two
 arguments. Call the model-facing wrappers by name, as below.
 
@@ -705,7 +669,7 @@ arguments. Call the model-facing wrappers by name, as below.
     nn.TypedGraphModel.vjp g state runPoint [1.0]
   IO.println s!"input gradient = {inputGradient}"
   IO.println s!"parameter shapes = {shapes}"
-  let zero : TensorPack Float shapes := .zero
+  let zero : TensorPack Float shapes := .fill 0
   let jvp := nn.TypedGraphModel.jvp g state zero runPoint
   let d0 := jvp [1.0, 0.0]
   let d1 := jvp [0.0, 1.0]
@@ -744,12 +708,12 @@ despite the similar printed initial prediction.
 
 # Device And Provider Profiles
 
-Ordinary code selects a device and lets TorchLean resolve the maintained profile for it. Advanced
-code can select a complete profile with `withBackendProfile`, choosing provider preference,
-assurance policy, VJP ownership, target availability, and implementation tables together. Calling
-`withDevice` afterwards clears that override, which is deliberate: a device name and a hand-built
-profile are two ways to answer the same question, and the last answer wins rather than silently
-merging.
+Ordinary code selects a device, `backend := .maintained cuda`, and runs the maintained profile for
+it. Advanced code supplies a complete profile, `backend := .supplied profile`, choosing provider
+preference, assurance policy, VJP ownership, target availability and implementation tables
+together, and the run's device is the one that profile's policy names. A device name and a
+hand-built profile are two answers to the same question, so a configuration holds exactly one of
+them.
 
 {ref "backend-selection"}[Backend Selection] follows an operation request through provider
 selection, contract checks, and the implementation that runs it.
@@ -781,7 +745,7 @@ APIs also provide explicit mode setters:
 :::
 
 `trainer.train` uses the training path for updates and the evaluation path for the losses it
-reports, for the summary prediction, and for later calls to `Trainer.Result.predict`. Mode is
+reports, for the summary prediction, and for later calls to `Trainer.TrainedModel.predict`. Mode is
 independent of device and execution choice: a CUDA session switches mode without changing the model
 architecture or the provider profile.
 
@@ -805,7 +769,7 @@ def runDropoutModel (p : Float) :
 
 def runDropoutTrainer (p : Float) : Trainer [2] [1] :=
   Trainer.create (runDropoutModel p)
-    { objective := mse
+    { objective := .mse
       optimizer := optim.adam { lr := 0.03 }
       seed := 2026 }
 
@@ -830,8 +794,8 @@ p = 0.000000
   gap * 1e9 = -57.220459
 p = 0.500000
   evaluation mode 0.360462
-  training mode   0.495756
-  gap * 1e9 = 135293566.733599
+  training mode   0.451462
+  gap * 1e9 = 90999656.468630
 ```
 
 Read the gaps, not the printed losses. At `p = 0.0` the layer is the identity in both modes and the
@@ -845,11 +809,14 @@ while the `p = 0` result is a useful control, not a universal bound on floating 
 discrepancies.
 
 Repeating the `p = 0.5` measurement in freshly opened sessions gives the same result for this seed:
-the builder derives the dropout layer's seed from the model build seed. This demonstrates seeded
-reproducibility, but it doesn't establish independence of masks across calls. `Session.save` saves
-model state, but not the optimizer history, loader position, or random stream needed for exact
-training resume. At a lower level, `Checkpoint.Optimizer.save` separately supports backend-owned
-CUDA Adam/AdamW state and its eager random counter.
+the builder derives the dropout layer's seed from the model build seed, and in a training step each
+sample draws its mask from a stream of its own, keyed by that seed, the step and the sample's
+position in the batch. This demonstrates seeded reproducibility, but it doesn't establish
+independence of masks across calls. `Session.save` saves model state, but not the optimizer
+history, loader position, or random stream needed for exact
+training resume; `Session.saveRun` and `Session.loadRun` save and restore all of these but the
+loader position. At a lower level, `Checkpoint.Optimizer.save` writes the optimizer state a GPU
+holds and the eager random counter.
 
 Compare PyTorch, where the same distinction exists but is carried by a mutable attribute
 {Informal.citep pytorch2019}[]:
@@ -1023,7 +990,7 @@ when the session opens:
 #eval do
   try
     let trainer := Trainer.create runModel
-      { objective := mse, arithmetic := complex,
+      { objective := .mse, arithmetic := complex,
         seed := 2026 }
     let _ ← trainer.train runData
       { steps := 1, logEvery := 0 }

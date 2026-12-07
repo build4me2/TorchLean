@@ -36,7 +36,7 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 namespace TorchLean.UniversalApproximation
 
-open _root_.TorchLean.Tensor
+open TorchLean.Tensor
 
 noncomputable section
 

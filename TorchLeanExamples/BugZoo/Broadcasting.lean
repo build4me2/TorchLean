@@ -6,14 +6,9 @@ Authors: TorchLean Team
 
 module
 
-public meta import TorchLean.Tensor.Einops.Elab.Einsum
-public meta import TorchLean.Tensor.Einops.Elab.Pack
-public meta import TorchLean.Tensor.Literal
-public meta import TorchLean.Tensor.Einops.Elab.Transform
-public meta import TorchLean.Tensor.Tactic.Einops.Report
 public import TorchLean.Tensor.Literal
-public import TorchLean.Tensor.Operations
 public import TorchLean.Tensor.Tactic.Init
+public import TorchLean.Tensor.Movement
 
 /-!
 # BugZoo: shape and broadcasting boundaries
@@ -67,7 +62,8 @@ evidence.
 
 @[expose] public section
 
-namespace TorchLean.Examples.BugZoo.Broadcasting
+namespace TorchLeanExamples.BugZoo.Broadcasting
+open TorchLean
 
 /--
 Evidence that a length-3 vector broadcasts across the outer dimension of a `2 × 3` matrix.
@@ -83,7 +79,7 @@ theorem row_broadcast : Shape.CanBroadcastTo [3] [2, 3] :=
 theorem unstack_broadcast_row {α : Type} [Storage α] {n m : Nat} (x : Tensor α [m])
     (h : Shape.CanBroadcastTo [m] [n, m]) (i : Fin n) :
     Tensor.unstack (Tensor.broadcast x [n, m] h.dims h.broadcastDims) i = x := by
-  apply Tensor.Rep.ext
+  apply Tensor.ext
   intro c
   simp only [Tensor.unstack_apply]
   rw [Tensor.broadcast_apply]
@@ -134,4 +130,4 @@ theorem broadcast_square_rows {α : Type} [Storage α] [Inhabited α]
   ⟨unstack_broadcast_row x square_broadcast ⟨0, by decide⟩,
     unstack_broadcast_row x square_broadcast ⟨1, by decide⟩⟩
 
-end TorchLean.Examples.BugZoo.Broadcasting
+end TorchLeanExamples.BugZoo.Broadcasting

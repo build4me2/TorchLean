@@ -51,9 +51,9 @@ abbrev ChapterBinary32 :=
 
 Change those two parameters and you select a wider or custom format through the same arithmetic
 interface. Whichever type you select can also be the element type of TorchLean's typed CPU tensors
-and model graphs. LibTorch providers use native binary32 or binary64. Custom scalar functions can
-also use configured binary arithmetic on CUDA, while unsupported carriers retain their precision on
-CPU.
+and model graphs. LibTorch providers use native binary32, binary64, binary16 or bfloat16. Custom
+scalar functions can also use configured binary arithmetic on CUDA, while unsupported carriers
+retain their precision on CPU.
 
 For the scalar examples, FloatLib is all we need, and TorchLean imports its definitions and proofs
 directly. Its dependency declaration pins FloatLib 4.1.0 by its tag `v4.1.0`, whose commit the
@@ -594,44 +594,45 @@ how that operand was constructed. That distinction is useful for proofs that sta
 real inputs: the first conversion can incur error even if every later operation is applied to
 representable values.
 
-# `FP32`: The Binary32-Precision Rounded-Real Specialization
+# `Rounded`: The Rounded-Real Specialization Of A Binary Format
 
-`FP32` is the specialization
+`Rounded format` is the specialization
 
 ```lean
 -- The abbreviation fixes the radix, format, and
 -- tie-breaking rule.
-example : FP32 =
-    NF binaryRadix (Model.fexpOf FloatFormat.binary32)
+example (format : FloatFormat) : Rounded format =
+    NF binaryRadix (Model.fexpOf format)
       nearestEven := rfl
 ```
 
 Here `nearestEven` breaks ties toward an even significand. Because the abbreviation is transparent,
 a proof can move between the two spellings without a coercion.
 
-That specialization is the right model for a theorem whose intended reading is "perform this real
-operation and round it at binary32 precision with gradual underflow." Its exponent policy has no
+At `FloatFormat.binary32` that specialization is the right model for a theorem whose intended
+reading is "perform this real operation and round it at binary32 precision with gradual
+underflow." Its exponent policy has no
 upper cutoff, so it isn't the finite set of IEEE bit patterns. The generic functions
 `Model.roundAt`, `Model.ulpAt`, and `Model.halfUlpAt` expose the rounder, local spacing, and
 half-ULP scale over `ℝ`, and each takes the chosen `FloatFormat` as its first argument.
 
-That separation is deliberate. `FP32` omits:
+That separation is deliberate. `Rounded format` omits:
 
 - NaN and positive or negative infinity
 - signed zero and NaN payloads
 - overflow to infinity
 - IEEE exception flags
 
-That makes `FP32` the convenient layer for ordinary forward-error analysis. A theorem about a linear
-layer can compare the exact dot product with a sequence of rounded operations without splitting
-every line into finite, infinite, and NaN cases. When exceptional values matter, we move down one
-level to FloatLib binary32.
+That makes `Rounded format` the convenient layer for ordinary forward-error analysis. A theorem
+about a linear layer can compare the exact dot product with a sequence of rounded operations without
+splitting every line into finite, infinite, and NaN cases. When exceptional values matter, we move
+down one level to FloatLib binary32.
 
 # Domain Hypotheses For Total Operations
 
-`NF` and `FP32` use Lean's total real operations internally. So real division by zero and square
-root or logarithm outside their usual analytical domains don't produce IEEE exceptions, and the
-rounded-real format has no upper exponent bound that models overflow to infinity. These choices
+`NF` and `Rounded format` use Lean's total real operations internally. So real division by zero and
+square root or logarithm outside their usual analytical domains don't produce IEEE exceptions, and
+the rounded-real format has no upper exponent bound that models overflow to infinity. These choices
 keep algebraic definitions total, but they don't turn invalid-domain calculations into faithful
 IEEE executions.
 
@@ -725,10 +726,10 @@ function approximation. Configured transcendental functions are an explicit opt-
 `TorchLean.NN.Sequential.Execution` connects configured scalars to typed CPU tensors and model
 graphs. That path retains the selected type through parameters, forward values, and JVPs or VJPs.
 `nn.sgdStep` also accepts a learning rate and state gradient in that type, allowing an explicit SGD
-loop for models without buffer-update hooks. Frozen state remains unchanged, while a model that
+loop for models without buffer effects. Frozen state remains unchanged, while a model that
 needs running-statistics updates (such as BatchNorm) is rejected by this entrypoint. The tensor
 chapter constructs typed state directly. A supervised loop can use the same state with
-`trainer.openTyped (α := α) (initialState? := some state)`. That CPU session retains `α` through
+`trainer.open (.cpu α) (initialState? := some state)`. That CPU session retains `α` through
 samples, predictions, losses, and exact model-state checkpoints. Its finished result captures a
 snapshot independent of later session updates. The {ref "training-from-scratch"}[training chapter]
 checks one such update against an exact rational. Seeded initialization still begins with stored
@@ -840,6 +841,7 @@ For $`0` divided by $`+0`, the rule returns the canonical NaN and raises `invali
 `2139095040` is `0x7f800000` (positive infinity), and `2143289344` is `0x7fc00000` (the canonical
 quiet NaN). Both statuses are derived from the same exact dyadic or rational intermediate used by
 the arithmetic operation, and no host floating-point instruction is called to guess the flag.
+`IEEE754.one_div_zero_status` proves the flags of $`1 / +0` in binary32 by kernel evaluation.
 
 Transcendental functions require different treatment because IEEE 754 doesn't prescribe one
 correctly rounded bit pattern for every elementary function. FloatLib supplies explicit
@@ -849,7 +851,8 @@ and `expMul`, which TorchLean's configured `Context` uses. TorchLean adds correc
 ({src "TorchLean/Tensor/ConfiguredBinary/InverseTrigonometric.lean"}[the inverse
 trigonometric functions]): exact comparisons with rational boundaries decide the rounding, with no
 floating-point approximation, and the special values follow C99 Annex F. They form the
-`InverseTrig` capability of every configured format. `InverseTrigonometric.toReal_atan` and its
+`InverseTrig` capability of every configured format.
+    `ConfiguredBinary.InverseTrigonometric.toReal_atan` and its
 companions prove the rounding at finite inputs in the domain. `roundoff` has no numerical rule for
 these functions, so `#roundoff_coverage` records their routes as unsupported. The rounding theorems
 cover these Lean definitions, not a native `libm`, `libdevice`, or LibTorch implementation.
@@ -1063,9 +1066,9 @@ First, the ideal real expression is
 $$`z = 1 + 2^{-25}`.
 
 Nothing is lost in $`\mathbb R`. Second, $`\operatorname{round}_{32}(z)=1`, justified by the
-binary32 format and nearest-even rounding theory. Third, constructing `FP32` operands and adding
-them applies that same `Model.roundAt FloatFormat.binary32` policy to the exact sum. Fourth,
-FloatLib addition runs the
+binary32 format and nearest-even rounding theory. Third, constructing `Rounded .binary32` operands
+and adding them applies that same `Model.roundAt FloatFormat.binary32` policy to the exact sum.
+Fourth, FloatLib addition runs the
 bit-level algorithm and returns `0x3f800000`.
 
 The bridge theorem supplies the nontrivial connection:
@@ -1086,7 +1089,7 @@ Here's how the representations line up:
 -- execution agreement statement.
 exact real expression
   -> generic format and rounding theorem
-  -> FP32 finite specialization
+  -> Rounded .binary32 finite specialization
   -> FloatLib configured bit-level operation
   <-> Lean Float32.Model
   -> Lean CPU runtime or LibTorch CUDA execution
@@ -1183,9 +1186,12 @@ example {a b : ExecFloat.Binary 8 23}
       (Model.toReal (ExecFloat.Binary.toModel a) +
         Model.toReal (ExecFloat.Binary.toModel b)) =
       Model.toReal (ExecFloat.Binary.toModel a) :=
-  (IEEE754.round_add_eq_left_of_absorbs
+  (IEEE754.roundAt_add_eq_left_of_isAddAbsorbed
     hfin habs :)
 ```
+
+At $`1 + 2^{-149}` both hypotheses are decided, which gives
+`IEEE754.roundAt_one_add_min_subnormal`.
 
 FloatLib's `Formats.BinaryInterchange.Analysis.Sterbenz` supplies both the rounded-real and
 executable Sterbenz theorems, and its executable proof uses FloatLib's subtraction specification
@@ -1233,16 +1239,17 @@ reduction-tree statements remain necessary for the corresponding tensor and back
 exact-accumulation theorem can't be substituted for their local rounding premises.
 
 `TorchLean.Verify.Floats.IEEE754.Reductions` evaluates FloatLib `ReductionTree` schedules with the
-executable operations of a configured IEEE format. Its `IEEE754.evalSum_enclosure_depth` rests
-on FloatLib's `Model.ReductionTree.abs_toReal_eval_sub_sum_le_depth`, in the depth of the tree,
-and `IEEE754.SumResult.enclosure` and `IEEE754.DotResult.enclosure` weaken it to the number of
-additions. The FloatLib theorem applies `abs_eval_sub_exact_le_depth`, whose premise is local to the
-tree: each of its rounded additions $`x+y` errs by at most $`u(|x|+|y|)`. Finite evaluation at every
-leaf and internal node gives that premise with the format's unit roundoff, $`2^{-24}` for binary32,
-subnormal sums included. No relative bound on rounding arbitrary reals is assumed. Binary32 has none
-with $`u=2^{-24}`, because subnormal results need an absolute error term. The dot-product enclosure
-bounds accumulation error relative to the exact sum of already-rounded products. Bounding the
-earlier product errors is a separate step.
+executable operations of a configured IEEE format. Its `IEEE754.evalSum_enclosure_depth` rests on
+FloatLib's `Model.ReductionTree.abs_toReal_eval_sub_sum_le_depth`, in the depth of the tree, and
+`IEEE754.SumResult.enclosure` weakens it to the number of additions. The FloatLib theorem applies
+`abs_eval_sub_exact_le_depth`, whose premise is local to the tree: each of its rounded additions
+$`x+y` errs by at most $`u(|x|+|y|)`. Finite evaluation at every leaf and internal node gives that
+premise with the format's unit roundoff, $`2^{-24}` for binary32, subnormal sums included. No
+relative bound on rounding arbitrary reals is assumed. Binary32 has none with $`u=2^{-24}`, because
+subnormal results need an absolute error term. A dot product is the same schedule with the leaf map
+`IEEE754.mulLeaf`, the executable product of an operand pair, so its enclosure bounds accumulation
+error relative to the exact sum of already-rounded products. `IEEE754.SumResult.enclosure_of_leaf`
+adds the product errors, given as hypotheses on the leaves.
 
 Affine quantization also uses the generic rounding layer. A `RealAffineQuantizer` has a positive
 scale $`s`, zero point $`z`, and integer code bounds. Encoding divides by the scale, rounds to an
@@ -1337,7 +1344,7 @@ Use the smallest layer that states the claim accurately:
   * `NF`
 *
   * The binary32-precision rounded-real error
-  * `FP32`
+  * `Rounded .binary32`
 *
   * Which bits and IEEE exceptional cases result
   * `ExecFloat.Binary` with the chosen format
@@ -1353,9 +1360,9 @@ Use the smallest layer that states the claim accurately:
 :::
 
 When a numerical argument gets stuck, the table helps too. If a theorem is cluttered with NaN cases
-while the algorithm assumes a finite path, move up to `FP32`. If a proof needs the sign of zero or
-an exception flag, use the configured bit-level operations. If two GPU runs disagree, inspect
-reduction and contraction policy before blaming the real-valued model.
+while the algorithm assumes a finite path, move up to `Rounded .binary32`. If a proof needs the sign
+of zero or an exception flag, use the configured bit-level operations. If two GPU runs disagree,
+inspect reduction and contraction policy before blaming the real-valued model.
 
 To follow one of these calculations into the source, start with the operation it uses:
 
@@ -1373,11 +1380,12 @@ TorchLean's numerical graph certificates use `FloatLib.Numerics.Interval (ExecFl
 directly, and their endpoint contract remains binary32. Choosing another format for a scalar
 interval doesn't by itself supply a graph certificate for that format.
 
-The tensor arguments live in TorchLean. `TorchLean.Verify.Floats.FP32` selects binary32's
-gradual-underflow grid. The `NF` bounds carry rounding errors through tensor operations on any such
-grid, binary32's included, up to whole networks in `TorchLean.Verify.RuntimeApprox.NF.MLP` and
-`TorchLean.Verify.RuntimeApprox.NF.CROWN`. The reduction-tree modules account for accumulation
-order. `Tensor.map` applies FloatLib's real-scale or rational quantizer at every coordinate.
+The tensor arguments live in TorchLean. `TorchLean.Verify.Floats.Rounded` selects the
+gradual-underflow grid of a binary format. The `NF` bounds carry rounding errors through tensor
+operations on any such grid, binary32's included, up to whole networks in
+`TorchLean.Verify.RuntimeApprox.NF.MLP` and `TorchLean.Verify.RuntimeApprox.NF.CROWN`. The
+reduction-tree modules account for accumulation order. `Tensor.map` applies FloatLib's real-scale or
+rational quantizer at every coordinate.
 
 # References
 

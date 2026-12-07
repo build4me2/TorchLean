@@ -41,7 +41,12 @@ bit. With `--device cpu`, the default, only the host stages run.
 
 @[expose] public section
 
-namespace TorchLean.Examples.Tree.Bench
+namespace TorchLeanExamples.Tree.Bench
+open TorchLean
+open TorchLeanExamples.Tree.Types
+open TorchLeanExamples.Tree.Folds
+open TorchLeanExamples.Tree.Hylos
+open TorchLeanExamples.Tree.Unfolds
 
 open Kernel
 
@@ -74,18 +79,19 @@ def perRow (ns n : Nat) : String :=
   s!"{tenths / 10}.{tenths % 10}"
 
 /-- The arena of a binary tree. -/
-def arena (t : BTree Float) : Arena Float :=
-  Arena.encode (σ := BTree.sig) (T := fun _ => BTree Float) (s := 0) t
+def arena (t : BTree Float) : Tree.Arena Float :=
+  Tree.Arena.encode (σ := BTree.sig) (T := fun _ => BTree Float) (s := 0) t
 
 /-- Times the stages for a tree of `2 ^ k` inner nodes and prints one line of nanoseconds per row,
 where the rows are the inner nodes and the leaves. -/
-def stage (k : Nat) (device : Bool) : IO Unit := do
+def arenaStage (k : Nat) (device : Bool) : IO Unit := do
   let t := BTree.random (fun w => Float.ofNat (w % 1000).toNat / 8) (2 ^ k) (k.toUInt64 + 1)
   touch t
   let (a, encode) ← timed arena t
-  let (c, columns) ← timed (fun a : Arena Float => a.columns BTree.sig) a
-  let ((words, scalars), pack) ← timed (fun c : Arena.Columns Float => (c.words, c.scalars 8)) c
-  let (back, decode) ← timed (fun a : Arena Float => a.decode (σ := BTree.sig)
+  let (c, columns) ← timed (fun a : Tree.Arena Float => a.columns BTree.sig) a
+  let ((words, scalars), pack) ←
+      timed (fun c : Tree.Arena.Columns Float => (c.words, c.scalars 8)) c
+  let (back, decode) ← timed (fun a : Tree.Arena Float => a.decode (σ := BTree.sig)
     (fun _ => BTree Float) 0) a
   unless back.isSome do throw <| IO.userError "tree_bench: the arena does not decode"
   let n := c.tag.size
@@ -93,7 +99,7 @@ def stage (k : Nat) (device : Bool) : IO Unit := do
     s!"{words.size + scalars.size} bytes): encode {perRow encode n}, " ++
     s!"columns {perRow columns n}, pack {perRow pack n}, decode {perRow decode n}"
   if device then
-    let (d, upload) ← timedIO (Arena.upload BTree.sig a)
+    let (d, upload) ← timedIO (Tree.Arena.upload BTree.sig a)
     let (a', download) ← timedIO d.download
     let c' := a'.columns BTree.sig
     unless c'.words.data == words.data && (c'.scalars 8).data == scalars.data do
@@ -102,30 +108,29 @@ def stage (k : Nat) (device : Bool) : IO Unit := do
   IO.println (line ++ " ns per row")
 
 /-- Whether two binary64 results are equal by encoding or both NaN. -/
-def agree (x y : Float) : Bool := x.toBits == y.toBits || x.isNaN && y.isNaN
+def sameFloat (x y : Float) : Bool := x.toBits == y.toBits || x.isNaN && y.isNaN
 
 /-- Times a fold over the arena `a` of `n` rows, whose reference result `x` took `reference`
 nanoseconds: the schedule on the host with the reader of `inputs`, and with a device two runs of
 `Step.runDevice`. Prints a line of nanoseconds per row, with the first device run in
 milliseconds. -/
-def foldStage {σ : Sig} {T : Fin σ.sorts → Type} [σ.Inductive Float T] (name : String)
-    (F : Fold σ Float T) (a : Arena Float) (n : Nat) (inputs : Array (Array Float))
-    (x : Float) (reference : Nat) (device : Bool) : IO Unit :=
-  letI := F.scalar
-  do
-    let (y, schedule) ← timed (F.eval (Reader.ofArrays inputs)) a
-    unless (match y with | .ok y => agree x y | .error _ => false) do
-      throw <| IO.userError s!"tree_bench: the {name} schedule differs from the reference"
-    let mut line := s!"  {name}: reference {perRow reference n}, schedule {perRow schedule n}"
-    if device then
-      let d ← Arena.upload σ a
-      let (cold, first) ← timedIO (F.runDevice d inputs)
-      let (warm, second) ← timedIO (F.runDevice d inputs)
-      for r in [cold, warm] do
-        unless (match r with | some #[y] => agree x y | _ => false) do
-          throw <| IO.userError s!"tree_bench: the device {name} differs from the reference"
-      line := line ++ s!", device {perRow second n} (first run {first / 1000000} ms)"
-    IO.println (line ++ " ns per row")
+def foldStage {σ : Tree.Sig} {T : Fin σ.sorts → Type} [σ.Inductive Float T] (name : String)
+    (F : Tree.Fold σ Float T) (a : Tree.Arena Float) (n : Nat) (inputs : Array (Array Float))
+    (x : Float) (reference : Nat) (device : Bool)
+    (native : F.arithmetic = Scalar.arithmetic := by rfl) : IO Unit := do
+  let (y, schedule) ← timed (F.eval (Reader.ofArrays inputs)) a
+  unless (match y with | .ok y => sameFloat x y | .error _ => false) do
+    throw <| IO.userError s!"tree_bench: the {name} schedule differs from the reference"
+  let mut line := s!"  {name}: reference {perRow reference n}, schedule {perRow schedule n}"
+  if device then
+    let d ← Tree.Arena.upload σ a
+    let (cold, first) ← timedIO (F.runDevice d inputs native)
+    let (warm, second) ← timedIO (F.runDevice d inputs native)
+    for r in [cold, warm] do
+      unless (match r with | some #[y] => sameFloat x y | _ => false) do
+        throw <| IO.userError s!"tree_bench: the device {name} differs from the reference"
+    line := line ++ s!", device {perRow second n} (first run {first / 1000000} ms)"
+  IO.println (line ++ " ns per row")
 
 /-- Times the sum of a pseudorandom binary tree of `2 ^ k` inner nodes, and the value of a
 pseudorandom term of `2 ^ k` sums and products over an environment of 4096 variables. -/
@@ -139,7 +144,7 @@ def folds (k : Nat) (device : Bool) : IO Unit := do
   let term := Term.random (fun w => 1 + Float.ofNat (w % 64).toNat / 512) 4096 (2 ^ k)
     (k.toUInt64 + 2)
   let env := (Array.range 4096).map fun i => 1 - Float.ofNat i / 8192
-  let a := Arena.encode (σ := Term.sig) (T := fun _ => Term Float) (s := 0) term
+  let a := Tree.Arena.encode (σ := Term.sig) (T := fun _ => Term Float) (s := 0) term
   touch a
   let (x, reference) ← timed (fun t => Term.eval A (Reader.ofArrays #[env]) t) term
   let .ok x := x | throw <| IO.userError "tree_bench: the term reads past its environment"
@@ -149,18 +154,19 @@ def folds (k : Nat) (device : Bool) : IO Unit := do
 result `x`, which took `reference` nanoseconds: the schedule on the host with the reader of
 `inputs`, and with a device two runs of `Hylo.runDevice`. Prints a line of nanoseconds per row,
 with the first device run in milliseconds. -/
-def hyloStage {m s : Nat} (name : String) (H : Hylo Float m s) (roots : Arena.Level Float)
-    (n : Nat) (inputs : Array (Array Float)) (x : Float) (reference : Nat) (device : Bool) :
-    IO Unit := do
-  let (y, schedule) ← timed (H.schedule (Reader.ofArrays inputs) Expansion.deviceCapacity) roots
-  unless (match y with | some #[y] => agree x y | _ => false) do
+def hyloStage {m s : Nat} (name : String) (H : Tree.Hylo Float m s) (roots : Tree.Arena.Level Float)
+    (n : Nat) (inputs : Array (Array Float)) (x : Float) (reference : Nat) (device : Bool)
+    (native : H.arithmetic = Scalar.arithmetic := by rfl) : IO Unit := do
+  let (y, schedule) ← timed
+      (H.schedule (Reader.ofArrays inputs) Tree.Expansion.deviceCapacity) roots
+  unless (match y with | some #[y] => sameFloat x y | _ => false) do
     throw <| IO.userError s!"tree_bench: the {name} schedule differs from the reference"
   let mut line := s!"  {name}: reference {perRow reference n}, schedule {perRow schedule n}"
   if device then
-    let (cold, first) ← timedIO (H.runDevice Expansion.deviceCapacity roots inputs)
-    let (warm, second) ← timedIO (H.runDevice Expansion.deviceCapacity roots inputs)
+    let (cold, first) ← timedIO (H.runDevice Tree.Expansion.deviceCapacity roots inputs native)
+    let (warm, second) ← timedIO (H.runDevice Tree.Expansion.deviceCapacity roots inputs native)
     for r in [cold, warm] do
-      unless (match r with | some #[y] => agree x y | _ => false) do
+      unless (match r with | some #[y] => sameFloat x y | _ => false) do
         throw <| IO.userError s!"tree_bench: the device {name} differs from the reference"
     line := line ++ s!", device {perRow second n} (first run {first / 1000000} ms)"
   IO.println (line ++ " ns per row")
@@ -189,7 +195,7 @@ def hylos (k : Nat) (device : Bool) : IO Unit := do
   let (x, reference) ← timed (fib A 0.0 1.0) j
   hyloStage s!"fib {j}" (fibHylo 0.0 1.0) ⟨#[0], #[#[j.toUInt64]], #[]⟩ rows #[] x reference
     device
-  let (x, reference) ← timed (fun k => midpoint A 2.0 k 0.0 1.0) k
+  let (x, reference) ← timed (fun k => Hylos.midpoint A 2.0 k 0.0 1.0) k
   hyloStage "midpoint rule" (midpointHylo 2.0) ⟨#[0], #[#[k.toUInt64]], #[#[0.0], #[1.0]]⟩
     (2 * n - 1) #[] x reference device
 
@@ -199,34 +205,38 @@ a device the encoding and upload of `t`, two runs of `Unfold.buildDevice` and tw
 `Step.runDevice` over the arena of the second, whose results must be `x`, as must the sum over the
 arena of the first. Prints a line of nanoseconds per row, with the first device build in
 milliseconds. -/
-def unfoldStage {σ : Sig} {T : Fin σ.sorts → Type} [σ.Inductive Float T] {m s : Nat}
-    (name : String) (U : Unfold σ Float T m s) (F : Fold σ Float T) (hs : U.scalar = F.scalar)
-    (roots : Arena.Level Float) (n : Nat) (inputs : Array (Array Float)) (t : Σ i, T i)
-    (x : Float) (reference : Nat) (device : Bool) : IO Unit :=
-  letI := U.scalar
-  do
-    let (a, build) ← timed (U.build (Reader.ofArrays inputs) Expansion.deviceCapacity) roots
-    let some a := a | throw <| IO.userError s!"tree_bench: the {name} build failed"
-    unless (match F.eval (Reader.ofArrays #[]) a with | .ok y => agree x y | .error _ => false) do
-      throw <| IO.userError s!"tree_bench: the sum of the {name} build differs from the reference"
-    let mut line := s!"  {name}: reference {perRow reference n}, build {perRow build n}"
-    if device then
-      let (encoded, encode) ← timed (fun t => Arena.ofValues (σ := σ) (T := T) [t]) t
-      let (_, upload) ← timedIO (Arena.upload σ encoded)
-      let (d₀, first) ← timedIO (U.buildDevice Expansion.deviceCapacity roots inputs)
-      let (d, second) ← timedIO (U.buildDevice Expansion.deviceCapacity roots inputs)
-      let (some d₀, some d) := (d₀, d)
-        | throw <| IO.userError s!"tree_bench: the device {name} build failed"
-      let (cold, _) ← timedIO (F.runDevice (hs ▸ d) #[])
-      let (warm, fold) ← timedIO (F.runDevice (hs ▸ d) #[])
-      let earlier ← F.runDevice (hs ▸ d₀) #[]
-      for r in [cold, warm, earlier] do
-        unless (match r with | some #[y] => agree x y | _ => false) do
-          throw <| IO.userError s!"tree_bench: the device sum of the {name} differs from the \
-            reference"
-      line := line ++ s!", encode and upload {perRow (encode + upload) n}, device build " ++
-        s!"{perRow second n} (first run {first / 1000000} ms), device sum {perRow fold n}"
-    IO.println (line ++ " ns per row")
+def unfoldStage {σ : Tree.Sig} {T : Fin σ.sorts → Type} [σ.Inductive Float T] {m s : Nat}
+    (name : String) (U : Tree.Unfold σ Float T m s) (F : Tree.Fold σ Float T)
+    (hs : U.arithmetic = F.arithmetic)
+    (roots : Tree.Arena.Level Float) (n : Nat) (inputs : Array (Array Float)) (t : Σ i, T i)
+    (x : Float) (reference : Nat) (device : Bool)
+    (native : F.arithmetic = Scalar.arithmetic := by rfl) : IO Unit := do
+  let (a, build) ← timed (U.build (Reader.ofArrays inputs) Tree.Expansion.deviceCapacity) roots
+  let some a := a | throw <| IO.userError s!"tree_bench: the {name} build failed"
+  unless (match F.eval (Reader.ofArrays #[]) a with
+      | .ok y => sameFloat x y
+      | .error _ => false) do
+    throw <| IO.userError s!"tree_bench: the sum of the {name} build differs from the reference"
+  let mut line := s!"  {name}: reference {perRow reference n}, build {perRow build n}"
+  if device then
+    let (encoded, encode) ← timed (fun t => Tree.Arena.ofValues (σ := σ) (T := T) [t]) t
+    let (_, upload) ← timedIO (Tree.Arena.upload σ encoded)
+    let (d₀, first) ← timedIO
+      (U.buildDevice Tree.Expansion.deviceCapacity roots inputs (hs.trans native))
+    let (d, second) ← timedIO
+      (U.buildDevice Tree.Expansion.deviceCapacity roots inputs (hs.trans native))
+    let (some d₀, some d) := (d₀, d)
+      | throw <| IO.userError s!"tree_bench: the device {name} build failed"
+    let (cold, _) ← timedIO (F.runDevice d #[] native)
+    let (warm, fold) ← timedIO (F.runDevice d #[] native)
+    let earlier ← F.runDevice d₀ #[] native
+    for r in [cold, warm, earlier] do
+      unless (match r with | some #[y] => sameFloat x y | _ => false) do
+        throw <| IO.userError s!"tree_bench: the device sum of the {name} differs from the \
+          reference"
+    line := line ++ s!", encode and upload {perRow (encode + upload) n}, device build " ++
+      s!"{perRow second n} (first run {first / 1000000} ms), device sum {perRow fold n}"
+  IO.println (line ++ " ns per row")
 
 /-- Times two unfolds into arenas of about `2 ^ (k + 1)` rows, each followed by a sum: the
 balanced tree of `2 ^ k` entries of an input, and the binomial tree of order `k + 1` whose
@@ -307,7 +317,7 @@ def tableFoldStage {α : Type} [Scalar α] [Inhabited α] {f : α → α} (name 
   let A : Arithmetic α := Scalar.arithmetic
   let zero : α := Numeric.Word.ofNatBits 0
   let t := BTree.random scalar (2 ^ k) (k.toUInt64 + 3)
-  let a := Arena.encode (σ := BTree.sig) (T := fun _ => BTree α) (s := 0) t
+  let a := Tree.Arena.encode (σ := BTree.sig) (T := fun _ => BTree α) (s := 0) t
   touch a
   let n := 2 ^ (k + 1) + 1
   let (x, reference) ← timed (fun t => BTree.sum A zero (t.map f)) t
@@ -319,7 +329,7 @@ def tableFoldStage {α : Type} [Scalar α] [Inhabited α] {f : α → α} (name 
   let mut line := s!"  {name} table fold: reference {perRow reference n}, " ++
     s!"schedule {perRow schedule n}"
   if device then
-    let d ← Arena.upload BTree.sig a
+    let d ← Tree.Arena.upload BTree.sig a
     let (cold, first) ← timedIO (F.runDevice d inputs)
     let (warm, second) ← timedIO (F.runDevice d inputs)
     for r in [cold, warm] do
@@ -330,7 +340,7 @@ def tableFoldStage {α : Type} [Scalar α] [Inhabited α] {f : α → α} (name 
 
 /-- The usage text of `tree_bench`. -/
 def usage : String :=
-  "usage: tree_bench [--log2 K,K,...] [--device auto|" ++ Backend.Device.help ++ "]\n" ++
+  "usage: tree_bench [--log2 K,K,...] [--device auto|" ++ Backend.Device.choices ++ "]\n" ++
   "Times the arena stages of pseudorandom binary trees with 2^K inner nodes for each K\n" ++
   "(default 16,18,20,22, at most 24), on the host and, with a device, the upload and download,\n" ++
   "then a tree sum and a term of 2^K operations as folds, and a sum by halves of 2^K entries,\n" ++
@@ -348,11 +358,11 @@ def parseLog2 (v : String) : Except String (List Nat) :=
     | none => .error s!"tree_bench: --log2 takes numbers separated by commas, not {v}"
 
 /-- The exponents and the device choice (`auto`, `cpu` or `cuda`) of some arguments. -/
-def parse : List String → List Nat → String → Except String (List Nat × String)
+def parseArgs : List String → List Nat → String → Except String (List Nat × String)
   | [], ks, device => .ok (ks, device)
-  | "--log2" :: v :: rest, _, device => do parse rest (← parseLog2 v) device
-  | "--device" :: "auto" :: rest, ks, _ => parse rest ks "auto"
-  | "--device" :: v :: rest, ks, _ => do parse rest ks (← Backend.Device.parse v).cliName
+  | "--log2" :: v :: rest, _, device => do parseArgs rest (← parseLog2 v) device
+  | "--device" :: "auto" :: rest, ks, _ => parseArgs rest ks "auto"
+  | "--device" :: v :: rest, ks, _ => do parseArgs rest ks (← Backend.Device.parse v).cliName
   | arg :: _, _, _ => .error s!"tree_bench: unknown or incomplete argument {arg}"
 
 /-- Makes the two tables, then runs the stages of each `k` in `--log2` and last the fold of the
@@ -361,13 +371,13 @@ def main (args : List String) : IO UInt32 := do
   if args.contains "--help" || args.contains "-h" then
     IO.println usage
     return 0
-  match parse args [16, 18, 20, 22] "cpu" with
+  match parseArgs args [16, 18, 20, 22] "cpu" with
   | .error e => IO.eprintln (e ++ "\n" ++ usage); return 2
   | .ok (ks, choice) =>
     let device ← match choice with
-      | "cuda" => do LibTorch.Buffer.requireNativeRuntime; pure true
+      | "cuda" => do LibTorch.requireNativeRuntime; pure true
       | "auto" => do
-        match ← LibTorch.Buffer.RuntimeStatus.query with
+        match ← LibTorch.RuntimeStatus.query with
         | .nativeAvailable => pure true
         | _ => pure false
       | _ => pure false
@@ -380,7 +390,7 @@ def main (args : List String) : IO UInt32 := do
     let expResults := if device then Table.results exp16 else #[]
     let logResults := if device then Table.results log16 else #[]
     for k in ks do
-      stage k device
+      arenaStage k device
       folds k device
       hylos k device
       unfolds k device
@@ -391,4 +401,4 @@ def main (args : List String) : IO UInt32 := do
       (fun w => Numeric.Word.ofNatBits ((w % 0x3C00).toNat + 0x8000)) 16 device
     return 0
 
-end TorchLean.Examples.Tree.Bench
+end TorchLeanExamples.Tree.Bench

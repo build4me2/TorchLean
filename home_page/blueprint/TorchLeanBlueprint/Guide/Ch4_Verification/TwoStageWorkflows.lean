@@ -1,6 +1,7 @@
 import VersoManual
 import FloatLib
-import TorchLeanExamples.Verification.Lyapunov.SignConditions
+import TorchLean.Verify.Lyapunov
+import TorchLean.Tensor.Context.Real
 import TorchLean.Tensor.Einops.Elab.Einsum
 import TorchLean.Tensor.Einops.Elab.Pack
 import TorchLean.Tensor.Literal
@@ -19,9 +20,10 @@ open Verso.Genre Manual
 open Verso.Genre.Manual.InlineLean
 open TorchLean
 open CROWN
-open Examples.Lyapunov
--- Tensor predicates for the coverage experiment.
+open TorchLean.Lyapunov
 open Tensor
+-- Tensor predicates for the coverage experiment.
+open Verification
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 
 open FloatLib.Floats (ExecFloat)
@@ -169,15 +171,25 @@ or `upper`, its lower bounds as `lb`, `lower_bound`, `lower_bounds`, `output_lb`
 and its threshold as `threshold`, `thresholds`, `rhs` or `unsafe_threshold`, with a top-level
 default for leaves that give none. The domain list and the root box have spellings of their own. A
 record that lacks a field it needs raises `ArtifactExportError`, and so does a record that gives
-two spellings of one field different values, with an error naming both keys. Two spellings with
-equal values are read as one. The adapter doesn't check that a producer used a field with the
-meaning its name suggests. Lean's parser receives the normalized spelling.
+two spellings of one field different values, with an error naming both keys. Two spellings of one
+value are read as one; numbers agree by their exact value, and `true` is not the number `1`. The
+adapter doesn't check that a producer used a field with the meaning its name suggests. Lean's parser
+receives the normalized spelling.
+
+*Numbers pass through unchanged.* The adapter reads each JSON number as the decimal it spells, a
+binary float handed to `write_abcrown_leaf_artifact` (of any width, NumPy's `longdouble` included)
+as the binary rational it holds, and a `Fraction` with a finite decimal expansion as itself, and
+writes each back as the same rational, because the checker compares those rationals. A leaf ending
+at `1.0000000000000001` therefore still escapes a root ending at `1`, although both round to the
+binary64 `1`. Booleans, numeric strings and fractions such as `1/3` are refused as bounds.
 
 *The witness is computed, not trusted.* The adapter picks the coordinate with the largest positive
-margin `lb[i] - threshold[i]` and records its index. It leaves out the optional `witness_margin`,
-so the checker recomputes the margin exactly from the file's decimals. When the index is present,
-the checker validates that coordinate. If the index is omitted (the schema permits that too), the
-checker searches for a positive margin. Neither route validates the underlying network bound.
+margin `lb[i] - threshold[i]`, compared exactly, and records its index. So `lb = [1e308, 2]` over
+`threshold = [-1e308, 1]` gets a witness, although `1e308 - (-1e308)` overflows binary64. It
+leaves out the optional `witness_margin`, so the checker recomputes the margin exactly from the
+file's decimals. When the index is present, the checker validates that coordinate. If the index
+is omitted (the schema permits that too), the checker searches for a positive margin. Neither
+route validates the underlying network bound.
 
 A `witness_margin` added by hand must come with a witness index, and the checker compares it with
 the recomputed margin using an absolute tolerance of `1e-6`. That's bookkeeping agreement, not
@@ -241,7 +253,11 @@ in their own environments, and the core Lean build needs only the exported JSON.
 # Root Boxes And Leaf Coverage
 
 Root endpoints identify the property region. If you omit them, the adapter constructs an envelope
-from the leaves, which changes what the containment check refers to.
+from the leaves, which changes what the containment check refers to, and it warns that it did. A
+dump that is one leaf with no list reads its root as a list does, so a single leaf `[0, 1]` that
+records the root `[0, 2]` is checked against `[0, 2]` and fails coverage. A dump that records its
+root both as a `root` object and as top-level bounds must give the same box in both, or the adapter
+refuses it.
 
 The next two-leaf dump splits the unit square down the middle and records no root:
 
@@ -354,12 +370,12 @@ def holeLeaves : List ArtifactLeaf :=
 -- Exactly what the checker asks of each leaf: nesting in
 -- the root, and a witness that beats its threshold.
 #eval holeLeaves.map fun L =>
-  (boxWithin holeRootLo holeRootHi L.lo L.hi,
-   refutesThresholdAt L.lb L.thr L.idx)
+  (Box.isSubbox holeRootLo holeRootHi L.lo L.hi,
+   isThresholdRefuted L.lb L.thr (some L.idx))
 
 /-- Pointwise membership in a closed box. -/
 def inBox (lo hi p : TorchLean.Tensor Float [2]) : Bool :=
-  boundsOrdered lo p && boundsOrdered p hi
+  Box.isOrdered lo p && Box.isOrdered p hi
 
 -- A point of the declared root that no leaf contains.
 #eval
@@ -575,13 +591,14 @@ length one along that axis, followed by a reshape that removes the singleton dim
 The graph copies the selected entries, preserving their floating-point words, including NaNs,
 infinities and signed zeros (`Op.rule?_slice`, `Tensor.slice_apply`). Interval propagation applies
 the slice to both endpoints of its input's box. When that box encloses the input's value, the
-result encloses the slice's value (`Op.ibp?_encloses`). The backward CROWN rule `Op.directedRule`
-in {src "TorchLean/Verify/CROWN/Op/ExecCROWN.lean"}[`Op/ExecCROWN.lean`] scatters the coefficient
-of a slice along one axis with step 1 back to its source positions, with zero at the other
-positions, and discharges the coefficient of any other slice against the slice's interval box. Both
-cases are sound (`Op.directedRule_sound`). The forward α-CROWN step gives a slice the constant
+result encloses the slice's value (`Op.ibp?_encloses`). The backward CROWN rule `Op.affineRule`
+in {src "TorchLean/Verify/CROWN/Op/ExecCROWN.lean"}[`Op/ExecCROWN.lean`] writes the coefficient
+of a slice along any axes with any steps back to the source positions it reads, with zero at the
+other positions (`Op.sliceBackward?`, `Tensor.sliceBackward` on both endpoints). The rule is sound
+(`Op.affineRule_sound`) because `Tensor.sliceBackward` is the adjoint of the slice
+(`Tensor.inner_slice`). The forward α-CROWN step gives a slice the constant
 forms of its interval box. At `ℝ` they enclose the slice's value whenever the box does
-(`Op.alpha?_encloses`).
+(`Op.alphaRule?_encloses`).
 
 `Op.gather` and `Op.scatter` take tensor-valued indices and remain outside this lowering fragment.
 That's a limit of the implemented translation and transfer rules, not a claim that indexed
@@ -598,9 +615,9 @@ missing ingredient has a name in TorchLean, and it's a `Prop`:
 -- ValidFor is the proposition that these bounds enclose
 -- these particular functions.
 #check @Cert.ValidFor
--- Converting the numeric record constructs certificate data
--- without proving validity.
-#check @RealCert.toCert
+-- Writing down the numbers and the region constructs
+-- certificate data without proving validity.
+#check @Cert.mk
 ```
 
 ```leanOutput tsValidFor (whitespace := lax)
@@ -609,7 +626,9 @@ missing ingredient has a name in TorchLean, and it's a `Prop`:
 ```
 
 ```leanOutput tsValidFor (whitespace := lax)
-@RealCert.toCert : {n : ℕ} → RealCert n → Cert ℝ n
+@Cert.mk : {α : Type} →
+  [inst : Storage α] → [inst_1 : Context α] → {n : ℕ} →
+    Box α (Shape.dim n Shape.scalar) → α → α → α → α → Cert α n
 ```
 
 `ValidFor cert lyap` states enclosure of the supplied Lyapunov value and orbital-derivative
@@ -618,27 +637,25 @@ theorem must either prove that proposition or keep it as a hypothesis.
 
 In the first output, `Cert α n → Candidate α n → Prop` says that `ValidFor` takes
 certificate data and a pair of functions and produces a proposition. That proposition needs a
-proof. By contrast, the second output ends in `Cert ℝ n`, a data type (`toCert` repackages
-the real endpoints into the canonical record). So the types already expose the distinction between
-constructing bounds and proving that they apply to the supplied functions.
+proof. By contrast, the second output ends in `Cert α n`, a data type: the constructor takes the
+region and the four numbers. So the types already expose the distinction between constructing
+bounds and proving that they apply to the supplied functions.
 
 For a concrete instance, take the one-dimensional candidate $`V(x)=x^2` on $`[1,2]`, with dynamics
-$`x'=-x` and orbital derivative $`-2x^2`. `RealCert`
-carries the numbers, and `RealCert.toCert` builds the boxed region from them:
+$`x'=-x` and orbital derivative $`-2x^2`. `Cert` carries the numbers, and `Tensor.ofFn` builds the
+corners of the boxed region from the endpoint functions:
 
 ```lean (name := tsCertDefs)
 -- Proposed ranges for x squared and minus twice x squared
 -- on the interval [1, 2].
-noncomputable def tsRealCert : RealCert 1 :=
-  { vLower := 1
-    vUpper := 4
-    derivativeLower := -8
-    derivativeUpper := -2
-    regionLower := fun _ => 1
-    regionUpper := fun _ => 2 }
-
 noncomputable def tsCert : Cert ℝ 1 :=
-  tsRealCert.toCert
+  { region :=
+      { lo := Tensor.ofFn fun _ => 1
+        hi := Tensor.ofFn fun _ => 2 }
+    valueLower := 1
+    valueUpper := 4
+    derivativeLower := -8
+    derivativeUpper := -2 }
 
 noncomputable def tsLyap : Candidate ℝ 1 :=
   { value := fun x => (x.unstack 0).item ^ 2
@@ -658,26 +675,21 @@ theorem tsValid : tsCert.ValidFor tsLyap := by
   -- upper bounds.
   · intro x hx
     have h := hx 0
-    simp [Box.Contains, tsCert, tsRealCert,
-      RealCert.toCert] at h
+    simp [Box.Contains, tsCert] at h
     obtain ⟨hLower, hUpper⟩ := h
     refine ⟨?_, ?_⟩
-    · simp only [tsLyap, tsCert, tsRealCert,
-        RealCert.toCert]
+    · simp only [tsLyap, tsCert]
       nlinarith [sq_nonneg ((x.unstack 0).item)]
-    · simp only [tsLyap, tsCert, tsRealCert,
-        RealCert.toCert]
+    · simp only [tsLyap, tsCert]
       nlinarith [hLower, hUpper]
   -- The supplied orbital derivative lies between its stored
   -- bounds as well.
   · intro x hx
     have h := hx 0
-    simp [Box.Contains, tsCert, tsRealCert,
-      RealCert.toCert] at h
+    simp [Box.Contains, tsCert] at h
     obtain ⟨hLower, hUpper⟩ := h
     constructor <;>
-      simp only [tsLyap, tsCert, tsRealCert,
-        RealCert.toCert] <;>
+      simp only [tsLyap, tsCert] <;>
       nlinarith [sq_nonneg ((x.unstack 0).item)]
 ```
 
@@ -699,11 +711,11 @@ theorem tsConditions :
     (∀ x, tsCert.region.Contains x →
       tsLyap.orbitalDerivative x < 0) :=
   Cert.sign_conditions tsLyap tsCert tsValid
-    (by norm_num [tsCert, tsRealCert, RealCert.toCert])
-    (by norm_num [tsCert, tsRealCert, RealCert.toCert])
+    (by norm_num [tsCert])
+    (by norm_num [tsCert])
 ```
 
-The two `norm_num` calls are the sign conditions on the numbers (`vLower > 0` and
+The two `norm_num` calls are the sign conditions on the numbers (`valueLower > 0` and
 `derivativeUpper < 0`). These are the obligations that the numbers alone discharge. Spelling the
 theorem out at $`n=1` names the three hypotheses, and the `example` compiles only if the real
 theorem has exactly this shape:
@@ -714,7 +726,7 @@ theorem has exactly this shape:
 example (lyap : Candidate ℝ 1)
     (cert : Cert ℝ 1)
     (enclosure : cert.ValidFor lyap)
-    (positiveValue : cert.vLower > 0)
+    (positiveValue : cert.valueLower > 0)
     (negativeDerivative : cert.derivativeUpper < 0) :
     (∀ x : Tensor ℝ [1], cert.region.Contains x →
         lyap.value x > 0) ∧
@@ -739,8 +751,8 @@ $$`V(x)\geq 0,\qquad
 Exporting terminal boxes with positive numeric margins does not prove those inequalities. To close
 the gap, an artifact would have to identify the model and parameter hash, the state-space root
 region, the exact dynamics and scalar semantics, every partition leaf, replayable bounds for `V`
-and its Lie derivative, and the coverage and boundary conditions. TorchLean's other
-`RealCert`-style and IR-based checkers show stronger replay patterns, but each command should be
+and its Lie derivative, and the coverage and boundary conditions. TorchLean's IR-based
+checkers show stronger replay patterns, but each command should be
 read on its own terms, without crediting it by association with the name of an external solver.
 
 # Recording A Run
@@ -766,11 +778,11 @@ concrete:
 - *Bounded coverage checking.* The endpoint-grid check rejects missing regions, as in the wide-root
   and hole examples. It refuses grids with more than one million cells.
 - *No replay.* The lower bounds are read, not recomputed against the network.
-- *No soundness lemma for the predicates.* `boxWithin`, `refutesThreshold`, and
-  `refutesThresholdAt` in {src "TorchLean/Verify/Tensor.lean"}[`Verify/Tensor.lean`] are `Bool`
-  functions with no theorem tying them to a `Prop`-level statement about box inclusion or margin
-  refutation. The endpoint-grid coverage check likewise has no theorem connecting acceptance to
-  set-theoretic coverage. The local predicates compute the stated comparisons, and the
+- *No soundness lemma for the predicates.* `Box.isSubbox` and `isThresholdRefuted` in
+  {src "TorchLean/Verify/Tensor.lean"}[`Verify/Tensor.lean`] are `Bool` functions with no theorem
+  tying them to a `Prop`-level statement about box inclusion or margin refutation. The
+  endpoint-grid coverage check likewise has no theorem connecting acceptance to set-theoretic
+  coverage. The local predicates compute the stated comparisons, and the
   {ref "certificates"}[certificate checks] test them on both sides of every boundary, but no
   proof covers them.
 

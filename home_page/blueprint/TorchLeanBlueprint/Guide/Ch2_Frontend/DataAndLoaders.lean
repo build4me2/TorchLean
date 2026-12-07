@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -72,26 +71,30 @@ The trainer consumes:
 ```
 -- The two shape parameters describe one input item and one
 -- target item.
-Trainer.Dataset input target
+Data.Dataset input target
 ```
 
 A dataset's shape parameters describe one training item, while its scalar type is chosen later,
-through the structure's single field:
+when it is materialized:
 
 ```lean (name := dlDatasetType)
 -- Materialization chooses the scalar type and returns a
 -- stream through IO.
-#check @Trainer.Dataset.materialize
+#check @Data.Dataset.materialize
 ```
 
 ```leanOutput dlDatasetType (whitespace := lax)
-@Trainer.Dataset.materialize : {input target : Shape} →
-  Trainer.Dataset input target →
-    {α : Type} →
-      [inst : Storage α] →
-        [Context α] →
-          [FromFloat α] →
-            IO (Data.SampleStream (Sample.Supervised α input target))
+@Data.Dataset.materialize : {input target : Shape} →
+  {classes : Option ℕ} →
+    Data.Dataset input target classes →
+      {α : Type} →
+        [inst : Storage α] →
+          [Context α] →
+            [inst_2 : FromFloat α] →
+              (optParam ({s : Shape} → Tensor Float s → Tensor α s) fun {s} tensor =>
+                  Tensor.map (fun x => ofFloat x) tensor) →
+                IO (Data.SampleStream
+                  (Sample.Supervised α input target (Sample.Entry α classes)))
 ```
 
 Read that signature from the inside out. A dataset is a function waiting for a scalar type. It
@@ -99,7 +102,13 @@ returns samples in `IO`, because opening a file, parsing values, and reporting a
 belong there. Since the scalar type `α` stays universally quantified, one dataset value serves a
 native `Float32` run and a FloatLib binary32 run without being rebuilt. Materialization chooses one
 arithmetic semantics for every numeric input and target in that run (it isn't a per-column dtype
-schema).
+schema). A `Float` dataset is rounded into `α` entry by entry, with `ofFloat` unless the caller
+passes the same rounding compiled for its `α`, and a generic one (`Data.generate`) is built in `α`
+itself, so its arithmetic is the run's: a trainer session materializes it in the scalar it executes
+in (`Trainer.Session.bind`). The last argument of `Sample.Supervised` is the entry type of the
+targets, here `Sample.Entry α classes`. With the default `classes := none` it is `α` itself, and
+with `some c` it is `Fin c`: the targets are then class indices, which materialization never
+converts.
 
 So the same host-`Float` data source can feed several arithmetic implementations through one
 materialization interface. But a proof-level real tensor can't enter this IO training loop:
@@ -121,7 +130,7 @@ For tensors already in memory, the public constructor shows how the sample shape
 @Data.fromTensors : {n : ℕ} →
   {σ τ : Shape} →
     Tensor Float (Shape.dim n σ) →
-      Tensor Float (Shape.dim n τ) → Trainer.Dataset σ τ
+      Tensor Float (Shape.dim n τ) → Data.Dataset σ τ
 ```
 
 The common dimension `n` is the number of samples. It is removed from the dataset's input and
@@ -206,7 +215,7 @@ def dlXorData := Data.fromTensors dlXs dlYs
 ```
 
 ```leanOutput dlXor
-dlXorData : Trainer.Dataset [2] [1]
+dlXorData : Data.Dataset [2] [1]
 ```
 
 We didn't write an annotation on `dlXorData`. The leading dimension of `dlXs` and `dlYs` is the
@@ -264,7 +273,7 @@ len(ds) = 4 sample 1 = [[0.0, 1.0], [1.0]]
 ```
 
 The values agree. What differs is where the sample shape lives: PyTorch keeps it in the tensors and
-TorchLean also keeps it in the type, so `Trainer.Dataset [2] [1]` can't be handed to a model that
+TorchLean also keeps it in the type, so `Data.Dataset [2] [1]` can't be handed to a model that
 expects three features.
 
 Sample counts that disagree are rejected while the module elaborates, before any training code
@@ -303,18 +312,18 @@ Use the smallest constructor that matches where the samples come from:
 - `Data.fromStream samples` wraps an indexed stream of concrete `Float` samples without first
   collecting it into an array.
 - `Data.fromSample sample` wraps one concrete `Float` sample (enough to smoke-test a model).
-- `Data.defer action` materializes one concrete `Float` sample from an `IO` action.
+- `Data.fromSampleIO action` materializes one concrete `Float` sample from an `IO` action.
 - `Data.generate builder` constructs samples directly in the arithmetic runtime selected by the
   trainer.
 
-All of them return the same `Trainer.Dataset input target` type. The separate names describe the
+All of them return the same `Data.Dataset input target` type. The separate names describe the
 data boundary, not different dataset representations. Writing the samples out by hand looks like
 this:
 
 ```lean (name := dlPair)
 -- Each record owns its input-target pair before the records
 -- are collected into a dataset.
-def dlPair : Trainer.Dataset [2] [1] :=
+def dlPair : Data.Dataset [2] [1] :=
   Data.fromSamples
     #[{ input := [0.0, 1.0], target := [1.0] },
       { input := [1.0, 1.0], target := [0.0] }]
@@ -335,32 +344,32 @@ For an existing `Data.SampleStream (Sample.Supervised Float input target)`, use 
 instead (`Data.fromSamples` takes an array, not a stream). Both adapters convert the sample tensors
 to the trainer's selected scalar type when they are requested.
 
-Reach for `Data.defer` when the sample lives in a file. Reading happens when the trainer
+Reach for `Data.fromSampleIO` when the sample lives in a file. Reading happens when the trainer
 materializes the dataset, not while the module elaborates, so defining this dataset doesn't read
 the file:
 
 ```
 -- Delay file access until materialization while retaining
 -- the required input shape.
-def dlOneSample (path : System.FilePath) : Trainer.Dataset [2] [1] :=
-  Data.defer do
+def dlOneSample (path : System.FilePath) : Data.Dataset [2] [1] :=
+  Data.fromSampleIO do
     let input : Tensor Float [2] ← Tensor.load path
     pure { input := input, target := [3.75] }
 ```
 
 Holding out data is a dataset operation, not a training-loop one, and it's deterministic given its
-seed:
+seed. The split materializes the dataset once and returns both parts over that one realization:
 
 ```lean (name := dlSplit)
 -- A seeded split assigns three of the four paired items to
 -- training.
-def dlSplit : Data.DatasetSplit [2] [1] :=
+def dlSplit : IO (Data.DatasetSplit Float [2] [1]) :=
   Data.randomSplit 3 dlXorData (seed := 17)
 
 #eval show IO Unit from do
-  let train ← dlSplit.train.materialize (α := Float)
-  let test ← dlSplit.test.materialize (α := Float)
-  IO.println s!"train = {train.size}, test = {test.size}"
+  let split ← dlSplit
+  IO.println s!"train = {split.train.size}, \
+    test = {split.test.size}"
 ```
 
 ```leanOutput dlSplit
@@ -380,9 +389,10 @@ train = 3 test = 1
 ```
 
 A single held-out sample is useful for a plumbing check but gives little information about
-generalization. The seeded split is reproducible only if materializations return the same ordered
-samples: `train` and `test` each materialize the source separately. For a changing source, capture
-one snapshot before splitting. Statistical evaluation and formal
+generalization. The two parts partition one realization, so they stay disjoint even for a source
+that changes between materializations, though the split is then reproducible only if the source
+is. `.float (pure split.train)` makes a part a dataset for a trainer. Statistical evaluation and
+formal
 {ref "certificates"}[certificates and bounds] answer different questions.
 
 # Loading A Regression Table
@@ -442,7 +452,7 @@ a separate batch-size argument precedes those widths and becomes part of the res
     optParam Data.CSV.Options { } →
       optParam Bool true →
         optParam ℕ 0 →
-          Trainer.Dataset [batchSize, inputWidth] [batchSize, targetWidth]
+          Data.Dataset [batchSize, inputWidth] [batchSize, targetWidth]
 ```
 
 Nothing about column meaning is inferred from the file. A header line is skipped only because
@@ -604,9 +614,9 @@ Named arguments distinguish the two paths, the sample count, and the two sample 
 def dlSource : Data.SupervisedSource :=
   Data.SupervisedSource.fromFiles
     (inputPath := "data/x.npy") (targetPath := "data/y.npy")
-    (sampleCount := 25) (input := [2]) (target := [1])
+    (sampleCount := 25) (inputShape := [2]) (targetShape := [1])
 
-def dlNpyData : Trainer.Dataset [2] [1] :=
+def dlNpyData : Data.Dataset [2] [1] :=
   Data.fromSupervisedSource dlSource
 ```
 
@@ -744,7 +754,7 @@ implementation uses `castSucc` for inputs and `succ` for targets to preserve the
 ```
 
 ```leanOutput dlShiftType
-dlShifted : Sample.Supervised ℕ [4] [4]
+dlShifted : Sample.Supervised ℕ [4] [4] ℕ
 ```
 
 At position zero the model sees `10` and must predict `11`, and at position three it sees `13` and
@@ -902,8 +912,8 @@ scripts/lake.sh -Kcuda=true exe torchlean text_gpt2 --device cuda \
 ```
 
 The data script prepares the corpus but doesn't supply the tokenizer pair. The command prints BPE
-loading progress, a first shifted token window, and before/after loss. Pass both BPE flags or
-neither: omitting both selects the runner's byte-token path instead.
+loading progress, a first shifted token window, and before/after loss. Both BPE flags are
+required.
 
 This runner is CUDA-only. It doesn't load OpenAI or Hugging Face model weights. Its BPE mode trains
 a randomly initialized TorchLean Transformer with batch size two, a four-token context, and a local
@@ -930,11 +940,11 @@ def dlXorBatches :=
 ```
 
 ```leanOutput dlBatchType (whitespace := lax)
-dlXorBatches : Trainer.Dataset (Shape.dim 2 [2]) (Shape.dim 2 [1])
+dlXorBatches : Data.Dataset (Shape.dim 2 [2]) (Shape.dim 2 [1])
 ```
 
 The displayed type is unevaluated on purpose: `Shape.dim 2 [2]` is definitionally `[2, 2]`,
-and writing the annotation `Trainer.Dataset [2, 2] [2, 1]` on the definition is accepted and reads
+and writing the annotation `Data.Dataset [2, 2] [2, 1]` on the definition is accepted and reads
 better. Materializing shows both what the batching did and what the shuffle did:
 
 ```lean (name := dlBatchEval)
@@ -1020,7 +1030,7 @@ on the page:
 ```lean (name := dlRampBatches)
 -- Twenty-three ordered samples reveal both full batches and
 -- the dropped remainder.
-def dlRamp : Trainer.Dataset [1] [1] :=
+def dlRamp : Data.Dataset [1] [1] :=
   Data.generate fun {_α} _ _ _ =>
     Array.ofFn (n := 23) fun (i : Fin 23) =>
       let x : Tensor Float [1] := [i.val.toFloat]
@@ -1105,7 +1115,7 @@ correct policy depends on the experiment and should be visible beside its sample
 
 # Manual Streams And Epoch State
 
-`Trainer.Dataset` delays the arithmetic choice. Lower-level manual code may already own a lazily
+`Data.Dataset` delays the arithmetic choice. Lower-level manual code may already own a lazily
 indexed stream at one selected element type:
 
 ```
@@ -1114,8 +1124,9 @@ indexed stream at one selected element type:
 Data.SampleStream (Sample.Supervised α input target)
 ```
 
-Each item has named tensors `sample.input` and `sample.target`. `Sample.mapInput` and
-`Sample.mapTarget` transform one side without exposing the heterogeneous argument pack used by the
+Each item has named tensors `sample.input` and `sample.target`. `Sample.Supervised.mapInput` and
+`Sample.Supervised.mapTarget` transform one side without exposing the heterogeneous
+    argument pack used by the
 graph runtime.
 
 `Data.Loader.fromStream samples batch` constructs typed epoch state whose batch size appears in its
@@ -1237,4 +1248,4 @@ attributing the difference to training.
 - {src "TorchLean/NN/Text/Unicode.lean"}[`Unicode.lean`]
 - {src "TorchLeanExamples/Models/Sequence/TextGPT2.lean"}[`TextGPT2.lean`]
 - {src "TorchLeanExamples/Data/Loaders/NPY.lean"}[`NPY.lean`]
-- {src "TorchLeanExamples/Data/Loaders/CifarImages.lean"}[`CifarImages.lean`]
+- {src "TorchLeanExamples/Data/Loaders/CIFARImages.lean"}[`CIFARImages.lean`]

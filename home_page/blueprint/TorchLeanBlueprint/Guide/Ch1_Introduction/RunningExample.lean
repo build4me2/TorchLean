@@ -5,7 +5,7 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
+import TorchLean.Tensor.Operations
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -30,7 +30,8 @@ import TorchLean.NN.Trainer.Constructor
 import TorchLean.NN.Trainer.Train
 import TorchLean.NN.Data.Image
 import TorchLean.NN.Builder
-import TorchLean.Verify.Lowering
+import TorchLean.NN.Sequential.Execution
+import TorchLean.Verify.CROWN.Arithmetic
 import TorchLean.NN.Sequential
 import TorchLean.NN.Models.MLP
 import TorchLeanBlueprint.Bib
@@ -41,7 +42,7 @@ import TorchLean.Verify.Trainer
 open Verso.Genre Manual
 open Verso.Genre.Manual.InlineLean
 open TorchLean
-open CROWN.FlatBox (lInfBall)
+open CROWN.FlatBox (linfBox)
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 
 /-! Guide page: the `quickstart_mlp` program, which fits a two-layer network to a known function. -/
@@ -245,16 +246,19 @@ Sampling five positions on each input axis gives 25 examples:
 ```lean (name := reGrid)
 -- Five positions on each axis produce 25 rows, each
 -- containing two input coordinates.
-#check Data.Synthetic.squareGrid (-1.0 : Float) 1.0 5
+#check Tensor.cartesianProd [5, 5]
+  (Tensor.linspace (-1.0 : Float) 1.0 5,
+    Tensor.linspace (-1.0) 1.0 5, ())
 ```
 
 ```leanOutput reGrid (whitespace := lax)
-Data.Synthetic.squareGrid (-1.0) 1.0 5 : Tensor Float [5 * 5, 2]
+Tensor.cartesianProd [5, 5] (Tensor.linspace (-1.0) 1.0 5, Tensor.linspace (-1.0) 1.0 5, ()) :
+  Tensor Float [Shape.size [5, 5], Shape.rank [5, 5]]
 ```
 
-In the printed type, the first dimension retains the expression `5 * 5` from the generator's type.
-Lean can reduce that expression to `25`, so `[5 * 5, 2]` and `[25, 2]` are definitionally equal
-shapes.
+In the printed type, the dimensions retain the expressions `Shape.size [5, 5]`, the number of
+points, and `Shape.rank [5, 5]`, one column per vector, from the generator's type. Lean reduces
+them to `25` and `2`, so this shape and `[25, 2]` or `[5 * 5, 2]` are definitionally equal.
 
 `Tensor.mapLeading` applies the target to each row without fixing the operation to vectors or
 regression:
@@ -262,8 +266,10 @@ regression:
 ```lean (name := reData)
 -- Apply the same target to each input row before pairing
 -- inputs and length-one labels.
-def reData : Trainer.Dataset [2] [1] :=
-  let inputs := Data.Synthetic.squareGrid (-1.0) 1.0 5
+def reData : Data.Dataset [2] [1] :=
+  let axis : Tensor Float [5] :=
+    Tensor.linspace (-1.0) 1.0 5
+  let inputs := Tensor.cartesianProd [5, 5] (axis, axis, ())
   Data.fromTensors inputs
     (Tensor.mapLeading [5 * 5] reTarget inputs)
 ```
@@ -403,8 +409,8 @@ def rePred : Tensor Float [1] :=
       (m := reInit) with
   | .cons w1 (.cons b1 (.cons w2 (.cons b2 .nil))) =>
       MLP.forward (α := Float)
-        { weights := w1, bias := b1 }
-        { weights := w2, bias := b2 } reHeldout
+        { weight := w1, bias := b1 }
+        { weight := w2, bias := b2 } reHeldout
 
 #eval rePred
 ```
@@ -444,25 +450,27 @@ values by hand gives:
 -- Encode the target directly with two hidden units, then
 -- check its finite-grid loss.
 def reExactHidden : Linear Float 2 2 :=
-  { weights := [[1.0, 1.0], [-1.0, 1.0]]
+  { weight := [[1.0, 1.0], [-1.0, 1.0]]
     bias := [0.0, 0.0] }
 
 def reExactOut : Linear Float 2 1 :=
-  { weights := [[0.8, -0.4]], bias := [0.2] }
+  { weight := [[0.8, -0.4]], bias := [0.2] }
 
 def reExact (x : Tensor Float [2]) : Tensor Float [1] :=
   MLP.forward (α := Float)
     reExactHidden reExactOut x
 
 def reGridInputs : Tensor Float [5 * 5, 2] :=
-  Data.Synthetic.squareGrid (-1.0) 1.0 5
+  let axis : Tensor Float [5] :=
+    Tensor.linspace (-1.0) 1.0 5
+  Tensor.cartesianProd [5, 5] (axis, axis, ())
 
 /-- Mean squared error of any candidate forward map over
 the 25 training points, so competing parameter settings can
 be compared on the same footing. -/
 def reGridLoss
     (f : Tensor Float [2] → Tensor Float [1]) : Float :=
-  Tensor.meanSquaredError
+  Tensor.mseLoss
     (Tensor.mapLeading [5 * 5] f reGridInputs)
     (Tensor.mapLeading [5 * 5] reTarget reGridInputs)
 
@@ -507,19 +515,19 @@ relabelling the hidden units does too:
 ```lean (name := reSymmetry)
 -- Row scaled up by four, outgoing weight down by four.
 def reScaledHidden : Linear Float 2 2 :=
-  { weights := [[4.0, 4.0], [-1.0, 1.0]]
+  { weight := [[4.0, 4.0], [-1.0, 1.0]]
     bias := [0.0, 0.0] }
 
 def reScaledOut : Linear Float 2 1 :=
-  { weights := [[0.2, -0.4]], bias := [0.2] }
+  { weight := [[0.2, -0.4]], bias := [0.2] }
 
 -- The same two units, listed in the other order.
 def rePermHidden : Linear Float 2 2 :=
-  { weights := [[-1.0, 1.0], [1.0, 1.0]]
+  { weight := [[-1.0, 1.0], [1.0, 1.0]]
     bias := [0.0, 0.0] }
 
 def rePermOut : Linear Float 2 1 :=
-  { weights := [[-0.4, 0.8]], bias := [0.2] }
+  { weight := [[-0.4, 0.8]], bias := [0.2] }
 
 def reScaled (x : Tensor Float [2]) : Tensor Float [1] :=
   MLP.forward (α := Float)
@@ -562,12 +570,11 @@ the objective. A separate derivative check compares the backward implementation 
 forward computation {Informal.citep griewank2000}[].
 
 We can estimate a derivative by perturbing a parameter and taking a difference quotient, as
-`torch.autograd.gradcheck` does. Here `MLP.backward` returns five tensors in order:
-gradients for the first weights, first bias, second weights, second bias, and finally the input.
-To compare them with the forward computation, return to
-the seeded eight-unit model and repackage its payload as two weight-and-bias records. Its
-first-layer
-pre-activations at the held-out point are:
+`torch.autograd.gradcheck` does. Here the tape's `autograd.Model.vjp` pulls a cotangent back
+through the model and returns the gradients of its four state tensors, in the order first weights,
+first bias, second weights, second bias, together with the gradient of the input. To compare them
+with the forward computation, return to the seeded eight-unit model and repackage its payload as two
+weight-and-bias records. Its first-layer pre-activations at the held-out point are:
 
 ```lean (name := reGradPre)
 -- Find which initial hidden units can transmit a derivative
@@ -576,13 +583,13 @@ def reL1 : Linear Float 2 8 :=
   match nn.Sequential.initState
       (m := reInit) with
   | .cons w1 (.cons b1 (.cons _ (.cons _ .nil))) =>
-      { weights := w1, bias := b1 }
+      { weight := w1, bias := b1 }
 
 def reL2 : Linear Float 8 1 :=
   match nn.Sequential.initState
       (m := reInit) with
   | .cons _ (.cons _ (.cons w2 (.cons b2 .nil))) =>
-      { weights := w2, bias := b2 }
+      { weight := w2, bias := b2 }
 
 def rePre : Tensor Float [8] :=
   Linear.forward (α := Float) reL1 reHeldout
@@ -613,21 +620,23 @@ loss, so the cotangent supplied to the backward pass is $`\partial L/\partial y 
 -- loss with respect to W1.
 def reLossAt (w1 : Tensor Float [8, 2]) : Float :=
   let y := MLP.forward (α := Float)
-    { weights := w1, bias := reL1.bias } reL2 reHeldout
+    { weight := w1, bias := reL1.bias } reL2 reHeldout
   let d := y[0] - (reTarget reHeldout)[0]
   d * d
 
-def reAnalyticW1 : Tensor Float [8, 2] :=
+def reAnalyticW1 : IO (Tensor Float [8, 2]) := do
   let y := MLP.forward (α := Float)
     reL1 reL2 reHeldout
   let dLdy : Tensor Float [1] :=
     [2.0 * (y[0] - (reTarget reHeldout)[0])]
-  let (dW1, _, _, _, _) :=
-    MLP.backward (α := Float)
-      reL1 reL2 reHeldout dLdy
-  dW1
+  let (grads, _) ←
+    autograd.Model.vjp reInit
+      (nn.Sequential.initState (m := reInit))
+      reHeldout dLdy
+  match grads with
+  | .cons dW1 _ => pure dW1
 
-#eval reLossAt reL1.weights
+#eval reLossAt reL1.weight
 #eval reAnalyticW1
 ```
 
@@ -636,14 +645,14 @@ def reAnalyticW1 : Tensor Float [8, 2] :=
 ```
 
 ```leanOutput reGradAn
-[[-0.000000, 0.000000],
- [0.000000, -0.000000],
- [0.000000, -0.000000],
- [0.000000, -0.000000],
- [0.000000, -0.000000],
+[[0.000000, 0.000000],
+ [0.000000, 0.000000],
+ [0.000000, 0.000000],
+ [0.000000, 0.000000],
+ [0.000000, 0.000000],
  [0.038100, -0.114300],
- [0.000000, -0.000000],
- [-0.000000, 0.000000]]
+ [0.000000, 0.000000],
+ [0.000000, 0.000000]]
 ```
 
 The first printed value is the squared error of the initial network at one input (not the mean
@@ -653,10 +662,9 @@ says how changing that weight locally changes this scalar loss. Since the upstre
 derivative of the prediction. That's easy to miss when you call a backward routine by hand, because
 both cotangents have the same tensor shape.
 
-Seven rows are zero because their ReLU units are inactive. Signed zeros reflect the arithmetic
-path, but their signs alone wouldn't distinguish exact zeros from underflowed values. Only row five
-survives, and its two entries stand in ratio $`-3`, which is $`x_2/x_1=-0.75/0.25`. If $`\delta_i`
-denotes the loss derivative with respect to unit $`i`'s pre-activation, then
+Seven rows are zero because their ReLU units are inactive. Only row five survives, and its two
+entries stand in ratio $`-3`, which is $`x_2/x_1=-0.75/0.25`. If $`\delta_i` denotes the loss
+derivative with respect to unit $`i`'s pre-activation, then
 $`\partial L/\partial (W_1)_{ij}=\delta_i x_j`: each row is a scalar multiple of the input vector.
 
 We want to test the claim that `0.038100` is really a derivative. Perturb that one entry up and
@@ -667,9 +675,9 @@ down and take a central difference of the loss:
 -- coordinates propagate as none.
 def reCentral (row col : Nat) (delta : Float) :
     Option Float := do
-  let w1 := reL1.weights
-  let up   ← w1.modify? #[row, col] (· + delta)
-  let down ← w1.modify? #[row, col] (· - delta)
+  let w1 := reL1.weight
+  let up   ← w1.modify? [row, col] (· + delta)
+  let down ← w1.modify? [row, col] (· - delta)
   pure ((reLossAt up - reLossAt down) / (2.0 * delta))
 
 #eval reCentral 5 0 1.0e-5
@@ -703,14 +711,15 @@ relative error against the backward pass, in units of $`10^{-12}`:
 ```lean (name := reGradSweep)
 -- Report relative disagreement in units of 1e-12 while
 -- reducing the perturbation size.
-def reRelErr (delta : Float) : Float :=
-  match reCentral 5 0 delta, reAnalyticW1.at? #[5, 0] with
-  | some fd, some ad =>
-      Float.abs (fd - ad) / Float.abs ad * 1.0e12
-  | _, _ => 1.0e12
+def reRelErr (delta : Float) : IO Float := do
+  let w1 ← reAnalyticW1
+  pure <| match reCentral 5 0 delta, w1.get? [5, 0] with
+    | some fd, some ad =>
+        Float.abs (fd - ad) / Float.abs ad * 1.0e12
+    | _, _ => 1.0e12
 
-#eval [1.0e-2, 1.0e-3, 1.0e-4].map reRelErr
-#eval [1.0e-5, 1.0e-6, 1.0e-8].map reRelErr
+#eval [1.0e-2, 1.0e-3, 1.0e-4].mapM reRelErr
+#eval [1.0e-5, 1.0e-6, 1.0e-8].mapM reRelErr
 ```
 
 ```leanOutput reGradSweep
@@ -836,13 +845,14 @@ scripts/lake.sh -R -Kcuda=true exe torchlean \
 
 Either way, the model type and parameter layout stay put. The selected backend profile plans the
 operations using the capsules available in that build, and `--show-backend` prints the resulting
-plan. Each line names the provider, the trust level, the VJP source, and how the operation is
-justified:
+plan. Each entry names the provider, the trust level, the VJP source and the reduction order, then
+how the operation is justified (the layout line is wrapped here to fit the page):
 
 ```
-  matmul: reference.matmul provider=reference trust=checked vjp=torchlean-tape
-    shape: shape safety for matmul; guarded at runtime by portable runtime shape checks
-    layout: canonical-tensor layout compatibility for matmul
+  linear: reference.linear provider=reference trust=checked vjp=torchlean-tape reduction=fixed-left
+    shape: shape safety for linear; guarded at runtime by portable runtime shape checks
+    layout: canonical-tensor layout compatibility for linear;
+      guarded at runtime by typed tensor layout
 ```
 
 The complete report lists the capsules selected by the profile. It describes the intended
@@ -856,42 +866,46 @@ Verification starts from an initialized model and a concrete parameter payload:
 ```lean (name := reLower)
 -- Ask for the lowering type without claiming that a
 -- particular call has succeeded.
-#check Verification.lowerForwardToIR (α := Float) reInit
+#check IR.lowerForward
+  (nn.Sequential.forward reInit (α := Float))
   (nn.initialState reInit)
 ```
 
 ```leanOutput reLower (whitespace := lax)
-Verification.lowerForwardToIR reInit
-  (nn.initialState reInit Float) : Except String (IR.LoweredModel Float)
+IR.lowerForward (fun {m} [Monad m] [Ops m Float] => reInit.forward nn.Mode.eval)
+  (nn.initialState reInit Float) : Except String (IR.LoweredGraph Float)
 ```
 
-On success, `IR.LoweredModel Float` holds a graph of registered operators (`IR.Graph`), its payload
-of constants (`IR.Payload Float`), the reference of every recorded value, and the references
-of the graph input and the output. The graph records each operator (typed by its ports) and the
-references it reads, while the payload's scalar type fixes how its entries are represented. A
-lowering error is the other case the `Except` admits, and the examples below propagate it through a
-`do` block.
+The lowered program is the model's forward in evaluation mode, a function of the interpreter monad
+`m` and its operations `Ops m Float`; `IR.lowerForward` runs it under its recording interpreter.
 
-The lowered graph expands the two linear layers and ReLU into primitive operations, parameter
-constants, and shape adjustments. Its node count is:
+On success, `IR.LoweredGraph Float` holds a graph of registered operators (`IR.Graph`), its payload
+of constants (`IR.Payload Float`) and the reference of every recorded value. The graph's input is
+node `0`, and its one output is the model's output. The graph records each operator (typed by its
+ports) and the references it reads, while the payload's scalar type fixes how its entries are
+represented. A lowering error is the other case the `Except` admits, and the examples below
+propagate it through a `do` block.
+
+The lowered graph records each layer as a registered operator reading its parameter constants. Its
+node count is:
 
 ```lean (name := reNodes)
 -- Evaluate the lowering and extract its node count only
 -- from a successful result.
-#eval (Verification.lowerForwardToIR (α := Float) reInit
+#eval (IR.lowerForward
+    (nn.Sequential.forward reInit (α := Float))
     (nn.initialState reInit)).map
   fun l => l.graph.nodes.size
 ```
 
 ```leanOutput reNodes
-Except.ok 18
+Except.ok 8
 ```
 
-Eighteen nodes for a two-linear-layer network with an intervening ReLU, because lowering spells
-everything out: node `0` is the graph input, each parameter becomes a constant node, a linear layer
-becomes a reshape, a transpose of its weight (`permute`), a matmul, a broadcast of its bias, an add,
-and a reshape back, and ReLU is one node. Each operator node records the references it reads, and
-its output ports follow from its operator (`IR.Node.outs`). We walk the node list in
+Eight nodes for a two-linear-layer network with an intervening ReLU: node `0` is the graph input,
+each parameter becomes a constant node, each linear layer becomes one `linear` node reading its
+weight, its bias and its input, and ReLU is one node. Each operator node records the references it
+reads, and its output ports follow from its operator (`IR.Node.outs`). We walk the node list in
 {ref "graphs-and-ir"}[the IR chapter].
 
 Using `nn.initialState reInit` analyzes the initial model. For a supported training result, call
@@ -912,33 +926,37 @@ an $`\ell_\infty` ball of radius $`\varepsilon` is the box
 $$`B_\varepsilon(c)
  =\{x\mid |x_i-c_i|\leq\varepsilon\text{ for }i=1,2\}`.
 
-`FlatBox.lInfBall` builds that box, `IR.LoweredModel.toImported` is the lowered graph with its
-payload and value references as an import (`IR.Imported`), and `Imported.runIBP` places the box at
-its input and propagates one interval per coordinate through the graph
-{Informal.citep gowal2018}[]. Before returning the bounds, we check the output shape:
+`FlatBox.linfBox` builds that box from the center and a radius of `eps` at every entry, and
+`CROWN.Op.IntervalTable.ibp` places the box at the input of the lowered graph and propagates one
+interval per coordinate through the graph {Informal.citep gowal2018}[]. `reBox` refuses a radius
+that is not finite or has its sign bit set, the negative radii and `-0.0`
+(`Verification.validateRadius`), and checks the output shape before returning the bounds:
 
 ```lean (name := reBoxDef)
--- Place the input region at the input of the lowered
--- graph's import and check the output dimension.
+-- Check the radius, place the input region at the input
+-- of the lowered graph and check the output dimension.
 def reBox (eps : Float) :
     Except String
       (Tensor Float [1] × Tensor Float [1]) := do
-  let lowered ← Verification.lowerForwardToIR (α := Float)
-    reInit (nn.initialState reInit)
-  let imported := lowered.toImported
-  let out ← imported.outputBox?
-    (imported.runIBP (lInfBall reHeldout eps))
+  Verification.validateRadius eps
+  let lowered ← IR.lowerForward
+    (nn.Sequential.forward reInit (α := Float))
+    (nn.initialState reInit)
+  let ibp := CROWN.Op.IntervalTable.ibp lowered.graph
+    lowered.payload (linfBox reHeldout (Tensor.full _ eps))
+  let out ← CROWN.BoundRun.outputBox lowered.graph ibp.boxes
   if h : out.dim = 1 then
-    return (h ▸ out.lo, h ▸ out.hi)
+    return ((out.cast h).lo, (out.cast h).hi)
   else
     throw "expected one output coordinate"
 ```
 
 The `if h : out.dim = 1` branch supplies evidence that the flat output box has one coordinate.
-`h ▸ out.lo` and `h ▸ out.hi` use that evidence to return tensors of shape `[1]`, preserving their
-entries without rounding them again. If the dimension differs, the function returns an error.
+`out.cast h` uses that evidence to return the box over vectors of shape `[1]`, preserving its
+endpoints without rounding them again. If the dimension differs, the function returns an error.
 
-At radius zero, the input box contains only the held-out point, so we can compare its output
+At radius zero, the requested region is the held-out point. `linfBox` rounds the endpoints
+outward, so the box widens the point by one adjacent value on each side. We can compare its output
 bounds with the earlier prediction:
 
 ```lean (name := reBoxZero)
@@ -953,7 +971,8 @@ Except.ok ([-0.047640], [-0.047640])
 
 Both endpoints print as `-0.047640`, matching {lean}`rePred` at this point and precision. This is
 a useful regression check of lowering and payload handling, not a proof that the functions agree
-on all inputs. Outward rounding can also give a nonzero-width enclosure at a single point.
+on all inputs. The outward rounding of the input box and of each operation can also give a
+nonzero-width output enclosure.
 
 Increasing the radius to `0.05` includes a neighborhood of that point:
 

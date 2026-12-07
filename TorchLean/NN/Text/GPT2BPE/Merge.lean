@@ -133,7 +133,7 @@ private theorem bestMerge?_spec_aux (tokenizer : Tables) (pieces : List String) 
 /-- The selected merge is an adjacent pair with its stored rank, minimal among all ranked adjacent
 pairs in the current pieces. -/
 theorem bestMerge?_spec (tokenizer : Tables) (pieces : List String)
-    (candidate : MergeRank) (h : bestMerge? tokenizer pieces = some candidate) :
+    (candidate : Merge) (h : bestMerge? tokenizer pieces = some candidate) :
     [candidate.left, candidate.right] <:+: pieces ∧
     mergeRank? tokenizer candidate.left candidate.right = some candidate.rank ∧
     ∀ left right rank, [left, right] <:+: pieces →
@@ -143,7 +143,7 @@ theorem bestMerge?_spec (tokenizer : Tables) (pieces : List String)
 
 /-- A merge selected from the current adjacent pairs strictly decreases the piece count. -/
 theorem length_applyMerge_lt (tokenizer : Tables)
-    (pieces : List String) (candidate : MergeRank)
+    (pieces : List String) (candidate : Merge)
     (h : bestMerge? tokenizer pieces = some candidate) :
     (applyMerge candidate.left candidate.right pieces).length < pieces.length := by
   induction pieces generalizing candidate with
@@ -159,7 +159,7 @@ theorem length_applyMerge_lt (tokenizer : Tables)
               List.length_cons]
             have := length_applyMerge_le first second rest
             omega
-          have tail_progress (selected : MergeRank)
+          have tail_progress (selected : Merge)
               (ht : bestMerge? tokenizer (second :: rest) = some selected) :
               (applyMerge selected.left selected.right (first :: second :: rest)).length <
                 (first :: second :: rest).length := by
@@ -220,14 +220,14 @@ theorem bestMerge?_applyMerges_eq_none (tokenizer : Tables) (fuel : Nat)
 private theorem forall₂_tokenId?_of_mapM (tokenizer : Tables)
     (pieces : List String) (ids : List Nat)
     (h : pieces.mapM (requireTokenId tokenizer) = (Except.ok ids : Except String (List Nat))) :
-    List.Forall₂ (fun piece id => tokenId? tokenizer piece = some id) pieces ids := by
+    List.Forall₂ (fun piece id => Tables.tokenId? tokenizer piece = some id) pieces ids := by
   induction pieces generalizing ids with
   | nil =>
       simp only [List.mapM_nil, pure, Except.pure, Except.ok.injEq] at h
       subst ids
       exact .nil
   | cons piece pieces ih =>
-      cases hp : tokenId? tokenizer piece with
+      cases hp : Tables.tokenId? tokenizer piece with
       | none =>
           simp only [List.mapM_cons, requireTokenId, hp] at h
           change Except.error _ = Except.ok ids at h
@@ -252,7 +252,8 @@ theorem encodeFragment_spec (tokenizer : Tables) (fragment : String) (ids : Arra
       String.join pieces = byteEncode fragment ∧
       (∀ left right, [left, right] <:+: pieces →
         mergeRank? tokenizer left right = none) ∧
-      List.Forall₂ (fun piece id => tokenId? tokenizer piece = some id) pieces ids.toList := by
+      List.Forall₂ (fun piece id => Tables.tokenId? tokenizer piece = some id)
+          pieces ids.toList := by
   let escaped := byteEncode fragment
   let pieces := applyMerges tokenizer escaped.length (escaped.toList.map String.singleton)
   have hjoin : String.join pieces = escaped := by

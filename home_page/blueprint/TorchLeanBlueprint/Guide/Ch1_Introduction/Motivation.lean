@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -136,14 +135,14 @@ def moShortcut (s : Tensor Float [3]) : Tensor Float [3] :=
     else s.getScalar i - moBig) ⟨0, Nat.one_pos⟩
 ```
 
-{lean}`Softmax.hardMaskedVec moScores moMask` is TorchLean's specification applied to those
+{lean}`Softmax.vec moScores (some moMask)` is TorchLean's specification applied to those
 scores: the hard-mask equation as written. {lean}`moShortcut moScores` subtracts the finite penalty
 before softmax:
 
 ```lean (name := moMaskEval)
 -- Compare exclusion from normalization with merely
 -- subtracting a large finite number.
-#eval Softmax.hardMaskedVec moScores moMask
+#eval Softmax.vec moScores (some moMask)
 #eval moShortcut moScores
 ```
 
@@ -170,7 +169,7 @@ Lower the blocked score to `0.5`, and the displayed results agree:
 def moTame : Tensor Float [3] :=
   Tensor.ofFn fun i => [1.0, 2.0, 0.5][i.val]!
 
-#eval Softmax.hardMaskedVec moTame moMask
+#eval Softmax.vec moTame (some moMask)
 #eval moShortcut moTame
 ```
 
@@ -354,7 +353,7 @@ That workflow's source is {src "TorchLeanExamples/Verification/IBPWorkflow.lean"
 ReLU MLP with its parameter payload written out. Then it lowers that forward program to a graph of
 registered operators (`IR.Graph`) with its payload, places an $`\ell_\infty` box of radius
 $`0.1` around $`(0.5,0.8)`, and runs interval bound propagation on that graph
-(`IR.Imported.runIBP`).
+(`CROWN.Op.runIBP`).
 
 Those two vectors are the computed lower and upper endpoints of an output box. Before accounting
 for floating-point rounding, the ideal endpoints are `1.904` and `2.256`, whose midpoint is
@@ -738,7 +737,7 @@ applying it to the changed payload fails, because that payload describes a diffe
 verification pipeline must track the parameter values it analyzed through to deployment, even when
 the architecture is unchanged.
 
-That's why {name}`Softmax.hardMaskedVec` and its relatives take their parameters as
+That's why {name}`Softmax.vec` and its relatives take their parameters as
 arguments, and why `Graph.eval` in {ref "graphs-and-ir"}[the IR chapter] takes a payload (it
 doesn't read weights from anywhere ambient). A soundness theorem whose statement mentions $`\theta`
 forces the caller to say which $`\theta`, and the two-stage workflows in {ref "twostage"}[that
@@ -800,8 +799,8 @@ Which arithmetic the statement names matters:
 
 - exact real-valued specifications
 - configurable rounded-real arithmetic with checked positive format precision
-- `FP32`, a rounded-real model with binary32 precision and gradual-underflow parameters but no
-  upper exponent bound or IEEE special values
+- `Rounded format`, a rounded-real model with the precision and gradual-underflow parameters of a
+  binary format but no upper exponent bound or IEEE special values
 - executable bit-level IEEE binary32
 - native `Float32`, host `Float`, CUDA, and external runtime providers.
 

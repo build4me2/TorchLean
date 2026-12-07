@@ -53,7 +53,7 @@ def model : nn.Builder (nn.Sequential [2] [1]) :=
   ]
 ```
 -/
-scoped syntax (name := nnSequentialBangLit) "nn.Sequential!" "[" term,+ "]" : term
+scoped syntax (name := nnSequentialBangStx) "nn.Sequential!" "[" term,+ "]" : term
 
 /--
 `nn.compose![a, b, c]` composes already-built layers and sequential models without a monad.
@@ -69,7 +69,7 @@ def stack (first : nn.Sequential [4] [8]) (second : nn.Sequential [8] [2]) :
   nn.compose![first, second]
 ```
 -/
-scoped syntax (name := nnComposeBangLit) "nn.compose!" "[" term,+ "]" : term
+scoped syntax (name := nnComposeBangStx) "nn.compose!" "[" term,+ "]" : term
 
 meta section
 
@@ -156,14 +156,14 @@ private partial def expandCompose (entries : List Term) (index : Nat)
 namespace nn
 
 /-- Elaborator for `nn.Sequential![...]`, which reports a shape mismatch by entry position. -/
-@[term_elab TorchLean.nnSequentialBangLit]
+@[term_elab TorchLean.nnSequentialBangStx]
 def elabSequentialLiteral : TermElab := fun stx expectedType? => do
   let `(nn.Sequential![$entries:term,*]) := stx | throwUnsupportedSyntax
   expandSequential entries.getElems.toList 1 fun expanded =>
     withMacroExpansion stx expanded <| elabTerm expanded expectedType?
 
 /-- Elaborator for `nn.compose![...]`, which reports a shape mismatch by entry position. -/
-@[term_elab TorchLean.nnComposeBangLit]
+@[term_elab TorchLean.nnComposeBangStx]
 def elabComposeLiteral : TermElab := fun stx expectedType? => do
   let `(nn.compose![$entries:term,*]) := stx | throwUnsupportedSyntax
   expandCompose entries.getElems.toList 1 fun expanded =>

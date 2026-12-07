@@ -11,6 +11,11 @@ open Verso.Genre.Manual.InlineLean
 -- lines inside Verso's narrow code column.
 open TorchLean.SelfSupervised
 
+-- The `leanOutput` block of the `BlockMAE.hiddenIndices` signature asks for `whitespace := lax`,
+-- which compares every run of whitespace as one space, so its wrapping in the source need not be
+-- Lean's. The rendered page still shows the message exactly as Lean printed it.
+open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
+
 /-! Guide page: masked, JEPA and alignment objectives of self-supervised learning. -/
 
 #doc (Manual) "Self-Supervised Objectives" =>
@@ -74,7 +79,7 @@ reports that position `1` is hidden:
 
 ```lean (name := hiddenOne)
 -- Position one belongs to the hidden first block.
-#eval BlockMask.hidden (shape := [4]) blocks 2 0
+#eval BlockMask.isHidden (shape := [4]) blocks 2 0
   (TorchLean.Tensor.from #[1])
 ```
 
@@ -86,7 +91,7 @@ and position `2` is not:
 
 ```lean (name := hiddenTwo)
 -- Position two belongs to the visible second block.
-#eval BlockMask.hidden (shape := [4]) blocks 2 0
+#eval BlockMask.isHidden (shape := [4]) blocks 2 0
   (TorchLean.Tensor.from #[2])
 ```
 
@@ -96,7 +101,7 @@ false
 
 For this one-dimensional policy, positions zero and one have block coordinate zero, and positions
 two and three have block coordinate one. So taking the selected congruence class modulo two hides
-an entire pair of positions at once. `hidden` takes a tensor as its coordinate argument because a
+an entire pair of positions at once. `isHidden` takes a tensor as its coordinate argument because a
 higher-rank input needs one coordinate per axis. In contrast, the output of `hiddenIndices` uses
 flattened indices, so it can feed a loss over the complete data size. Keeping these coordinate
 systems distinct prevents confusing an axis coordinate with a flattened patch position.
@@ -109,9 +114,13 @@ From the same policy, the materializer builds the index array:
 #check @BlockMAE.hiddenIndices
 ```
 
-```leanOutput hiddenIdxSig
+```leanOutput hiddenIdxSig (whitespace := lax)
 @BlockMAE.hiddenIndices : {dataShape : TorchLean.Shape} →
-  TorchLean.Tensor (Option ℕ) [dataShape.rank] → ℕ → ℕ → Array (Fin dataShape.size)
+  TorchLean.Tensor (Option ℕ) [dataShape.rank] →
+    ℕ →
+      ℕ →
+        (width : optParam ℕ dataShape.size) →
+          autoParam (width ≤ dataShape.size) BlockMAE.hiddenIndices._auto_1 → Array (Fin width)
 ```
 
 ```lean (name := hiddenIdxEven)
@@ -137,9 +146,22 @@ Shifting the offset selects the complementary block:
 ```
 
 `#[0, 1]` has type `Array (Fin 4)`, indexed by the flattened data size. The materializer
-computes it by filtering `Array.finRange` with the shared block-hidden predicate,
-evaluated at each flattened position's unlinearized coordinate. Matching policy arguments
-are still essential:
+computes it by filtering `Array.finRange` with the shared block-hidden predicate
+`BlockMAE.hiddenAt`, evaluated at each flattened position's unlinearized coordinate. The optional
+`width`, the data size by default, lists only the hidden positions below it, as a row-major
+reconstruction prefix needs, and the index type follows it:
+
+```lean (name := hiddenIdxPrefix)
+-- A prefix of width three keeps the hidden positions below
+-- three, as an `Array (Fin 3)`.
+#eval BlockMAE.hiddenIndices (dataShape := [4]) blocks 2 1 3
+```
+
+```leanOutput hiddenIdxPrefix
+#[2]
+```
+
+Matching policy arguments are still essential:
 the index type cannot prevent masking with one policy and scoring with another.
 
 # Proof And Runtime Boundary
@@ -149,14 +171,15 @@ The block-mask theorems establish:
 - the value of `BlockMask.apply` at every coordinate (`BlockMask.apply_scalar_at`): zero at a
   hidden in-bounds coordinate, the input entry at a visible one, and no entry out of bounds
 - the hidden and visible in-bounds cases, as the corollaries `BlockMask.hidden_scalar_eq_zero` and
-  `BlockMask.visible_scalar_eq_input`.
+  `BlockMask.visible_scalar_eq_input`
+- the link between `BlockMAE.hiddenIndices` and `BlockMask.apply`: a flattened position is listed
+  exactly when the block-hidden predicate holds at its unlinearized coordinate, at every width
+  (`BlockMAE.mem_hiddenIndices`), so with the same policy arguments `apply` reads zero at the
+  listed positions and the input entry at the others (`BlockMAE.apply_scalar_at_unlinearize`).
 
 They do not establish:
 
 - correctness of patch extraction or data augmentation
-- a link between `BlockMAE.hiddenIndices` and `BlockMask.apply`: the materializer filters flattened
-  positions with the same block-hidden predicate, but no theorem states that its indices are the
-  positions `apply` zeroes
 - equivalence to a full PyTorch MAE, JEPA, VICReg, or Barlow Twins training script
 - stopped-gradient behavior of a target encoder as a statement about differentiation
 - exclusion of collapsed minimizers, or quality and downstream usefulness of representations

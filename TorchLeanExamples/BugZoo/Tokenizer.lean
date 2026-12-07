@@ -6,13 +6,9 @@ Authors: TorchLean Team
 
 module
 
-public meta import TorchLean.Tensor.Einops.Elab.Einsum
-public meta import TorchLean.Tensor.Einops.Elab.Pack
-public meta import TorchLean.Tensor.Literal
-public meta import TorchLean.Tensor.Einops.Elab.Transform
-public meta import TorchLean.Tensor.Tactic.Einops.Report
 public import TorchLean.Tensor.Literal
 public import TorchLean.Tensor.Tactic.Init
+public import TorchLean.Tensor.Datatype
 
 /-!
 # BugZoo: tokenizer/import boundary
@@ -31,7 +27,8 @@ padding and end-of-sequence metadata matches the model. Importers must check tho
 
 @[expose] public section
 
-namespace TorchLean.Examples.BugZoo
+namespace TorchLeanExamples.BugZoo
+open TorchLean
 
 /-- The tokenizer metadata that must agree with the model's embedding table. -/
 structure Tokenizer where
@@ -54,4 +51,4 @@ theorem Tokenizer.token_lt_vocabulary {vocabularySize sequenceLength : Nat}
     sequence[position].val < vocabularySize :=
   sequence[position].isLt
 
-end TorchLean.Examples.BugZoo
+end TorchLeanExamples.BugZoo

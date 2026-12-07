@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -78,23 +77,17 @@ gradients or change during training.
   * `stateShapes`
   * the ordered shapes of parameters and persistent buffers
 *
-  * `initState`
-  * reproducible Float-authored initial values for that shape list
+  * `init`
+  * the initialization plan of that shape list: a seeded scheme or a supplied Float tensor for each
 *
-  * `runtimeInit`
-  * an optional storage-first initializer for executable Float runtimes
-*
-  * `requiresGrad`
-  * one gradient flag for each entry of `stateShapes`
+  * `roles`
+  * one role for each entry of `stateShapes`: trainable, frozen or a buffer
 *
   * `validateConfig`
   * value-level checks, such as a valid dropout probability, before runtime allocation or lowering
 *
-  * `updateBuffers`
-  * an optional train/eval-dependent update for state such as running statistics
-*
-  * `updatesBuffersInForward`
-  * whether a composite layer delegates buffer updates to its nested forward programs
+  * `bufferEffect`
+  * what a training forward does to the buffers, such as updating running statistics
 *
   * `forward`
   * the execution-polymorphic tensor program from `σ` to `τ`
@@ -107,13 +100,13 @@ entries with equal shapes can still be exchanged incorrectly.
 
 `validateConfig` handles facts that equality of shapes does not express. A dropout probability
 can be outside its allowed interval even though the layer preserves its input shape perfectly.
-Likewise, the state layout says where a running statistic lives, while `updateBuffers` says how
+Likewise, the state layout says where a running statistic lives, while `bufferEffect` says how
 training changes it. Reading the fields together separates three obligations: dimensions must
 compose, configuration values must be accepted, and the forward program must use state in the
 intended order.
 
-A linear layer from two inputs to one output makes the relation between state shapes and gradient
-flags concrete. Its state contains a weight matrix and a bias vector:
+A linear layer from two inputs to one output makes the relation between state shapes and roles
+concrete. Its state contains a weight matrix and a bias vector:
 
 ```lean (name := bmTiny)
 -- Building the affine map fixes the weight and bias values
@@ -129,24 +122,24 @@ def bmTiny (seed : Nat) : nn.Sequential [2] [1] :=
 
 Weight first, then bias, in that order, with the weight stored as $`[\mathrm{out},\mathrm{in}]`.
 Both entries are trainable. For this layer the weight has two entries and the bias has one, giving
-three scalar parameters, but the two entries in `requiresGrad` below refer to those two tensors,
-not to the three individual scalars. That convention scales to a large matrix without storing a
-separate flag for every coordinate. In the flag array, positions follow the same weight-then-bias
-order as the state list:
+three scalar parameters, but the two roles below belong to those two tensors, not to the three
+individual scalars. That convention scales to a large matrix without storing a separate role for
+every coordinate. The roles are a pack over the same shape list as the initialization plan, so
+there is exactly one per state tensor, in the same weight-then-bias order:
 
 ```lean (name := bmGrad)
--- The two flags belong to whole state tensors: the weight
+-- The two roles belong to whole state tensors: the weight
 -- and the bias are both trainable.
-#eval (bmTiny 2026).requiresGrad
+#eval Pack.toArray (bmTiny 2026).roles
 ```
 ```leanOutput bmGrad (whitespace := lax)
-#[true, true]
+#[TorchLean.StateRole.trainable, TorchLean.StateRole.trainable]
 ```
 
-A frozen embedding table or a running batch-norm statistic is the case where one of those flags is
-`false` while the shape stays in the list. That's why `requiresGrad` is a separate flag list rather
-than a shorter shape list: the value is still state the module owns and a checkpoint must carry. It
-just doesn't receive a gradient.
+A frozen embedding table (`frozen`) or a running batch-norm statistic (`buffer`) is the case where
+a tensor is not trainable while its shape stays in the list. That's why the roles are separate from
+the shape list rather than a shorter one: the value is still state the module owns and a checkpoint
+must carry. It just doesn't receive a gradient.
 
 Sequential composition is correspondingly small. The model type is `nn.Sequential`:
 
@@ -173,7 +166,7 @@ Manual runtime code can instantiate that definition as a live module:
 -- The same parameters can run in training mode and then
 -- evaluation mode through the module.
 let checked := (← nn.buildIO model).model
-let module ← nn.Module.instantiate checked { device := .cpu }
+let module ← nn.Module.instantiate checked { backend := .maintained .cpu }
 let trainingOutput ← module.forward input
 module.eval
 let evaluationOutput ← module.forward input
@@ -238,10 +231,10 @@ whole lookup:
 -- token selects one learned row.
 def bmTable := nn.build 2026 (nn.embedding 5 3)
 
-#check bmTable.model [1, 3]
+#check bmTable.toIndexedModel [1, 3]
 ```
 ```leanOutput bmEmbedding (whitespace := lax)
-bmTable.model [1, 3] :
+bmTable.toIndexedModel [1, 3] :
   nn.IndexedModel [1, 3] ([1, 3] ++ [3])
     (Fin 5)
 ```
@@ -256,8 +249,9 @@ a comment. In runtime code the pieces fit together as:
 let table := nn.build 2026 <| nn.embedding vocab embedDim
 let tokenShape := [batch, seqLen]
 let tokenIds ← Tensor.checkIndices vocab rawTokenIds
-let module ← nn.IndexedModule.instantiate (table.model tokenShape) { device := .cpu }
-let vectors ← module.forward tokenIds (mode := some .eval)
+let module ←
+  nn.Module.create (table.toIndexedModel tokenShape) { backend := .maintained .cpu }
+let vectors ← module.run Pack.nil (Pack.singleton tokenIds) (mode := some .eval)
 ```
 
 Repeated identifiers select the same row and therefore accumulate into the same weight gradient.
@@ -276,7 +270,7 @@ let frozenTable := nn.Embedding.fromWeight weight (freeze := true)
 
 Here the type of `weight` fixes the vocabulary and embedding dimensions. Of the two tables, the
 first participates in reverse mode, while the second remains part of module state but receives no
-parameter gradient (the `requiresGrad := false` case from the field list above). Current embedding
+parameter gradient (the `frozen` role from the field list above). Current embedding
 modules use dense row lookup and scatter-add gradients. Options that change PyTorch's forward or
 backward semantics, such as `padding_idx`, `max_norm`, frequency-scaled gradients, and sparse
 gradients, require their own checked definitions and aren't accepted as ignored flags.
@@ -557,13 +551,13 @@ filters, and a pooling step, so its classifier width can be worked out by hand.
 def bmCnnStage : nn.ConvPoolBlock.Config 2 :=
   { block :=
       { convolution :=
-          { outChannels := 4, kernelSize := [3, 3] } }
+          { outChannels := 4, kernel := ![3, 3] } }
     pooling :=
-      { kernelSize := [2, 2], stride := [2, 2] } }
+      { kernel := ![2, 2], stride := ![2, 2] } }
 
 /-- Three channels, 8 by 8, one stage, ten classes. -/
 def bmCnnConfig : nn.CNN.Config 2 :=
-  { inputChannels := 3
+  { inChannels := 3
     spatial := [8, 8]
     stages := [bmCnnStage]
     classCount := 10 }
@@ -575,7 +569,7 @@ def bmCnnConfig : nn.CNN.Config 2 :=
 Sequential: [1, 3, 8, 8] -> [1, 10], layers=5, params=482, state=482
   [0] Conv(rank=2, in=3, out=4): [1, 3, 8, 8] -> [1, 4, 6, 6]
     params=112, state=112 [[4, 3, 3, 3], [4]]
-  [1] relu: [1, 4, 6, 6] -> [1, 4, 6, 6] params=0, state=0 []
+  [1] ReLU: [1, 4, 6, 6] -> [1, 4, 6, 6] params=0, state=0 []
   [2] MaxPool(rank=2): [1, 4, 6, 6] -> [1, 4, 3, 3]
     params=0, state=0 []
   [3] reshape: [1, 4, 3, 3] -> [1, 36] params=0, state=0 []
@@ -653,7 +647,7 @@ Except.ok ()
              block :=
                { convolution :=
                    { outChannels := 4
-                     kernelSize := [9, 9] } } }]
+                     kernel := ![9, 9] } } }]
       }.validate
 ```
 ```leanOutput bmValidBad (whitespace := lax)
@@ -725,7 +719,7 @@ One block, small enough to read every parameter shape:
 /-- Two heads of width four over a model width of eight. -/
 def bmBlock :
     nn.Builder (nn.Sequential [1, 4, 8] [1, 4, 8]) :=
-  nn.transformerBlock
+  nn.transformerEncoderLayer
     { headCount := 2
       headWidth := 4
       feedForwardWidth := 32 }
@@ -735,21 +729,21 @@ def bmBlock :
 #eval nn.printSummary (nn.build 2026 bmBlock)
 ```
 ```leanOutput bmBlock (whitespace := lax)
-Sequential: [1, 4, 8] -> [1, 4, 8], layers=4, params=840, state=840
-  [0] Residual: [1, 4, 8] -> [1, 4, 8]
-    params=256, state=256 [[8, 8], [8, 8], [8, 8], [8, 8]]
-  [1] LayerNorm: [1, 4, 8] -> [1, 4, 8] params=16, state=16 [[8], [8]]
-  [2] Residual: [1, 4, 8] -> [1, 4, 8]
-    params=552, state=552 [[32, 8], [32], [8, 32], [8]]
-  [3] LayerNorm: [1, 4, 8] -> [1, 4, 8] params=16, state=16 [[8], [8]]
+Sequential: [1, 4, 8] -> [1, 4, 8], layers=1, params=840, state=840
+  [0] TransformerEncoderLayer(heads=2, headWidth=4, feedForwardWidth=32,
+    activation=GELU(approximate='tanh'), normalizeFirst=false, rmsNorm=false, gated=false):
+    [1, 4, 8] -> [1, 4, 8] params=840, state=840
+    [[8, 8], [8, 8], [8, 8], [8, 8], [8], [8], [32, 8], [32], [8, 32], [8], [8], [8]]
 ```
 
-Four rows show the architecture: attention inside a residual connection, a layer normalization, the
-position-wise feed-forward network inside another residual connection, and a second normalization.
-The first `Residual` holds four $`8\times8` matrices, which are the query, key, value, and output
-projections. The second holds $`[32,8]`, $`[32]`, $`[8,32]`, $`[8]`: the feed-forward network
-expands to `32` and comes back, with biases. Both normalizations hold a scale and a shift of width
-`8`.
+The block is one layer, `Transformer.EncoderLayer.forward`, and its row lists its options: post-norm
+(`normalizeFirst=false`), LayerNorm rather than RMSNorm, and a feed-forward network without a gate.
+Its state is in the order of the computation: attention inside a residual connection, a layer
+normalization, the position-wise feed-forward network inside another residual connection, and a
+second normalization. First come four $`8\times8` matrices, which are the query, key, value, and
+output projections, then the scale and shift of width `8` of the first normalization. Then
+$`[32,8]`, $`[32]`, $`[8,32]`, $`[8]`: the feed-forward network expands to `32` and comes back,
+with biases. Last come the scale and shift of the second normalization.
 
 Within attention, the four sequence positions acquire query, key, and value representations. Two
 heads split the projected features into groups of four, and attention combines positions before the
@@ -965,8 +959,10 @@ def bmBatchedSignal : Tensor Float [1, 8] :=
 Here the input is masked and the target is not. Choosing which reconstructed coordinates contribute
 to the loss is a separate part of the masked-reconstruction objective. The reconstruction width
 appears in the target shape, and an oversized prefix is reported as an ordinary construction error
-(it isn't truncated). `hiddenIndices` returns the flattened coordinates selected by the same mask,
-so a weighted loss can exclude visible coordinates without duplicating the mask convention.
+(it isn't truncated). `hiddenIndices` returns the flattened coordinates selected by the same mask
+(`SelfSupervised.BlockMAE.apply_scalar_at_unlinearize`: `apply` reads zero exactly at the listed
+positions), so a weighted loss can exclude visible coordinates without duplicating the mask
+convention.
 
 For the first mask, reconstruction errors at positions zero, one, four, and five concern hidden
 readings. Errors at positions two, three, six, and seven concern readings the model could already
@@ -989,40 +985,40 @@ transformation did: the transcripts above are instances of those two statements.
 Masks change which data reaches the model. A low-rank adapter instead changes a parameterized
 projection without replacing its base weight {Informal.citep lora2022}[].
 
-The LoRA tensor helpers live in `TorchLean.NN.LoRA`, under `LoRA`. An
-input whose final axis has size `inputWidth` multiplies a base weight of shape
-`[inputWidth, outputWidth]` on the right. Every leading axis is preserved, so the same definition
-handles a vector, a batch, or several leading axes. An adapter stores
+The LoRA tensor helpers live in `TorchLean.NN.LoRA`, under `LoRA`. The base weight has the
+`[outputWidth, inputWidth]` layout of `nn.linear` above, so the weight of the layer being adapted is
+passed as it is, and each row of an input whose final axis has size `inputWidth` is multiplied by
+it. Every leading axis is preserved, so the same definition handles a vector, a batch, or several
+leading axes. An adapter stores PEFT's two factors
 
 $$`
-A:\operatorname{Tensor}\;\alpha\;[\mathrm{inputWidth},\mathrm{rank}],
+A:\operatorname{Tensor}\;\alpha\;[\mathrm{rank},\mathrm{inputWidth}],
 \qquad
-B:\operatorname{Tensor}\;\alpha\;[\mathrm{rank},\mathrm{outputWidth}],
+B:\operatorname{Tensor}\;\alpha\;[\mathrm{outputWidth},\mathrm{rank}],
 `
 
-and contributes $`\mathrm{scale}\cdot(AB)` to the base weight. This helper uses
-`[inputWidth, outputWidth]` weights, so its orientation must be distinguished from the
-`[out, in]` convention of `nn.linear` above. A rank-one adapter makes the update an outer product:
+and contributes $`(BA)\cdot\mathrm{scale}` to the base weight. A rank-one adapter makes the update
+an outer product:
 
 ```lean (name := bmLora)
 -- The adapter adds a scaled low-rank product to this fixed
 -- base projection.
 /-- A base projection keeping two of three coordinates. -/
-def bmBase : Tensor Float [3, 2] :=
-  [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]]
+def bmBase : Tensor Float [2, 3] :=
+  [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
 
 def bmAdapter : LoRA.Parameters Float 3 1 2 :=
-  { inputFactor := [[1.0], [0.0], [2.0]]
-    outputFactor := [[1.0, 3.0]] }
+  { inputFactor := [[1.0, 0.0, 2.0]]
+    outputFactor := [[1.0], [3.0]] }
 
 #eval LoRA.weightUpdate bmAdapter (0.5 : Float)
 ```
 ```leanOutput bmLora (whitespace := lax)
-[[0.500000, 1.500000], [0.000000, 0.000000],
- [1.000000, 3.000000]]
+[[0.500000, 0.000000, 1.000000],
+ [1.500000, 0.000000, 3.000000]]
 ```
 
-$`AB` is the outer product $`(1,0,2)^{\top}(1,3)`, and half of it is the matrix above. Adding it to
+$`BA` is the outer product $`(1,3)^{\top}(1,0,2)`, and half of it is the matrix above. Adding it to
 the base weight gives the weight the adapted layer actually applies:
 
 ```lean (name := bmLoraWeight)
@@ -1032,13 +1028,13 @@ the base weight gives the weight the adapted layer actually applies:
   (0.5 : Float)
 ```
 ```leanOutput bmLoraWeight (whitespace := lax)
-[[1.500000, 1.500000], [0.000000, 1.000000],
- [1.000000, 3.000000]]
+[[1.500000, 0.000000, 1.000000],
+ [1.500000, 1.000000, 3.000000]]
 ```
 
-In the base weight the third row was all zeros, and in the effective weight it carries $`(1,3)`:
-the adapter gave the layer a use for a coordinate that the base weight discarded. Applying it to
-two input rows:
+In the base weight the third column was all zeros, and in the effective weight it carries
+$`(1,3)`: the adapter gave the layer a use for a coordinate that the base weight discarded.
+Applying it to two input rows:
 
 ```lean (name := bmLoraApply)
 -- Apply the same effective projection to both rows.
@@ -1053,12 +1049,12 @@ def bmRows : Tensor Float [2, 3] :=
 [[2.500000, 5.500000], [1.500000, 1.500000]]
 ```
 
-Against the base weight alone:
+Against the base layer alone, `Tensor.linear` on the same weight with a zero bias:
 
 ```lean (name := bmBaseApply)
 -- The base-only result isolates the contribution already
 -- present before the adapter is added.
-#eval Tensor.matmul bmRows bmBase
+#eval Tensor.linear bmRows bmBase (Tensor.full [2] 0.0)
 ```
 ```leanOutput bmBaseApply (whitespace := lax)
 [[1.000000, 1.000000], [1.000000, 0.000000]]
@@ -1069,9 +1065,9 @@ row has an additional contribution from its nonzero third coordinate. The call s
 `(batchShape := [2])` because the input type is `Tensor α (batchShape ++ [inputWidth])`, and
 Lean won't invert that from a literal shape `[2, 3]` on its own.
 
-The two rows also separate the adapter's contributions: the first row multiplies every row of the
-effective weight, so its outputs add to `(2.5, 5.5)`, and the second selects only the first weight
-row, giving `(1.5, 1.5)`. Keeping the base result beside the adapted result makes the change
+The two rows also separate the adapter's contributions: the first row adds up every column of the
+effective weight, so its outputs are `(2.5, 5.5)`, and the second selects only the first weight
+column, giving `(1.5, 1.5)`. Keeping the base result beside the adapted result makes the change
 visible independently of any training procedure. The chosen rank restricts how the weight update is
 factored. Here we supplied both factors by hand, so the outputs show their effect before any
 training.
@@ -1095,13 +1091,14 @@ TorchLean therefore writes:
 -- The objective interprets model outputs and targets; it
 -- does not alter the layer architecture.
 Trainer.create model { objective := .mse }
-Trainer.create model { objective := .oneHotCrossEntropy 0 }
-Trainer.create model { objective := .custom lossProgram }
+Trainer.create model { objective := .crossEntropy 0 }
+Trainer.create model { objective := .custom "my loss" lossProgram }
 ```
 
-Mean-squared error is the default objective. Classification variants specify their target
-convention and the zero-based class dimension. For example, `[batch, classes]` uses axis `1`, while
-`[batch, time, vocabulary]` uses axis `2`. A custom objective supplies a checked scalar loss
+Mean-squared error is the default objective. Cross entropy takes class weights of the output's
+shape, such as one-hot rows, and the zero-based class dimension. For example, `[batch, classes]`
+uses axis `1`, while `[batch, time, vocabulary]` uses axis `2`. A custom objective supplies a
+checked scalar loss program and a name, which a saved run's settings record in place of the
 program. This makes the loss visible in the training configuration rather than baking it into the
 model architecture.
 

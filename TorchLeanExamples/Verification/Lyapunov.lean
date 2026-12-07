@@ -8,7 +8,7 @@ module
 
 public import Mathlib.Analysis.SpecialFunctions.Gamma.Basic
 public import Mathlib.Data.Nat.Factorial.DoubleFactorial
-public import TorchLean.NN.Program
+public import TorchLean.NN.Functional
 
 /-!
 # TwoStage Core
@@ -31,7 +31,8 @@ open FloatLib.Floats.Formats.BinaryInterchange (Model FloatFormat)
 
 open TorchLean.Tensor
 
-namespace TorchLean.Examples.Lyapunov
+namespace TorchLeanExamples.Verification.Lyapunov
+open TorchLean
 
 /-- State dimension for the 2D Lyapunov example. -/
 abbrev xDim : Nat := 2
@@ -205,17 +206,9 @@ def lossFromDynamics
     (cV cD : β) : m (Ops.Ref (m := m) (α := β) []) := do
   let prod ← Ops.apply (m := m) (α := β) (.mul (s := xShape))
       (gradV, dynamics, ())
-  let Vdot ←
-      (Ops.Ref.cast (Shape.reduce_finRange xShape) <$>
-        Ops.apply (m := m) (α := β)
-          (.reduce (s := xShape) .sum (List.finRange _) false
-            (fun h => by rcases h with h | h <;> cases h)) (prod, ()))
+  let Vdot ← nn.functional.sum (m := m) (α := β) prod
   let xSqV ← Ops.apply (m := m) (α := β) (.mul (s := xShape)) (x, x, ())
-  let xSq ←
-      (Ops.Ref.cast (Shape.reduce_finRange xShape) <$>
-        Ops.apply (m := m) (α := β)
-          (.reduce (s := xShape) .sum (List.finRange _) false
-            (fun h => by rcases h with h | h <;> cases h)) (xSqV, ()))
+  let xSq ← nn.functional.sum (m := m) (α := β) xSqV
   let posScaled ← Ops.apply (m := m) (α := β) (.scale (s := []))
       (xSq, .data (Ops.dataConst (m := m) (α := β) (Tensor.scalar cV)), ())
   let posExpr ← Ops.apply (m := m) (α := β) (.sub (s := []))
@@ -259,4 +252,4 @@ def lossProgram (width : Nat) :
           lossFromDynamics (m := m) x V gradV dynamics cV cD
           : m (Ops.Ref (m := m) (α := β) []))
 
-end TorchLean.Examples.Lyapunov
+end TorchLeanExamples.Verification.Lyapunov

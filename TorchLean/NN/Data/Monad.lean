@@ -101,12 +101,13 @@ universe u v
 
 /-- Continuations that agree on every value `x` can return give the same bind:
 `(∀ a, CanReturn x a → f a = g a) → x >>= f = x >>= g`. -/
-theorem WeaklyLawfulMonadAttach.bind_congr {m : Type u → Type v} [Monad m] [LawfulMonad m]
+theorem WeaklyLawfulMonadAttach.bind_congr_of_canReturn {m : Type u → Type v}
+    [Monad m] [LawfulMonad m]
     [MonadAttach m] [WeaklyLawfulMonadAttach m] {α β : Type u} {x : m α} {f g : α → m β}
     (h : ∀ a, MonadAttach.CanReturn x a → f a = g a) : x >>= f = x >>= g := by
   rw [← WeaklyLawfulMonadAttach.attach_bind_val (f := f),
     ← WeaklyLawfulMonadAttach.attach_bind_val (f := g)]
-  exact _root_.bind_congr fun a => h a.val a.property
+  exact bind_congr fun a => h a.val a.property
 
 end TorchLean
 

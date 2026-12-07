@@ -304,10 +304,10 @@ def write_index(docs: Path) -> None:
         <span>TorchLean.Verify.Capture.Error</span>
         <p>Concrete numerical certificates for captured programs.</p>
       </a>
-      <a class="tl-api-card" href="./TorchLean/Verify/Floats/FP32.html">
+      <a class="tl-api-card" href="./TorchLean/Verify/Floats/Rounded.html">
         <strong>Use FloatLib formats</strong>
-        <span>TorchLean.Verify.Floats.FP32</span>
-        <p>The rounded-real binary32 specialization of FloatLib's NF model.</p>
+        <span>TorchLean.Verify.Floats.Rounded</span>
+        <p>FloatLib's NF model on the grid of a binary format.</p>
       </a>
     </section>
 
@@ -534,6 +534,23 @@ def polish_importgraph(page: Path) -> None:
     if 'name="viewport"' not in html:
         html = html.replace("</head>",
                             '<meta name="viewport" content="width=device-width, initial-scale=1">\n</head>', 1)
+    # The page's icon is TorchLean's: the first icon link of the head becomes it and any other is
+    # dropped, so a second run leaves the page as it is. A head without one gets it at its end.
+    icon = '<link rel="icon" href="../assets/media/brand/torchlean-logo.png" type="image/png">'
+    head, end, rest = html.partition("</head>")
+    kept = False
+
+    def replace_icon(match: re.Match[str]) -> str:
+        nonlocal kept
+        rel = re.search(r"""\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", match[2],
+                        re.IGNORECASE)
+        if rel is None or "icon" not in (rel[1] or rel[2] or rel[3]).lower().split():
+            return match[0]
+        first, kept = not kept, True
+        return match[1] + icon + match[3] if first else ""
+
+    head = re.sub(r"([ \t]*)(<link\b[^>]*>)(\n?)", replace_icon, head, flags=re.IGNORECASE)
+    html = head + ("" if kept else icon + "\n") + end + rest
     if 'id="torchlean-importgraph-controls"' not in html:
         controls = """<style id="torchlean-importgraph-controls">
     @media (max-width: 700px) {

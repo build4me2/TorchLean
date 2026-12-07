@@ -34,11 +34,18 @@ abbrev SessionM (α : Type) [Storage α] :=
 /--
 `Ops` instance for the eager Torch-style runtime. Each operator is recorded at once on the hidden
 mutable tape of the `Session` it reads: `detach` by `Session.detach`, every other
-operator by `Session.apply` under its selected capsule.
+operator by `Session.apply` under its selected capsule, whose outputs it returns.
 
-`updateBuffers?` writes the updated values back to the parameters that do not require gradients.
-On a CUDA session, `applyNative?` runs `Op.rfft`, `Op.irfft` and `Op.selectiveScan` with
-`Session.apply` and declines every other operator.
+`updateBuffers?` reads each parameter it names as the parameter's own current value, not the
+recorded leaf, which under mixed precision is the compute-format copy: a stale host copy
+synchronized first (`Param.syncToHost`). A value that is not a parameter is the recorded one. It
+writes the updated values back to the state tensors whose role is a buffer (`StateRole.buffer`),
+never to a trainable or frozen parameter, or, while the session has a sink
+(`Session.State.bufferSink`), hands the update to the sink as a `Session.BufferUpdate` and writes
+nothing. With a sink the forward reads only the values that are not parameters, which a reset of
+the tape drops; a parameter is read when the sink runs the update, and only if the sink's `read`
+gives no value for it, so a parameter whose value comes from a provider is not fetched again for an
+update whose sink supplies it.
 -/
 instance instOpsSessionM {α : Type} [Storage α] [Context α] [TensorTransfer α] :
     Ops (SessionM α) α where
@@ -47,56 +54,84 @@ instance instOpsSessionM {α : Type} [Storage α] [Context α] [TensorTransfer �
   dataConst := fun x => x
   mapData := fun f x => f x
   observe := fun x session => do return (← session.getValue x).item
-  updateBuffers? := some fun refs input update session => do
+  updateBuffers? := some fun roles refs input update session => do
     let parameters ← session.paramsByLeaf.get
-    let storages ← session.parameterStorageByLeaf.get
-    let rec read : {ss : List Shape} → Pack (TensorRef α) ss → IO (TensorPack α ss)
+    -- How each value the update starts from is read. A parameter's current value whatever the
+    -- host cache holds, a stale host copy synchronized first; reading the recorded leaf instead
+    -- gave under mixed precision the compute-format copy, so what a step computed depended on
+    -- whether the parameters had been read back. A value that is not a parameter is read now, as
+    -- recorded.
+    let rec readersOf : {ss : List Shape} → Pack (TensorRef α) ss →
+        IO (Pack (fun s => IO (Tensor α s)) ss)
       | [], .nil => pure .nil
       | shape :: _, .cons ref rest => do
           session.validateTensorRef ref
-          let value ←
-            match parameters[ref.id]?, storages[ref.id]? with
-            | some parameter, some storage => do
-                if ← storage.hostSynced.get then
-                  let value ← parameter.get
-                  if h : value.shape = shape then pure (value.cast h)
-                  else throw <| IO.userError "buffer update: state shape mismatch"
-                else session.getValue ref
-            | _, _ => session.getValue ref
-          pure (.cons value (← read rest))
-    let values ← update (← read refs) (← session.getValue input)
-    let rec write : {ss : List Shape} → Pack (TensorRef α) ss → TensorPack α ss → IO Unit
-      | [], .nil, .nil => pure ()
-      | _ :: _, .cons ref rest, .cons value values => do
-          if let some parameter := parameters[ref.id]? then
-            unless parameter.requiresGrad do
-              parameter.set (SomeTensor.ofTensor value)
-          write rest values
-    write refs values
-  apply := fun {ins rest s} op [supported : Op.Supported α op] args sess =>
-    match ins, rest, op, args with
-    | _, _, .detach, (x, ()) =>
+          let reader : IO (Tensor α shape) ← match parameters[ref.id]? with
+            | some parameter => pure do
+                Param.syncToHost parameter.param
+                let value ← parameter.get
+                if h : value.shape = shape then pure (value.cast h)
+                else throw <| IO.userError "buffer update: state shape mismatch"
+            | none => do
+                let value ← session.getValue ref
+                pure (pure value)
+          pure (.cons reader (← readersOf rest))
+    let rec readAll : {ss : List Shape} → Pack (fun s => IO (Tensor α s)) ss → IO (TensorPack α ss)
+      | [], .nil => pure .nil
+      | _ :: _, .cons reader rest => do pure (.cons (← reader) (← readAll rest))
+    -- Before anything is read or written: inside a replay region the update does not run.
+    session.noteBufferUpdate
+    let readers ← readersOf refs
+    let x ← session.getValue input
+    -- Hand `put` each new value of a buffer, with its position.
+    let rec write : {ss : List Shape} → StateRoles ss → Pack (TensorRef α) ss → TensorPack α ss →
+        Nat → (Nat → SomeParam α → SomeTensor α → IO Unit) → IO Unit
+      | [], .nil, .nil, .nil, _, _ => pure ()
+      | _ :: _, .cons role roles, .cons ref rest, .cons value values, i, put => do
+          if role == .buffer then
+            if let some parameter := parameters[ref.id]? then
+              put i parameter (SomeTensor.ofTensor value)
+          write roles rest values (i + 1) put
+    match ← session.bufferSink.get with
+    | none =>
+      write roles refs (← update (← readAll readers) x) 0 fun _ parameter value =>
+        parameter.set value
+    | some sink =>
+      let rec storagesOf : {ss : List Shape} → Pack (TensorRef α) ss →
+          List (Option (Param.Cells α))
+        | [], .nil => []
+        | _ :: _, .cons ref rest => (parameters[ref.id]?.map (·.cells)) :: storagesOf rest
+      -- The values the update starts from: those `lookup` gives, else those of `readers`, a
+      -- parameter read only now.
+      let rec reread : {ss : List Shape} → Pack (fun s => IO (Tensor α s)) ss → Nat →
+          (Nat → IO (Option (SomeTensor α))) → IO (TensorPack α ss)
+        | [], .nil, _, _ => pure .nil
+        | shape :: _, .cons reader rest, i, lookup => do
+          let value ← match ← lookup i with
+            | some stored =>
+              if h : stored.shape = shape then pure (stored.cast h)
+              else throw <| IO.userError "buffer update: state shape mismatch"
+            | none => reader
+          pure (.cons value (← reread rest (i + 1) lookup))
+      sink
+        { storages := storagesOf refs
+          run := fun lookup put => do
+            write roles refs (← update (← reread readers 0 lookup) x) 0 fun i _ value =>
+              put i value }
+  applyAll := fun {ins outs} op [supported : Op.Supported α op] args sess =>
+    match ins, outs, op, args with
+    | _, _, .detach (s := s), (x, ()) => do
       letI := supported.caps
-      Session.detach (α := α) sess (sh := s) x
-        (name := some (Op.encode ⟨_, _, Op.detach (s := s)⟩).tag)
+      return (← Session.detach (α := α) sess (sh := s) x
+        (name := some (Op.encode ⟨_, _, Op.detach (s := s)⟩).tag), ())
     | ins, _, op, args => do
         let args ← Session.Args.ofPorts sess ins args
         letI := supported.caps
         sess.apply (Op.encode ⟨ins, _, op⟩).tag op args
-  applyRandom := fun {ins _ _} op [supported : Op.Supported α op] seed args sess => do
-    let some withKey := Op.withKey? op |
-      throw <| IO.userError s!"torch: {(Op.encode ⟨ins, _, op⟩).tag} takes no random key"
+  applyRandom := fun {ins _} op seed args sess => do
     let args ← Session.Args.ofPorts sess ins args
-    letI := supported.caps
-    sess.applyRandom (Op.encode ⟨ins, _, op⟩).tag withKey seed args
-  applyNative? := some fun {ins _ _} op [supported : Op.Supported α op] args sess => do
-    let native : Bool := match op with
-      | .rfft .. | .irfft .. | .selectiveScan .. => true
-      | _ => false
-    if !sess.options.usesCUDA || !native then return none
-    let args ← Session.Args.ofPorts sess ins args
-    letI := supported.caps
-    some <$> sess.apply (Op.encode ⟨ins, _, op⟩).tag op args
+    letI : Op.Capabilities α := Op.Need.Supplied.empty.caps
+    return (← sess.applyRandom (Op.encode ⟨ins, _, op.at 0⟩).tag op.at seed args).1
   atomic := fun act sess => Session.atomic sess (act sess)
   const := fun {s} t => fun sess => Session.const (α := α) sess (sh := s) t
 

@@ -52,13 +52,16 @@ instances are the theorem objects; a floating-point evaluation is a separate cla
 sections identify how the runtime overrides of the Cholesky-based operations relate to the
 specification.
 
-For Cholesky, the proposition is
+For Cholesky over $`\mathbb{R}` or $`\mathbb{C}`, the proposition is
 
 $$`\operatorname{IsCholesky}(A,L)
 \;:\!\iff\;
 \bigl(\forall i<j,\;L_{ij}=0\bigr)
-\land\bigl(\forall i,\;0<L_{ii}\bigr)
-\land A=LL^\top.`
+\land\bigl(\forall i,\;L_{ii}\in\mathbb{R},\;0<L_{ii}\bigr)
+\land A=LL^{\mathsf H},`
+
+and with `upper := true`, PyTorch's `upper=True`, the factor is upper triangular and
+$`A=L^{\mathsf H}L`.
 
 For an $`m\times n` matrix $`A`, a $`Q` of shape $`m\times k` and an $`R` of shape $`k\times n`,
 over $`\mathbb{R}` or $`\mathbb{C}`, the proof-side QR proposition is
@@ -159,11 +162,13 @@ def vVec : Fin 3 → Float :=
 32.000000
 ```
 
-That is $`1\cdot4+2\cdot5+3\cdot6=4+10+18=32`, and the norm of `uVec` is $`\sqrt{14}`:
+That is $`1\cdot4+2\cdot5+3\cdot6=4+10+18=32`, and the norm of `uVec` is $`\sqrt{14}`, computed
+as $`3\sqrt{14/9}`, scaled by the largest magnitude as LAPACK's `nrm2` scales it so that no square
+overflows or underflows to zero:
 
 ```lean (name := normEval)
--- The norm takes the square root of the self-dot product,
--- whose value here is fourteen.
+-- The norm divides by the largest magnitude, three, and
+-- takes the square root of the scaled self-dot product.
 #eval Factorization.normFn uVec
 ```
 
@@ -196,12 +201,13 @@ def vTen : Tensor Float [3] := Tensor.from #[4.0, 5.0, 6.0]
 ```leanOutput tensorDotSig (whitespace := lax)
 @dot : {α : Type} → [inst : Storage α] →
   [Add α] → [Mul α] → [Zero α] → {s : Shape} →
-  Tensor α s → Tensor α s → α
+  Tensor α s → Tensor α s → optParam ReduceOrder ReduceOrder.leftFold → α
 ```
 
 The shape parameter is an arbitrary `Shape`, not `[n]`, because the definition is
-`Tensor.sum (a * b)`: it contracts every scalar leaf. On `[n]` that is the vector dot product, and
-on `[m, n]` it is the Frobenius inner product of two matrices.
+`Tensor.sum (a * b) order`: it contracts every scalar leaf, in the left fold unless the last
+argument names another order. On `[n]` that is the vector dot product, and on `[m, n]` it is the
+Frobenius inner product of two matrices.
 
 In the signature, the last `α` is the scalar result type, so no shape remains on the returned
 value. Both earlier occurrences of `Tensor α s` share one implicit `s`: Lean infers it from the
@@ -258,7 +264,7 @@ $$`L_{ij}
 \qquad(i>j).`
 
 Entries with $`i<j` are set to zero. In the executable specification,
-{src "TorchLean/Tensor/Factorization.lean"}[`choleskyColsFn`] is a left fold that
+{src "TorchLean/Tensor/Factorization.lean"}[`choleskyColumns`] is a left fold that
 appends one column at a time. `choleskyFn` reads the resulting columns as a matrix, and
 `Tensor.cholesky`, the public executable entry point, wraps that function as a shaped tensor.
 
@@ -276,7 +282,9 @@ The two propositions are ordinary definitions, and their types say where they li
 ```
 
 ```leanOutput preds (whitespace := lax)
-@IsCholesky : {n : ℕ} → Matrix (Fin n) (Fin n) ℝ → Matrix (Fin n) (Fin n) ℝ → Prop
+@IsCholesky : {n : ℕ} →
+  {𝕜 : Type u_1} → [RCLike 𝕜] → Matrix (Fin n) (Fin n) 𝕜 → Matrix (Fin n) (Fin n) 𝕜 →
+    optParam Bool false → Prop
 ```
 
 ```leanOutput preds (whitespace := lax)
@@ -285,7 +293,9 @@ The two propositions are ordinary definitions, and their types say where they li
     Matrix (Fin k) (Fin n) 𝕜 → Prop
 ```
 
-`IsCholesky` takes real-valued Mathlib `Matrix` values, and `IsQR` values over any `RCLike` field.
+`IsCholesky` and `IsQR` take Mathlib `Matrix` values over any `RCLike` field, `IsCholesky` with the
+triangle as its last argument, lower by default. The recurrence below is real, so its theorem is
+the instance at `ℝ`.
 Their equalities are exact, and a floating-point residual tolerance is a separate property.
 
 The factor itself is the generic function, so it can be read at either scalar type:
@@ -407,14 +417,17 @@ example : IsCholesky choleskyA choleskyL := by
   · intro i j hij
     fin_cases i <;> fin_cases j <;> simp_all [choleskyL]
   · intro i
-    fin_cases i <;> simp [choleskyL]
-  · ext i j
+    exact ⟨2, by norm_num,
+      by fin_cases i <;> simp [choleskyL]⟩
+  · show choleskyA = choleskyL * choleskyL.conjTranspose
+    ext i j
     fin_cases i <;> fin_cases j <;>
       simp [choleskyA, choleskyL, Matrix.mul_apply,
         Fin.sum_univ_three] <;> norm_num
 ```
 
-The three bullets prove triangularity, the positive diagonal and reconstruction. Since the
+The three bullets prove triangularity, the positive real diagonal (each entry is the real `2`)
+and reconstruction, where `choleskyL.conjTranspose` is the transpose over `ℝ`. Since the
 candidate contains only integers, the proof needs no square-root computation or floating tolerance.
 The first bullet enumerates the nine index pairs and discards the six where `i < j` fails (the
 surviving three are literal zeros), the second reads the three diagonal entries `2`, and the third
@@ -580,30 +593,31 @@ before it adds the normalized residual to the basis. Thus the pivot hypothesis d
 where a new independent feature direction is actually added to the factor.
 
 TorchLean's specification uses the same column-building pattern as Cholesky. `gramSchmidtFn`
-threads a list of basis columns and a list of `R` columns, and `Factorization.qr` runs it once to
-return both factors as tensors, `(Factorization.qr A).1` and `(Factorization.qr A).2`. A column
-whose residual norm is not positive, NaN included, takes no basis column, so a later independent
-column can still enter. Its `R` column holds only its coefficients against the basis built so far.
+threads a list of basis columns and a list of `R` columns, and `Tensor.qr` runs it once and writes
+both factors from it as tensors. A column whose residual norm is not positive, NaN included, takes
+no basis column, so a later independent column can still enter. Its `R` column holds only its
+coefficients against the basis built so far.
 
-Instead of a pair, the public operation returns a small structure, so the two factors have names:
+The operation returns a small structure, so the two factors have names, and a shape mode
+`Tensor.QRMode` fixes their shapes:
 
 ```lean (name := qrSigs)
--- The reduced factor structure keeps the shapes of Q and R
--- tied to the input dimensions.
+-- The factor structure keeps the shapes of Q and R
+-- tied to the input dimensions and the mode.
 #check Tensor.QRFactors
 #check @Tensor.qr
 ```
 
 ```leanOutput qrSigs
-TorchLean.Tensor.QRFactors (α : Type) [Storage α] (m n : ℕ) : Type
+TorchLean.Tensor.QRFactors (α : Type) [Storage α] (m n : ℕ) (mode : QRMode) : Type
 ```
 
 ```leanOutput qrSigs (whitespace := lax)
-@Tensor.qr : {α : Type} → [inst : Storage α] → [Context α] → {m n : ℕ} →
-  Tensor α [m, n] → QRFactors α m n
+@qr : {α : Type} → [inst : Storage α] → [Context α] → {m n : ℕ} →
+  Tensor α [m, n] → (mode : optParam QRMode QRMode.reduced) → QRFactors α m n mode
 ```
 
-The fields carry the reduced shapes:
+By default, in mode `.reduced`, the fields carry the reduced shapes:
 
 ```
 -- The shared inner dimension allows the two reduced factors
@@ -612,12 +626,14 @@ result.q : Tensor α [m, min m n]
 result.r : Tensor α [min m n, n]
 ```
 
-Every shape runs the same `gramSchmidtFn` schedule, which builds at most `min m n` basis columns.
-The entries of `Tensor.qr` are those of `Factorization.qr` cut to the reduced shapes, and the cut
-columns of `Q` and rows of `R` are zero. When `n ≤ m`, the shapes reduce to `[m, n]` and `[n, n]`
-and nothing is cut. For a wide matrix, $`R_{jj}=0` for every `j ≥ m`, so the positive-pivot
-hypothesis of `qMat_transpose_mul_self` and `isQR_of_pos` never holds: those theorems don't cover
-wide inputs.
+In mode `.sameShape`, `Tensor.qr A .sameShape` has `q : Tensor α [m, n]` and `r : Tensor α [n, n]`,
+the shapes of the exact theory below. Both modes run the same `gramSchmidtFn` schedule, which builds
+at most `min m n` basis columns, and write their factors from it directly. The columns of `Q` and
+the rows of `R` from the number of basis columns on are zero (`get2_qr_q_of_length_le`,
+`get2_qr_r_of_length_le`): rank deficiency is filled with zeros, not completed to an orthonormal
+set. When `n ≤ m`, the two modes give the same shapes `[m, n]` and `[n, n]`. For a wide matrix,
+$`R_{jj}=0` for every `j ≥ m`, so the positive-pivot hypothesis of `qMat_transpose_mul_self` and
+`isQR_of_pos` never holds: those theorems don't cover wide inputs.
 
 Three separate theorems correspond to the conjuncts of `IsQR` (over `ℝ` its diagonal is real with
 no proof needed). Upper-triangularity, like its Cholesky counterpart, needs no hypothesis:
@@ -673,16 +689,16 @@ At the tensor boundary the two results are restated through `Tensor.get2`:
 
 ```leanOutput qrTensor (whitespace := lax)
 @qr_reconstruction : ∀ {n m : ℕ} (A : Tensor ℝ [m, n]),
-  (∀ (j : Fin n), 0 < (Factorization.qr A).2.get2 j j) →
+  (∀ (j : Fin n), 0 < (A.qr QRMode.sameShape).r.get2 j j) →
     ∀ (i : Fin m) (j : Fin n), A.get2 i j =
-      ∑ k, (Factorization.qr A).1.get2 i k * (Factorization.qr A).2.get2 k j
+      ∑ k, (A.qr QRMode.sameShape).q.get2 i k * (A.qr QRMode.sameShape).r.get2 k j
 ```
 
 ```leanOutput qrTensor (whitespace := lax)
 @qrQ_orthonormal : ∀ {m n : ℕ} (A : Tensor ℝ [m, n]),
-  (∀ (j : Fin n), 0 < (Factorization.qr A).2.get2 j j) →
+  (∀ (j : Fin n), 0 < (A.qr QRMode.sameShape).r.get2 j j) →
     ∀ (a b : Fin n),
-      ∑ i, (Factorization.qr A).1.get2 i a * (Factorization.qr A).1.get2 i b =
+      ∑ i, (A.qr QRMode.sameShape).q.get2 i a * (A.qr QRMode.sameShape).q.get2 i b =
         if a = b then 1 else 0
 ```
 
@@ -735,9 +751,10 @@ Read `R` as three rows: `14 21 -14`, `0 175 -70`, `0 0 35`. Those are the exact 
 and the two structural facts are visible in the print. The strictly lower triangle is zero, which
 is `rMat_upper_triangular` and needs no hypothesis. The diagonal is `14`, `175`, `35`, all
 positive, which is a runtime observation, not a proof of positivity for the theorem's real
-instance. Positivity is not an accident of the example: $`r_{jj}=\|v_j\|` and `normFn` is a square
-root, so the diagonal can never be negative. Over the reals it can be zero, and the positive-pivot
-hypothesis excludes that case. Floating execution can also encounter NaN or overflow.
+instance. Positivity is not an accident of the example: $`r_{jj}=\|v_j\|` and `normFn` scales a
+square root by the largest magnitude, so the diagonal can never be negative. Over the reals it can
+be zero, and the positive-pivot hypothesis excludes that case. Floating execution can also
+encounter NaN or overflow.
 
 The first column of `Q` is $`(0.857143,0.428571,-0.285714)`, which is
 $`(12,6,-4)/14=(6/7,3/7,-2/7)`. The divisor `14` is $`\|a_0\|=\sqrt{144+36+16}=\sqrt{196}`, so it
@@ -774,14 +791,14 @@ Scaling by $`10^{18}` reveals the nonzero residual in this case:
 ```
 
 ```leanOutput qrDotsScaled
--20.816682
+-27.755576
 ```
 
 ```leanOutput qrDotsScaled
--277.555756
+582.867088
 ```
 
-So the two off-diagonal inner products are $`-2.08\times10^{-17}` and $`-2.78\times10^{-16}`, which
+So the two off-diagonal inner products are $`-2.78\times10^{-17}` and $`5.83\times10^{-16}`, which
 are small on the scale of a binary64 number near one. For the real factors the theorem gives zero,
 but these floating factors don't satisfy $`Q^\top Q=I` exactly. Bounding their deviation requires a
 rounding model, which the FP32 soundness chapter supplies for other operators and the factorization
@@ -847,19 +864,19 @@ tensor([[ -14.,  -21.,   14.],
 Every sign is flipped. LAPACK computes QR by Householder reflections, and the reflection at step
 `j` is chosen for numerical reasons that leave $`r_{jj}` negative here. Since $`(-Q)(-R)=QR`, this
 is a perfectly good factorization of the same matrix. The predicate `IsQR` itself allows negative
-diagonal entries, and in exact arithmetic signs are all it leaves free: `IsQR.isQR_iff` shows that
-when the first `k` columns of `A` are linearly independent, the condition under which PyTorch's
-documentation calls the decomposition unique up to the signs of `R`'s diagonal, two factorizations
-differ by a diagonal of `±1`, and `eq_of_isQR` that the Gram-Schmidt factors are the only ones whose
-`R` has a positive diagonal. The implementation theorems `isQR_of_pos` and
-`qrQ_orthonormal` concern TorchLean's own real Gram-Schmidt factors, not the floating factors
-returned by LAPACK; relating those needs, beyond normalizing the signs, an account of both
-algorithms' floating arithmetic.
+diagonal entries, and in exact arithmetic signs are all it leaves free:
+`IsQR.iff_exists_diagonal_signs` shows that when the first `k` columns of `A` are linearly
+independent, the condition under which PyTorch's documentation calls the decomposition unique up to
+the signs of `R`'s diagonal, two factorizations differ by a diagonal of `±1`, and `eq_of_isQR` that
+the Gram-Schmidt factors are the only ones whose `R` has a positive diagonal. The implementation
+theorems `isQR_of_pos` and `qrQ_orthonormal` concern TorchLean's own real Gram-Schmidt factors, not
+the floating factors returned by LAPACK; relating those needs, beyond normalizing the signs, an
+account of both algorithms' floating arithmetic.
 
 In the displayed run, LAPACK's reconstruction error is $`2.8\times10^{-14}`, while the Gram-Schmidt
 residual displays as zero even after scaling. For LAPACK, the measured orthonormality error is
 $`2.2\times10^{-16}`. For Gram-Schmidt, the larger of the two displayed off-diagonal products is
-$`2.8\times10^{-16}`, but those two entries alone don't measure the full Gram-matrix error. These
+$`5.8\times10^{-16}`, but those two entries alone don't measure the full Gram-matrix error. These
 measurements on one $`3\times3` matrix don't compare the algorithms' stability. Classical
 Gram-Schmidt can lose orthogonality as columns become nearly dependent. A stability analysis must
 relate the error to the input and the arithmetic across that wider class of cases.
@@ -940,11 +957,12 @@ This is a hypothesis about those particular factors. It is not a portable succes
 arbitrary QR implementations, whose nonzero diagonal entries can have either sign.
 
 For a wide $`2\times3` input, `Tensor.qr` returns `q : Tensor Float [2, 2]` and
-`r : Tensor Float [2, 3]`, and both types are known when Lean elaborates the program, not when it
-runs. For a matrix with a duplicated column, the reconstruction residual may remain small while
-`Qᵀ Q` differs from the identity, and floating cancellation can also leave tiny nonzero residual
-columns instead of the exact zero columns predicted over the reals. Reconstruction observed on one
-rank-deficient example doesn't discharge the positive-pivot hypothesis of the general theorem.
+`r : Tensor Float [2, 3]` (`[2, 3]` and `[3, 3]` in mode `.sameShape`), and both types are known
+when Lean elaborates the program, not when it runs. For a matrix with a duplicated column, the
+reconstruction residual may remain small while `Qᵀ Q` differs from the identity, and floating
+cancellation can also leave tiny nonzero residual columns instead of the exact zero columns
+predicted over the reals. Reconstruction observed on one rank-deficient example doesn't discharge
+the positive-pivot hypothesis of the general theorem.
 
 # Triangular Solves And Ridge Regression
 
@@ -990,15 +1008,15 @@ from earlier entries, dividing by a diagonal entry of `L`. The second traverses 
 factor in reverse order to obtain `x`. Adding `γ I` changes only the diagonal of the matrix being
 factored, not the supplied target vector. In kernel ridge regression, that vector contains the
 observed targets, while the returned vector contains coefficients used for predictions through the
-kernel. Over $`\mathbb R`, `solveRidge_spec` in
+kernel. Over $`\mathbb R`, `sum_mul_add_mul_solveRidge_eq_getScalar` in
 {src "TorchLean/Tensor/Factorization/Solve.lean"}[`FactorizationsSolve`] connects the returned
 coefficients to `(K + γ I) x = b`: for symmetric `K` such that `K + γ I` has positive Cholesky
 pivots, `Tensor.solveRidge K γ b` solves that system. Symmetry and positive pivots make the factor
 reconstruct `K + γ I`, and the pivots form its diagonal, so both substitutions divide safely.
 
-Each substitution has an exact theorem of its own. For a lower- or upper-triangular matrix with
-nonzero diagonal, `mulVec_triSolveLowerFn` and `mulVec_triSolveUpperFn` prove that substitution
-returns the solution, and `mulVec_cholSolveFn` combines them: `cholSolveFn L b` solves
+Both substitutions are one function with one exact theorem. For a lower- or upper-triangular matrix
+with nonzero diagonal, `mulVec_triSolveFn` proves that substitution returns the solution, and
+`mulVec_choleskySolve` combines the two solves: `choleskySolve L b` solves
 $`LL^\top x=b`. The `#eval` checks one `Float` input, which these real theorems don't cover. Kernel
 ridge regression and Gaussian process code use this path, so over $`\mathbb R` their linear solves
 are exact under the same hypotheses.
@@ -1015,14 +1033,14 @@ The relevant definitions and checks provide different guarantees:
 *
   * `Tensor.cholesky`, `Tensor.qr`
   * generic executable scalar backends
-  * public computation with statically checked input and reduced output shapes, and `Tensor.qr` runs
-    the proved `gramSchmidtFn` schedule for every shape
+  * public computation with statically checked input and output shapes, and `Tensor.qr` runs the
+    proved `gramSchmidtFn` schedule in both shape modes
 *
   * `IsCholesky`, `IsQR`
   * `ℝ` (`IsQR`: `ℝ` or `ℂ`)
   * exact algebraic specification
 *
-  * `Tensor.cholesky`, `Factorization.qr` in the proofs
+  * `Tensor.cholesky`, `Tensor.qr A .sameShape` in the proofs
   * `ℝ`
   * exact reconstruction under pivot hypotheses
 *
@@ -1032,7 +1050,7 @@ The relevant definitions and checks provide different guarantees:
 :::
 
 The `Float` output is evidence that the executable definitions behave as expected on those inputs.
-It isn't the proof of $`A=LL^\top` or $`Q^\top Q=I`: the $`-2.08\times10^{-17}` from `qrDots` is a
+It isn't the proof of $`A=LL^\top` or $`Q^\top Q=I`: the $`-2.78\times10^{-17}` from `qrDots` is a
 concrete demonstration that machine arithmetic doesn't generally satisfy those identities.
 Conversely, the real theorem doesn't prove a forward-error or backward-error bound for the Float
 execution.
@@ -1044,13 +1062,16 @@ development first proves the algebra over $`\mathbb R`, where it can reuse `Matr
 `EuclideanSpace`, and `gramSchmidtNormed_orthonormal'`. Its comparison with floating arithmetic is
 unproved, and an arithmetic formalization alone doesn't supply an algorithm's error bound.
 
-`choleskyColsFn`, `cholSolveFn`, and `solveRidgeFn` each have a `@[csimp]` theorem
-(`choleskyColsFn_eq_choleskyCols`, `cholSolveFn_eq_cholSolve`, `solveRidgeFn_eq_solveRidge`) that
-proves the definition equal to an internal array implementation, so the Cholesky and ridge-solve
-numerical examples run the array code while Lean proofs reason about the reference definitions. QR
-uses its separate Gram-Schmidt definition. The three proofs use no law of the arithmetic, so the
+`choleskyColumns`, `choleskySolve`, and `Factorization.solveRidge` each have a `@[csimp]` theorem
+(`choleskyColumns_eq_choleskyColumnsFast`, `choleskySolve_eq_choleskySolveFast`,
+`solveRidge_eq_solveRidgeFast`) that proves the definition equal to an internal array
+implementation, so the Cholesky and ridge-solve numerical examples run the array code while Lean
+proofs reason about the reference definitions. QR's `gramSchmidtFn` has one as well,
+`gramSchmidtFn_eq_gramSchmidtFnFast`, equating it with a fold that computes the coefficients, the
+residual and its norm once per column. The four proofs use no law of the arithmetic, so the
 equalities hold on `Float` as well as on $`\mathbb R`. The arrays retain computed columns, whereas
-reading the factor from the closure representation can repeatedly recompute earlier column prefixes.
+reading the factor from the closure representation can repeatedly recompute earlier column
+prefixes.
 
 For an audit, the reconstruction identities are collected in
 {src "TorchLean/Tensor/Factorization/Reconstruction.lean"}[

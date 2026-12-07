@@ -8,7 +8,6 @@ import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.CLI.Training.Command
 import TorchLean.NN.Data.Image
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.CNN
 import TorchLean.NN.Models.CausalTransformer.LanguageModel
@@ -30,7 +29,10 @@ import TorchLean.NN.Text.Generation
 import TorchLean.NN.Text.Vocabulary
 import TorchLean.NN.Trainer.Constructor
 import TorchLean.NN.Trainer.Train
-import TorchLean.NN.Op.Pointwise
+import TorchLean.NN.Op.Pointwise.Everywhere
+import TorchLean.NN.Op.Pointwise.Domain
+import TorchLean.NN.Op.Pointwise.Binary
+import TorchLean.NN.Op.Pointwise.ForwardMode
 import TorchLean.NN.Loss
 import TorchLean.NN.Session.Random
 import TorchLean.Verify.Trainer
@@ -72,7 +74,7 @@ representing individual scalars:
 ```lean (name := sfmModel)
 -- Keep the attenuation scale, exponential, and surface
 -- offset explicit.
-def sfmAttenuation : autograd.Function [] [] :=
+def sfmAttenuation : autograd.TensorFunction [] [] :=
   fun x => do
     let u ← Ops.apply .scale
         (x, .data (Ops.dataConst
@@ -211,12 +213,12 @@ parameter ranges, and noise assumptions that the derivative calculation leaves o
 
 # Scalar Constants In Differentiable Programs
 
-Decimal literal notation requires an instance that `autograd.Function` does not assume:
+Decimal literal notation requires an instance that `autograd.TensorFunction` does not assume:
 
 ```lean +error (name := sfmLiteral)
 -- A scalar-polymorphic function cannot assume
 -- decimal-literal support.
-example : autograd.Function [] [] :=
+example : autograd.TensorFunction [] [] :=
   fun x => TorchLean.Ops.apply .scale
       (x, .data (TorchLean.Ops.dataConst
         (Tensor.scalar 0.8)), ())
@@ -235,11 +237,11 @@ The missing instance follows from the scalar-polymorphic type:
 ```lean (name := sfmFunctionType)
 -- Inspect the scalar and operation interfaces available
 -- inside the function body.
-#print TorchLean.autograd.Function
+#print TorchLean.autograd.TensorFunction
 ```
 
 ```leanOutput sfmFunctionType (whitespace := lax)
-@[reducible] def TorchLean.autograd.Function : Shape → Shape → Type 1 :=
+@[reducible] def TorchLean.autograd.TensorFunction : Shape → Shape → Type 1 :=
 fun σ τ =>
   {α : Type} →
     [inst : Storage α] →
@@ -254,7 +256,7 @@ fun σ τ =>
 Inside the body, `α` is an abstract scalar type constrained only by `Storage` and `Context`.
 There's no `OfScientific α`, because `0.8` isn't meaningful for every scalar a tensor can hold.
 Integer constants and arithmetic expressions come from the standard `Zero`, `One`, `NatCast`,
-`Div`, and `Neg` interfaces, and `Context.defaultEpsilon` supplies a backend-selected numerical
+`Div`, and `Neg` interfaces, and `Algebraic.defaultEpsilon` supplies a backend-selected numerical
 safeguard:
 
 ```lean (name := sfmNumbers)
@@ -262,7 +264,7 @@ safeguard:
 -- safeguard at host Float.
 #eval ( ((1 / 2) : Float)
       , ((1 / 10) : Float)
-      , (Context.defaultEpsilon : Float) )
+      , (Algebraic.defaultEpsilon : Float) )
 ```
 
 ```leanOutput sfmNumbers (whitespace := lax)
@@ -298,7 +300,7 @@ primitives in one scalar objective:
 ```lean (name := sfmMixed)
 -- The mean contributes a factor of one third to each input
 -- derivative.
-def sfmMixed : autograd.Function [3] [] :=
+def sfmMixed : autograd.TensorFunction [3] [] :=
   fun xs => do
     let sq ← nn.functional.square xs
     let up ← nn.functional.shift sq 1
@@ -333,11 +335,10 @@ not the classical derivative of the forward function $`x^2`:
 ```lean (name := sfmDetach)
 -- Only the first factor contributes a derivative path
 -- through this product.
-def sfmDetached : autograd.Function [] [] :=
+def sfmDetached : autograd.TensorFunction [] [] :=
   fun x => do
     let c ← Ops.apply .detach (x, ())
-    nn.functional.mulB (s₁ := []) (s₂ := [])
-      (t := []) x c
+    nn.functional.mul (s₁ := []) (s₂ := []) x c
 
 #eval do
   let x : Tensor Float [] := Tensor.full [] 3.0
@@ -368,8 +369,8 @@ contributes the new coefficient too. We can check both parts with the same funct
 ```lean (name := sfmThree)
 -- Update the closed form when the inner coefficient
 -- changes.
-def sfmSteeper : autograd.Function [] [] :=
-  Examples.Transcendentals.exponential
+def sfmSteeper : autograd.TensorFunction [] [] :=
+  TorchLeanExamples.Transcendentals.exponential
     (scale := -3)
 
 #eval do
@@ -412,7 +413,7 @@ derivative of `exp` is a theorem about the operator table's `exp` arm, at every 
 ```leanOutput sfmAdjoint (whitespace := lax)
 @Op.exp_backward_eq_adjoint : ∀ {s : Shape} (x δ : Tensor ℝ s),
   HasFDerivAt (fun y => ((Op.exp.rule?.get ⋯).forward (y, ())).1)
-      (Op.slopeCLM fun c => Real.exp (Tensor.Rep.get x c)) x ∧
+      (Tensor.slopeCLM fun c => Real.exp (x.get c)) x ∧
     ((Op.exp.rule?.get ⋯).backward (x, ()) (δ, ())).1 =
       (ContinuousLinearMap.adjoint
         (fderiv ℝ (fun y => ((Op.exp.rule?.get ⋯).forward (y, ())).1) x)) δ
@@ -473,7 +474,7 @@ At the positive input $`2`, the transform returns the expected value and derivat
 ```lean (name := sfmLogGood)
 -- At a positive argument the value and the derivative
 -- are those of the real logarithm.
-def sfmLog : autograd.Function [] [] :=
+def sfmLog : autograd.TensorFunction [] [] :=
   fun x => Ops.apply .log (x, ())
 
 #eval do
@@ -535,18 +536,19 @@ alternatives that actually work are:
   document that you changed the model
 - call a deliberately total operation and state its semantics.
 
-TorchLean provides `safeLog` for models that need the third option. `safeLog` uses a positive real
-argument when its epsilon is positive, and its specification is a definition, not a comment:
+TorchLean provides `safeLogSoftplus` for models that need the third option. `safeLogSoftplus` uses
+a positive real argument when its epsilon is positive, and its specification is a definition, not a
+comment:
 
 ```lean (name := sfmSafeLogSpec)
--- Read the transformed argument: safeLog changes the model
--- even at positive inputs.
-#print Activation.safeLog
+-- Read the transformed argument: safeLogSoftplus changes
+-- the model even at positive inputs.
+#print Activation.safeLogSoftplus
 ```
 
 ```leanOutput sfmSafeLogSpec (whitespace := lax)
-def TorchLean.Activation.safeLog : {α : Type} → [inst : Context α] → α →
-  optParam α Context.defaultEpsilon → α :=
+def TorchLean.Activation.safeLogSoftplus : {α : Type} → [inst : Context α] → α →
+  optParam α Algebraic.defaultEpsilon → α :=
 fun {α} [Context α] x ε =>
   MathFunctions.log (Activation.softplus x + ε)
 ```
@@ -560,11 +562,11 @@ side by side, at the inputs where raw `log` returns NaN and $`-\infty`:
 ```lean (name := sfmSafeLog)
 -- Compare the selected runtime rule with the
 -- softplus-plus-epsilon specification.
-def sfmSafeLog : autograd.Function [] [] :=
+def sfmSafeLog : autograd.TensorFunction [] [] :=
   fun x =>
-    Ops.apply .safeLog
+    Ops.apply .safeLogSoftplus
         (x, .data (Ops.dataConst
-          (Tensor.scalar Context.defaultEpsilon)), ())
+          (Tensor.scalar Algebraic.defaultEpsilon)), ())
 
 #eval do
   for x0 in [2.0, -1.0, 0.0] do
@@ -572,7 +574,7 @@ def sfmSafeLog : autograd.Function [] [] :=
     let (g, y) ←
       autograd.grad (σ := []) (α := Float)
         sfmSafeLog x (value := true)
-    let spec := Activation.safeLog x0
+    let spec := Activation.safeLogSoftplus x0
     IO.println s!"x = {x0}"
     IO.println s!"  runtime {y.item}, spec {spec}"
     IO.println s!"  grad {g.item}"
@@ -611,13 +613,13 @@ safelog(-1.0) = -1.160713  grad = 0.858517
 safelog(0.0) = -0.366511  grad = 0.721346
 ```
 
-The positive-input row also shows that `safeLog` changes the function even where raw logarithm is
-defined: $`\operatorname{safelog}(2)=0.754679`, while $`\log 2=0.693147`. So its softplus
-transformation and epsilon belong in the model definition and in any theorem about it.
+The positive-input row also shows that `safeLogSoftplus` changes the function even where raw
+logarithm is defined: $`\operatorname{safelog}(2)=0.754679`, while $`\log 2=0.693147`. So its
+softplus transformation and epsilon belong in the model definition and in any theorem about it.
 
 One specification distinction is easy to miss here. Mathlib's real `log` and `sqrt` are total
 functions: `Real.log 0 = 0`, `Real.log (-x) = Real.log x`, and `Real.sqrt x = 0` for `x ≤ 0`. The
-rounded-real `NF` and `FP32` operations that {ref "runtime-approximation"}[the runtime
+rounded-real `NF` and `Rounded format` operations that {ref "runtime-approximation"}[the runtime
 approximation chapter] builds inherit that totalization. They never produce NaN or infinity. So a
 theorem proved about the rounded-real layer says nothing at all about the `NaN` printed above
 unless it states the positivity hypothesis. Executable IEEE behavior lives in FloatLib binary32 and
@@ -646,7 +648,7 @@ with the index bounded by the shape:
 ```lean (name := sfmPair)
 -- Coordinate zero is b and coordinate one is x in this
 -- input interface.
-def sfmDecay : autograd.Function [2] [] :=
+def sfmDecay : autograd.TensorFunction [2] [] :=
   fun input => do
     let b ← Ops.apply
         (.indexAt (s := [2]) ⟨0, by decide⟩ ⟨0, by decide⟩)
@@ -654,8 +656,8 @@ def sfmDecay : autograd.Function [2] [] :=
     let x ← Ops.apply
         (.indexAt (s := [2]) ⟨0, by decide⟩ ⟨1, by decide⟩)
         (input, ())
-    let bx ← nn.functional.mulB (s₁ := [])
-      (s₂ := []) (t := []) b x
+    let bx ← nn.functional.mul (s₁ := [])
+      (s₂ := []) b x
     let u ← Ops.apply .scale
         (bx, .data (Ops.dataConst
           (Tensor.scalar (-1))), ())
@@ -729,7 +731,7 @@ $`f'(x)=-e^{-2x}`, each coordinate should get $`-e^{-2x_i}/3`:
 ```lean (name := sfmMean)
 -- Isolate mean reduction before adding residual weights
 -- from a fitting objective.
-def sfmBatchMean : autograd.Function [3] [] :=
+def sfmBatchMean : autograd.TensorFunction [3] [] :=
   fun xs => do
     let u ← Ops.apply .scale
         (xs, .data (Ops.dataConst
@@ -860,7 +862,7 @@ cancel exactly:
 ```lean (name := sfmPinn)
 -- Read spatial and temporal coordinates in the same order
 -- used by the residual.
-def sfmField : autograd.Function [2] [] :=
+def sfmField : autograd.TensorFunction [2] [] :=
   fun input => do
     let x ← Ops.apply
         (.indexAt (s := [2]) ⟨0, by decide⟩ ⟨0, by decide⟩)
@@ -871,8 +873,8 @@ def sfmField : autograd.Function [2] [] :=
     let drift ← Ops.apply .scale
         (t, .data (Ops.dataConst
           (Tensor.scalar (-2))), ())
-    let arg ← nn.functional.addB (s₁ := [])
-      (s₂ := []) (t := []) x drift
+    let arg ← nn.functional.add (s₁ := [])
+      (s₂ := []) x drift
     Ops.apply .exp (arg, ())
 
 #eval do
@@ -944,12 +946,12 @@ to assemble a residual, using a closed-form field whose answers are known. Train
 adds a separate derivative through that residual with respect to its parameter state. So the
 displayed Hessian is a coordinate Hessian, not the Hessian of a training objective.
 
-For that training step, `autograd.model.derivative` evaluates repeated input-directional
-derivatives of a sequential model, and `autograd.model.derivativeVJP` pulls a residual cotangent
-back to the model parameters. A direction tensor with rows `[dx, dx]` selects the second derivative
-in direction `dx`, and rows `[dx, dt]` select a mixed derivative (each row has the input shape). We
-implement them by nesting dual scalars around the existing evaluator and reverse pass, keeping the
-directions and supplied cotangent constant.
+For that training step, `autograd.Model.derivative` evaluates repeated input-directional
+derivatives of a sequential model, and `autograd.Model.derivativeBackward` pulls a residual
+cotangent back to the model parameters. A direction tensor with rows `[dx, dx]` selects the second
+derivative in direction `dx`, and rows `[dx, dt]` select a mixed derivative (each row has the input
+shape). We implement them by nesting dual scalars around the existing evaluator and reverse pass,
+keeping the directions and supplied cotangent constant.
 
 Our runnable example trains a tanh MLP on $`u''=-2` over $`[-1,1]`, with zero values at both
 boundaries, and it receives no solution labels:
@@ -1029,7 +1031,7 @@ Sources and further reading:
 - {src "TorchLean/NN/Functional.lean"}[`TorchLean/NN/Functional.lean`], the
   `nn.functional` primitives
 - {src "TorchLean/Tensor/Layers/Activation.lean"}[`Activation.lean`], the `softplus` and
-  `safeLog` specifications
+  `safeLogSoftplus` specifications
 - {Informal.citet baydin2018}[] on automatic differentiation, and {Informal.citep pytorch2019}[]
   for the framework the comparisons above use
 - {Informal.citet pinn2019}[] for the residual objective

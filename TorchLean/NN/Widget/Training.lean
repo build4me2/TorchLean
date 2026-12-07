@@ -40,7 +40,7 @@ public meta section
 
 open scoped ProofWidgets.Jsx
 
-open Training
+open Trainer
 open UI
 
 /-!
@@ -112,7 +112,7 @@ private def seriesStartEnd (xs : Array Float) : Option (Float × Float) :=
 for the first and last values, their difference and the range, and a collapsed table of the last
 `maxRows` steps. Warning badges flag a log with no series and arrays of unequal length, and
 missing table entries show as `?`. -/
-def trainLogHtml (log : Training.TrainLog) (maxRows : Nat := 20) : ProofWidgets.Html
+def trainLogHtml (log : Trainer.TrainLog) (maxRows : Nat := 20) : ProofWidgets.Html
   :=
   let sCount := log.series.size
   let n := log.series.foldl (fun acc series => max acc series.values.size) log.steps.size
@@ -213,7 +213,7 @@ def trainLogHtml (log : Training.TrainLog) (maxRows : Nat := 20) : ProofWidgets.
 `maxLabels` classes with true classes as rows and the diagonal shaded, and a collapsed table of
 per-class support, precision and recall. A matrix that is not square, or whose class count differs
 from the number of labels, gives an error badge. -/
-def confusionHtml (labels : Array String) (cm : Training.ConfusionMatrix) (maxLabels
+def confusionHtml (labels : Array String) (cm : Trainer.ConfusionMatrix) (maxLabels
   : Nat := 40) : ProofWidgets.Html :=
   let n := cm.counts.size
   let result := do
@@ -334,7 +334,7 @@ def confusionHtml (labels : Array String) (cm : Training.ConfusionMatrix) (maxLa
 -/
 
 /--
-Render a `Training.TrainLog` value from memory in the infoview, without any IO.
+Render a `Trainer.TrainLog` value from memory in the infoview, without any IO.
 
 JSON logs that an executable wrote to disk are read by `#train_log_file_view`.
 -/
@@ -342,9 +342,9 @@ macro "#train_log_view " log:term : command =>
   UI.canonicalCommand <$> `(#html (trainLogHtml $log))
 
 /--
-Read a saved `Training.TrainLog` JSON file and render it in the infoview.
+Read a saved `Trainer.TrainLog` JSON file and render it in the infoview.
 
-The JSON schema is the one `Training.TrainLog.writeJson` writes, which TorchLean's
+The JSON schema is the one `Trainer.TrainLog.writeJson` writes, which TorchLean's
 executable training examples use (the PPO examples under `TorchLeanExamples/Models/RL`, for
 instance).
 
@@ -355,7 +355,7 @@ macro "#train_log_file_view " path:term : command =>
   UI.canonicalCommand <$> `(#html (do
     let p : System.FilePath := $path
     try
-      let log ← Training.TrainLog.readJson p
+      let log ← Trainer.TrainLog.readJson p
       pure (trainLogHtml log)
     catch e =>
       pure <|
@@ -377,7 +377,7 @@ macro "#train_log_file_view " path:term : command =>
 
 /--
 Render a confusion matrix report in the infoview from an array of class labels and a
-`Training.ConfusionMatrix` over the same classes, in the same order.
+`Trainer.ConfusionMatrix` over the same classes, in the same order.
 -/
 macro "#confusion_view " labels:term ", " cm:term : command =>
   UI.canonicalCommand <$> `(#html (confusionHtml $labels $cm))

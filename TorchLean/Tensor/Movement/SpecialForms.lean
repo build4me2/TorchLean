@@ -49,7 +49,7 @@ theorem Tensor.eq_castShape_of_index {s t : Shape} {x : Tensor α t} {y : Tensor
       (∀ k, Shape.Coord.index c' k = Shape.Coord.index c k) → x c = y c') :
     x = castShape y h := by
   subst h
-  exact Rep.ext fun c => hxy c c fun _ => rfl
+  exact Tensor.ext fun c => hxy c c fun _ => rfl
 
 /-! ## Blocks of a concatenation -/
 
@@ -90,7 +90,7 @@ theorem Tensor.permute_permute {s : Shape} (x : Tensor α s) (σ : Equiv.Perm (F
     permute (permute x σ (s.permute σ)) τ ((s.permute σ).permute τ) =
       permute x (((finCongr (s.rank_permute σ)).permCongr τ).trans σ) ((s.permute σ).permute τ)
         (s.permute_permute σ τ).symm := by
-  refine Rep.ext fun c => ?_
+  refine Tensor.ext fun c => ?_
   rw [permute_apply, permute_apply, permute_apply]
   congr 1
   apply Shape.Coord.ext_index
@@ -161,7 +161,7 @@ theorem Tensor.gather_select_apply {s : Shape} (dim : Fin s.rank) {count : Nat}
   by_cases hka : k = dim
   · subst hka
     rw [dite_eq_left (by simp [Shape.selectDims]), ite_eq_left rfl]
-    simp only [selectIndices, Fin.val_cast, Rep.get_ofFn]
+    simp only [selectIndices, Fin.val_cast, Tensor.get_ofCoordFn]
   · have hmem : (⟨k, hk⟩ : Fin s.rank) ∉ s.selectDims dim := by
       simp [Shape.selectDims, Fin.ext_iff, hka]
     rw [dite_eq_right hmem, ite_eq_right hka]
@@ -201,7 +201,7 @@ split by `Shape.Coord.appendEquiv`, gives back `u` as its first part. -/
 theorem Shape.Coord.appendEquiv_reindexEq_cast_fst {t e e' : Shape} (h : t ++ e = t) (u : t.Coord)
     (h' : t ++ e = t ++ e') :
     (Coord.appendEquiv t e'
-      (Shape.Coord.reindexEq h' (_root_.cast (congrArg Shape.Coord h.symm) u))).1 = u := by
+      (Shape.Coord.reindexEq h' (cast (congrArg Shape.Coord h.symm) u))).1 = u := by
   refine Shape.Coord.ext_index fun k hk => ?_
   rw [index_appendEquiv_fst _ _ _ k (by rwa [← Shape.rank_eq_length]),
     Shape.Coord.index_reindexEq, Shape.Coord.index_cast h.symm]

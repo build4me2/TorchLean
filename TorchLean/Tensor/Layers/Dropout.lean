@@ -51,7 +51,7 @@ variable {α : Type} [Storage α] [Context α]
 is `x / (1 - p)`, one division, and a dropped entry is `x * 0`. When `p ≥ 1` the result is the
 constant `+0` tensor, so an infinite or NaN `x` gives no NaN there. -/
 def Dropout.masked {s : Shape} (p : α) (mask : Tensor Bool s) (x : Tensor α s) : Tensor α s :=
-  if Context.geBool p 1 then Tensor.full s 0 else
+  if Context.isAtLeast p 1 then Tensor.full s 0 else
     zipWith (fun xi keep => if keep then xi / ((1 : α) - p) else xi * 0) x mask
 
 end TorchLean

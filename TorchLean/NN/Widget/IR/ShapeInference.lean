@@ -64,7 +64,7 @@ private def rows (g : Graph) : Array Row :=
               | none => "?"))
       | _ => ("[]", "[]", "[]")
     { id := i, op := n.tag, inputs, expects, reads, produces := n.outsPretty
-      err? := match n.check (g.portBefore i) i with
+      err? := match n.check (g.portBefore i) "node" i with
         | .ok () => none
         | .error msg => some msg }
 

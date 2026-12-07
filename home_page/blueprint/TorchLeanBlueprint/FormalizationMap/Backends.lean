@@ -72,17 +72,17 @@ obligation reports.
 An accepted kernel is a planned operation whose
 {uses "backend_capsule_contracts"}[capsule] passed the complete kernel-policy gate, including the
 {uses "backend_contract_check"}[evidence check]. Its proof field states
-`PlannedKernel.acceptable policy = true`: operation identity, forward support, contract alignment,
+`PlannedKernel.isAcceptable policy = true`: operation identity, forward support, contract alignment,
 trust, provider, device, and VJP mode must also agree. `AcceptedGraphKernelPlan` carries the
 corresponding check for groups derived from its stored graph plan.
 :::
 
 :::definition "cuda_native_boundary" (parent := "backend_selection") (lean := "TorchLean.LibTorch.Buffer")
-`LibTorch.Buffer` is an opaque handle to a contiguous buffer that retains its binary32 or binary64
-dtype. In a CUDA build an ATen tensor sits behind the handle, while the default build reports
-`.notLinked` and rejects buffer operations. Lean code can't inspect the native representation
-directly. TorchLean owns the differentiation tape and calls ATen with LibTorch autograd recording
-disabled.
+`LibTorch.Buffer` is an opaque handle to a contiguous buffer that retains its dtype: binary32,
+binary64, binary16 or bfloat16. In a CUDA build an ATen tensor sits behind the handle, while the
+default build reports `.notLinked` and rejects buffer operations. Lean code can't inspect the native
+representation directly. TorchLean owns the differentiation tape and calls ATen with LibTorch
+autograd recording disabled.
 
 A typed shape supplies a logical element count, and runtime validation compares it with the
 handle's reported length. Gradient seeds and accumulated contributions must also retain the node's
@@ -104,7 +104,7 @@ evidence. Neither profile proves the native implementation correct.
 :::definition "backend_provider_catalog" (parent := "backend_selection") (lean := "TorchLean.Backend.Registry.maintained")
 Two implementation tables make up the maintained registry. Each offers a
 {uses "backend_capsule_contracts"}[contract capsule] per registered operator: the LibTorch CUDA
-table offers the capsule of each `LibTorch.Kernel.ofOp` entry's contract (every entry but
+table offers the capsule of each `LibTorch.OpKernel.ofOp` entry's contract (every entry but
 `detach`'s, which has none), and the reference CPU table offers the capsule of each operator with a
 reference contract. These capsules are planning metadata, not executable handlers. Build
 availability filters the CUDA table from CPU-only profiles.
@@ -116,7 +116,7 @@ The checked CPU profile instantiates {uses "backend_profile"}[the profile record
 and the checked assurance policy.
 :::
 
-:::definition "backend_executable_binding" (parent := "backend_selection") (lean := "TorchLean.Backend.KernelCapsule.implements")
+:::definition "backend_executable_binding" (parent := "backend_selection") (lean := "TorchLean.Backend.KernelCapsule.isImplementationOf")
 A CUDA entry runs a {uses "backend_capsule_contracts"}[selected capsule] only when its own capsule
 names the same operator, provider, and device. A reference CPU capsule runs the operator's rule
 (which carries no capsule). This check doesn't strengthen the selected capsule's evidence.
@@ -137,7 +137,7 @@ an {uses "backend_accepted_kernel"}[accepted graph plan] or the rejected obligat
 :::definition "backend_eager_dispatch" (parent := "backend_selection") (lean := "TorchLean.Session.apply")
 For one eager operator, the session selects an admitted capsule for that operator, attributes
 included, and records the operator on its tape: with the operator's rule on the CPU tape, or with
-its `LibTorch.Kernel.ofOp` entry on the CUDA tape after {uses "backend_executable_binding"}[the
+its `LibTorch.OpKernel.ofOp` entry on the CUDA tape after {uses "backend_executable_binding"}[the
 identity check]. That rule or entry records the forward value and the VJP.
 
 Each call selects under the session's profile, which stays fixed, and the first acceptance of each
@@ -149,9 +149,9 @@ dependencies on those inputs.
 :::definition "cuda_autograd_tape" (parent := "backend_selection") (lean := "TorchLean.Tape")
 On CUDA the tape stores {uses "cuda_native_boundary"}[device buffers], parent ids, and local VJP
 closures in evaluation order (it's the same tape as on the CPU, over another value type).
-`requireValue`, `requireGrad`, and backward accumulation check shape tags and native buffer
-lengths. Dense backward returns one buffer per node, while sparse backward retains owned buffers
-only for selected node ids and requires the caller to release them.
+`requireValue`, `SomeBuffer.validateAt`, and backward accumulation check shape tags and native
+buffer lengths. Dense backward returns one buffer per node, while sparse backward retains owned
+buffers only for selected node ids and requires the caller to release them.
 :::
 
 :::theorem "cuda_execution_contracts" (parent := "backend_selection") (lean := "TorchLean.LibTorch.Contract.Agreement.eq_of_isFinite")
@@ -176,12 +176,12 @@ finite native result lies within half an ulp of the exact result.
 Scalar objectives and stateful supervised updates.
 :::
 
-:::definition "runtime_module_training" (parent := "training_runtime") (lean := "TorchLean.Objective")
-`Objective` wraps a scalar trainer, its runtime options, and the selected host/device tensor
-conversion. That trainer owns a shape-indexed mutable parameter pack and runs its scalar-loss
-{uses "runtime_ops_program"}[program] through {uses "backend_eager_dispatch"}[eager execution].
-Gradients are returned to callers, and generic optimizer state is passed to and returned from
-update methods (it isn't stored here).
+:::definition "runtime_module_training" (parent := "training_runtime") (lean := "TorchLean.nn.ObjectiveModule")
+`nn.ObjectiveModule` is a scalar trainer, which keeps the runtime options it was created with.
+That trainer owns a shape-indexed mutable parameter pack and runs its
+scalar-loss {uses "runtime_ops_program"}[program] through
+{uses "backend_eager_dispatch"}[eager execution]. Gradients are returned to callers, and generic
+optimizer state is passed to and returned from update methods (it isn't stored here).
 
 State shapes include persistent model buffers as well as trainable parameters. Differentiability
 flags determine which entries receive gradients, so possessing a state tensor does not by itself
@@ -214,7 +214,7 @@ A registered operator (`TorchLean.Op`) is written to an artifact as its codec re
 `TorchLean.Op.encode` gives the operator's tag and its implicit shapes and attributes, and
 `TorchLean.Op.decode` reads a record back into an operator and rejects a malformed record. The
 PyTorch, JAX and ONNX captures of `python/torchlean` write the same records, with the record
-version and the operator codes of the op table `TorchLean.IR.table`.
+version and the operator codes of the op table `TorchLean.IR.opTable`.
 :::
 
 :::theorem "pytorch_op_wire_round_trip" (parent := "external_graph_bridges") (lean := "TorchLean.Op.decode_encode")
@@ -269,20 +269,24 @@ its one block, and `TorchLean.IR.checkDeclared_ok` turns it into the property of
 value.
 :::
 
-:::definition "pytorch_state_import" (parent := "external_graph_bridges") (lean := "TorchLean.PyTorch.state")
+:::definition "pytorch_state_import" (parent := "external_graph_bridges") (lean := "TorchLean.PyTorch.readState")
 The state importer reads a `torchlean.state` document, which `python/torchlean/state.py` writes
-from a module's `state_dict()`, into the `TensorPack` of a TorchLean model. Tensor `i` comes from
-the entry under the `i`-th PyTorch name. The entries must be exactly the names, each with the dtype
-of the element type, the tensor's shape and one word per element, and every word must decode under
-the element type's `Checkpoint.Encoding`.
+from a module's `state_dict()`, against a signature: a list of PyTorch names, each with a shape and
+a scalar type, such as the float32 weights and the int64 counter of a batch norm. Tensor `i` comes
+from the entry under the `i`-th name. The entries must be exactly the names, which must not repeat,
+each with the dtype of its scalar type, its shape and one word per element, and every word must
+decode under the scalar type's `Checkpoint.Encoding`. `TorchLean.PyTorch.loadStateDict` is the
+importer at one scalar type, into the `TensorPack` of a TorchLean model.
 :::
 
-:::theorem "pytorch_state_round_trip" (parent := "external_graph_bridges") (lean := "TorchLean.PyTorch.state_stateDict")
+:::theorem "pytorch_state_round_trip" (parent := "external_graph_bridges") (lean := "TorchLean.PyTorch.readState_writeState")
 {uses "pytorch_state_import"}[The importer] reads back the document that
-`TorchLean.PyTorch.stateDict` writes for a state when the names have no repeats, there is one name
-per tensor and the element type's decoder inverts its encoder.
-`TorchLean.PyTorch.state_stateDict_scalar` discharges the last condition for every
-`TorchLean.Kernel.Scalar`.
+`TorchLean.PyTorch.writeState` writes for a state when the names of its signature have no repeats
+and the decoder of every entry inverts its encoder. The writer refuses a signature that repeats a
+name, and `TorchLean.PyTorch.stateDict`, the writer at one scalar type, also refuses a list of names
+of another length than the state. `TorchLean.PyTorch.loadStateDict_stateDict` is the round trip at
+one scalar type, and `TorchLean.PyTorch.loadStateDict_stateDict_scalar` discharges its decoding
+condition for every `TorchLean.Kernel.Scalar`.
 :::
 
 :::proof "pytorch_state_round_trip"

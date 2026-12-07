@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -37,7 +36,7 @@ import TorchLean.Verify.Trainer
 
 open Verso.Genre Manual
 open Verso.Genre.Manual.InlineLean
-open TorchLean Trainer.Objective Backend.Device
+open TorchLean Backend.Device
 open Shape (size)
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 
@@ -165,8 +164,8 @@ TorchLean's layer representation takes the same idea to tensor scale. A
 - `stateShapes`, the shapes of its parameters and persistent buffers, in the order `forward`
   expects them
 - `initState`, initial values for that state, as `Float` tensors
-- `requiresGrad`, one flag per state entry, so buffers can be marked as not differentiated
-- `updateBuffers`, an optional function for running statistics
+- `roles`, one role per state entry: a trainable parameter, a frozen parameter or a buffer
+- `bufferEffect`, what a training forward does to the buffers, such as updating running statistics
 - `forward`, a program that takes a mode and then the state followed by the input.
 
 Every one of those is a field of an ordinary structure. Training replaces the parameter values many
@@ -252,7 +251,7 @@ but is expected to have type
 
 Both models map $`\mathbb{R}^2` to $`\mathbb{R}^1`, both have four state entries, and both were
 built from the same seed. Only a hidden width differs, and that's enough: a payload is a
-{src "TorchLean/Tensor/Pack.lean"}[`TensorPack`] (an inductive family indexed by the list of shapes
+{src "TorchLean/Tensor/TensorPack.lean"}[`TensorPack`] (an inductive family indexed by the shapes
 it holds), so `[[4, 2], [4], [1, 4], [1]]` and `[[6, 2], [6], [1, 6], [1]]` name two different
 types. A loader must check external data before constructing either payload, and a theorem about
 one payload can't be applied directly to a value of the other type. Equal shape lists would still
@@ -452,11 +451,11 @@ initialized. Compare these two calls:
 -- model that is already initialized.
 def wfFromBuilder :=
   Trainer.create wfMlp
-    { objective := mse, seed := 2026 }
+    { objective := .mse, seed := 2026 }
 
 def wfFromValue :=
   Trainer.create wfInit
-    { objective := mse, seed := 999 }
+    { objective := .mse, seed := 999 }
 
 example : Tensor Float [2] → IO (Tensor Float [1]) :=
   wfFromBuilder.predict
@@ -496,29 +495,29 @@ as parameters and optimizer state:
 ```lean (name := wfStepType)
 -- An optimizer step packages new parameters together with
 -- the state needed by the next step.
-#check @OptimizerStep
+#check @optim.Step
 ```
 ```leanOutput wfStepType
-OptimizerStep : (α : Type) → [Storage α] → Shape → Type → Type
+optim.Step : (α : Type) → [Storage α] → Shape → Type → Type
 ```
 
-`OptimizerStep α s σ` pairs the next parameters, of shape `s`, with the next optimizer state, of
+`optim.Step α s σ` pairs the next parameters, of shape `s`, with the next optimizer state, of
 type `σ`. So the momentum optimizer is a function from the old triple to that pair:
 
 ```lean (name := wfMomentumType)
 -- Read the state, parameter, and gradient arguments before
 -- the returned Step type.
-#check @MomentumSGD.update
+#check @optim.MomentumSGD.update
 ```
 ```leanOutput wfMomentumType (whitespace := lax)
-@MomentumSGD.update : {α : Type} →
+@optim.MomentumSGD.update : {α : Type} →
   [inst : Storage α] →
     [Add α] →
       [Sub α] →
         [Mul α] →
           {s : Shape} →
-            MomentumSGD.State α s → Tensor α s → Tensor α s →
-              OptimizerStep α s (MomentumSGD.State α s)
+            optim.MomentumSGD.State α s → Tensor α s → Tensor α s →
+              optim.Step α s (optim.MomentumSGD.State α s)
 ```
 
 The next call needs both fields of `Step`, since passing new parameters with an old momentum buffer
@@ -538,15 +537,15 @@ def wfTheta : Tensor Float [1] := [2.0]
 def wfGrad : Tensor Float [1] := [0.25]
 
 #eval do
-  let s0 := MomentumSGD.init (α := Float)
+  let s0 := optim.MomentumSGD.init (α := Float)
     0.1 0.9 wfTheta
-  let step1 := MomentumSGD.update s0 wfTheta wfGrad
-  let step2 := MomentumSGD.update
-    step1.optimizerState step1.parameters wfGrad
+  let step1 := optim.MomentumSGD.update s0 wfTheta wfGrad
+  let step2 := optim.MomentumSGD.update
+    step1.state step1.parameters wfGrad
   IO.println s!"step 1: {step1.parameters}, \
-    buffer {step1.optimizerState.momentumBuffer}"
+    buffer {step1.state.momentumBuffer}"
   IO.println s!"step 2: {step2.parameters}, \
-    buffer {step2.optimizerState.momentumBuffer}"
+    buffer {step2.state.momentumBuffer}"
 ```
 ```leanOutput wfMomentum (whitespace := lax)
 step 1: [1.975000], buffer [0.250000]
@@ -578,7 +577,8 @@ for _ in range(2):
 ```
 
 Both sets of values follow the same recurrence at the displayed precision (the PyTorch example uses
-binary32 and the Lean example binary64). `MomentumSGD.State`'s docstring specifies PyTorch's SGD
+binary32 and the Lean example binary64). `optim.MomentumSGD.State`'s docstring
+    specifies PyTorch's SGD
 convention with `dampening = 0` and `nesterov = false`, and these two steps provide a numerical
 check of that convention.
 
@@ -587,13 +587,13 @@ more fields {Informal.citep adamw2019}[], and the picture is unchanged.
 
 ## Comparing Exact And Rounded Updates
 
-`MomentumSGD.update` takes its state as an argument and is polymorphic in the scalar type. So
+`optim.MomentumSGD.update` takes its state as an argument and is polymorphic in the scalar type. So
 the same definition can be instantiated twice: once over $`\mathbb{R}`, where the recurrence above
 holds exactly, and once over a rounded arithmetic that models what the machine does.
 `NF.MomentumSGD.contract` in
 {src "TorchLean/Verify/RuntimeApprox/NF/Optimizers.lean"}[`NF/Optimizers.lean`] does that, setting
-both `updateExact` and `updateRuntime` to `MomentumSGD.update`, and
-`NF.MomentumSGD.approxTensor_update` then bounds how far the two can drift apart after one step. An
+both `updateExact` and `updateRuntime` to `optim.MomentumSGD.update`, and
+its `update_sound` then bounds how far the two can drift apart after one step. An
 optimizer with hidden state would need a model of that state before the same comparison could be
 stated. Explicit arguments make that correspondence easier to express.
 
@@ -644,23 +644,23 @@ neither is the default:
 -- accumulated copies of that gradient.
 #eval do
   let mut p := wfTheta
-  let mut s := SGD.init (α := Float) 0.1 wfTheta
+  let mut s := optim.SGD.init (α := Float) 0.1 wfTheta
   for _ in [0:3] do
-    let st := SGD.update s p wfGrad
+    let st := optim.SGD.update s p wfGrad
     p := st.parameters
-    s := st.optimizerState
+    s := st.state
     IO.print s!"{p} "
   IO.println ""
   -- The un-zeroed loop, spelled out: after k backward
   -- calls the field holds k copies of the same gradient.
   let mut q := wfTheta
-  let mut t := SGD.init (α := Float) 0.1 wfTheta
+  let mut t := optim.SGD.init (α := Float) 0.1 wfTheta
   for k in [0:3] do
     let acc : Tensor Float [1] :=
       Tensor.full [1] (0.25 * Nat.toFloat (k + 1))
-    let st := SGD.update t q acc
+    let st := optim.SGD.update t q acc
     q := st.parameters
-    t := st.optimizerState
+    t := st.state
     IO.print s!"{q} "
   IO.println ""
 ```
@@ -671,7 +671,7 @@ neither is the default:
 
 The first trajectory subtracts 0.025 three times, matching PyTorch with `zero_grad`, while the
 second subtracts 0.025, then 0.05, then 0.075, matching the accumulating loop. That choice is
-visible in the expression passed to {name}`SGD.update`. Both programs have the same tensor
+visible in the expression passed to {name}`optim.SGD.update`. Both programs have the same tensor
 shapes, so the caller still has to decide whether the objective calls for a current gradient, a sum
 over samples, or a mean with the appropriate sample count.
 
@@ -690,13 +690,13 @@ side:
 -- Compare zero-momentum SGD with plain SGD on the same
 -- parameter and gradient.
 def wfMomStep : Tensor Float [1] :=
-  (MomentumSGD.update
-      (MomentumSGD.init (α := Float) 0.1 0.0 wfTheta)
+  (optim.MomentumSGD.update
+      (optim.MomentumSGD.init (α := Float) 0.1 0.0 wfTheta)
       wfTheta wfGrad).parameters
 
 def wfSgdStep : Tensor Float [1] :=
-  (SGD.update
-      (SGD.init (α := Float) 0.1 wfTheta)
+  (optim.SGD.update
+      (optim.SGD.init (α := Float) 0.1 wfTheta)
       wfTheta wfGrad).parameters
 
 #eval (wfMomStep, wfSgdStep, wfMomStep[0] == wfSgdStep[0])
@@ -723,7 +723,7 @@ To prove the algebraic identity uniformly, we can work at a scalar type carrying
 Over $`\mathbb{R}` the same equation follows from two pointwise facts, `Tensor.scale t 0 = 0` and
 `0 + g = g`, which is how the optimizer file under
 {src "TorchLean/Verify/RuntimeApprox/NF/Optimizers.lean"}[`NF/Optimizers.lean`] reasons about the
-very same `MomentumSGD.update` definition. That real-valued result holds for every parameter
+very same `optim.MomentumSGD.update` definition. That real-valued result holds for every parameter
 tensor and learning rate, so it's a general algebraic statement, distinct from the finite
 floating-point comparison above. {ref "runtime-approximation"}[Runtime Approximation] connects
 exact and rounded updates with an error bound.
@@ -752,7 +752,7 @@ running value both named:
 ```lean (name := wfRunning)
 -- Blend the old running values with the new batch values
 -- using momentum 0.1.
-open nn.Layer (updateRunning) in
+open BatchNorm (updateRunning) in
 #eval updateRunning (α := Float) (s := [2])
   [1.0, 2.0] [3.0, 4.0] (Tensor.full [] 0.1)
 ```
@@ -794,7 +794,8 @@ def wfDrop : nn.Sequential [4] [4] :=
   nn.build 2026 (nn.dropout 0.5)
 
 #eval do
-  let m ← nn.Module.instantiate wfDrop { device := cpu }
+  let m ← nn.Module.instantiate wfDrop
+    { backend := .maintained cpu }
   m.eval
   let a ← m.forward [1.0, 1.0, 1.0, 1.0]
   m.train
@@ -846,21 +847,23 @@ has a different result type from the pure builder:
 ```lean (name := wfEffect)
 -- Switching a live module to evaluation mode is an IO
 -- action returning no data.
-#check @nn.Module.eval
+#check @nn.ModuleState.eval
 ```
 ```leanOutput wfEffect (whitespace := lax)
-@nn.Module.eval : {σ τ : Shape} →
-  {α : Type} → [inst : Storage α] → [inst_1 : Context α] →
-    {model : nn.Sequential σ τ} → nn.Module α model →
+@nn.ModuleState.eval : {α : Type} →
+  [inst : Storage α] → [inst_1 : Context α] →
+    {stateShapes : List Shape} → nn.ModuleState α stateShapes →
       IO Unit
 ```
 
-Read the final ordinary argument as the live module whose mode will change. An implicit `model`
-argument ties that module to its architecture, and `σ` and `τ` record its input and output shapes.
-None of those arguments is an input tensor to predict on. After the returned action runs, a
-subsequent forward call reads the selected mode. That's why `m.eval` and `#eval expression` have
-unrelated roles despite their similar spelling: one changes runtime state, while the other asks
-Lean to execute an expression during the example.
+Read the final ordinary argument as the live state whose mode will change: the parameters and
+buffers, the runtime settings, the mode cell and the counter of random operations. `nn.Module`
+extends `nn.ModuleState`, so `m.eval` on a module runs this function on the
+module's state, and the implicit `stateShapes` lists the shapes of that state. None of those
+arguments is an input tensor to predict on. After the returned action runs, a subsequent forward
+call reads the selected mode. That's why `m.eval` and `#eval expression` have unrelated roles
+despite their similar spelling: one changes runtime state, while the other asks Lean to execute an
+expression during the example.
 
 Returning `IO Unit` says that switching a live module into evaluation mode is an action with no
 returned data. By contrast, for a `Float` model with output shape `[1]`, `nn.Module.forward`
@@ -893,10 +896,10 @@ When you meet a TorchLean definition, three questions place it quickly:
    an `IO` action
 3. if state changes, where the old state is named and where the new state is named.
 
-Try them on `MomentumSGD.update`. Its result depends on the optimizer state, the parameters,
+Try them on `optim.MomentumSGD.update`. Its result depends on the optimizer state, the parameters,
 and the gradients, and on nothing else. It's pure. Its old state is the first argument, and the new
-state is the `optimizerState` field of the returned `OptimizerStep`. Then try them on
-`autograd.model.grad`, which appears in {ref "torchlean_vs_pytorch"}[TorchLean and PyTorch]: it
+state is the `state` field of the returned `optim.Step`. Then try them on
+`autograd.Model.grad`, which appears in {ref "torchlean_vs_pytorch"}[TorchLean and PyTorch]: it
 takes a model, a loss, a state, an input, and a target, and it returns its answer in `IO`, because
 it runs a tape on a real device.
 
@@ -921,4 +924,4 @@ against throughout is {Informal.citet pytorch2019}[].
 - TorchLean sources:
   {src "TorchLean/NN/Layer.lean"}[`Layer`],
   {src "TorchLean/NN/Sequential.lean"}[`Sequential`], and
-  {src "TorchLean/NN/Optimizer/Update.lean"}[`TorchLean`].
+  {src "TorchLean/NN/Optimizer/Update.lean"}[`optim`].

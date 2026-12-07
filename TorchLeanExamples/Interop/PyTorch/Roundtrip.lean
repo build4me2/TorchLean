@@ -6,13 +6,7 @@ Authors: TorchLean Team
 
 module
 
-public meta import TorchLean.Tensor.Einops.Elab.Einsum
-public meta import TorchLean.Tensor.Einops.Elab.Pack
-public meta import TorchLean.Tensor.Literal
-public meta import TorchLean.Tensor.Einops.Elab.Transform
-public meta import TorchLean.Tensor.Tactic.Einops.Report
 public import TorchLean.Tensor.Literal
-import TorchLean.NN.Json
 import TorchLean.NN.Module
 import TorchLean.NN.Builder
 import TorchLean.NN.PyTorch.Import.State
@@ -24,7 +18,7 @@ public import TorchLean.Tensor.Tactic.Init
 This module reads the checked-in PyTorch state dicts of three small models (an MLP, a CNN and a
 Transformer encoder block) and runs the ordinary `nn` model of each on a fixed input. The scripts
 beside the fixtures write them with `python/torchlean/state.py` from the float64 copy of each
-module's `state_dict()`. `TorchLean.PyTorch.state` reads a fixture into the model's
+module's `state_dict()`. `TorchLean.PyTorch.loadStateDict` reads a fixture into the model's
 `TensorPack Float`, tensor `i` from the entry the PyTorch module names for it, such as `fc1.weight`,
 and `nn.Module.instantiate` takes that state in place of the seeded initialization. The three
 outputs are checked against PyTorch's by `TorchLeanTest/Interop/PyTorchRoundtrip.lean`.
@@ -36,7 +30,8 @@ Run via the TorchLean example runner:
 Choose `mlp`, `cnn`, or `transformer` for `--model`.
 -/
 
-namespace TorchLean.Examples.PyTorchRoundtrip
+namespace TorchLeanExamples.Interop.PyTorch.Roundtrip
+open TorchLean
 
 open Lean
 open Activation.Kind
@@ -110,13 +105,13 @@ private def cnnInputSpatial : Tensor Nat [2] := [cnnInputHeight, cnnInputWidth]
 
 private def cnnConvolution : nn.Conv.Config 2 :=
   { outChannels := cnnOutputChannels
-    kernelSize := [cnnKernelHeight, cnnKernelWidth]
-    stride := [1, 1]
-    padding := [1, 1] }
+    kernel := ![cnnKernelHeight, cnnKernelWidth]
+    stride := ![1, 1]
+    padLow := ![1, 1] }
 
-private def cnnPooling : Window 2 :=
-  { kernelSize := [cnnPoolKernelHeight, cnnPoolKernelWidth]
-    stride := [2, 2] }
+private def cnnPooling : Shape.Window 2 :=
+  { kernel := ![cnnPoolKernelHeight, cnnPoolKernelWidth]
+    stride := ![2, 2] }
 
 private def cnnAfterFirstConv : Tensor Nat [2] :=
   cnnConvolution.convOutputSpatial cnnInputSpatial
@@ -137,10 +132,10 @@ private def cnnModel := by
   letI : NeZero cnnInputChannels := ⟨by decide⟩
   letI : NeZero cnnOutputChannels := ⟨by decide⟩
   exact nn.build 0 <| nn.Sequential![
-    nn.conv cnnInputSpatial cnnConvolution (inputChannels := cnnInputChannels),
+    nn.conv cnnInputSpatial cnnConvolution (inChannels := cnnInputChannels),
     nn.op .relu,
     nn.maxPool cnnAfterFirstConv cnnPooling (channels := cnnOutputChannels),
-    nn.conv cnnAfterFirstPooling cnnConvolution (inputChannels := cnnOutputChannels),
+    nn.conv cnnAfterFirstPooling cnnConvolution (inChannels := cnnOutputChannels),
     nn.op .relu,
     nn.maxPool cnnAfterSecondConv cnnPooling (channels := cnnOutputChannels),
     nn.op (.reshape (Shape.size_vector _).symm),
@@ -160,7 +155,7 @@ private def transformerFFNWidth : Nat := 2
 private def transformerModel := by
   letI : NeZero transformerSeqLength := ⟨by decide⟩
   letI : NeZero transformerModelWidth := ⟨by decide⟩
-  exact nn.build 0 <| nn.transformerBlock
+  exact nn.build 0 <| nn.transformerEncoderLayer
     (sequenceLength := transformerSeqLength)
     (modelWidth := transformerModelWidth)
     { headCount := transformerHeadCount
@@ -170,7 +165,7 @@ private def transformerModel := by
 
 /-- The names `TinyTransformerEncoder.state_dict()` gives the state of `transformerModel`, in its
 order: the query, key, value and output projections, the first norm, the two feed-forward layers
-and the second norm. The projections are `(input, output)` matrices in both. -/
+and the second norm. Every weight is an `(output, input)` matrix in both. -/
 private def transformerNames : List String :=
   ["layers.0.mha.q_weight", "layers.0.mha.k_weight", "layers.0.mha.v_weight",
     "layers.0.mha.out_weight", "layers.0.norm1.weight", "layers.0.norm1.bias",
@@ -183,7 +178,7 @@ private def transformerNames : List String :=
 `names[i]`, and fail with the importer's message when it does not fit. -/
 private def loadState (model : Model) (shapes : List Shape) (names : List String) :
     IO (TensorPack Float shapes) := do
-  IO.ofExcept (PyTorch.state shapes names
+  IO.ofExcept (PyTorch.loadStateDict shapes names
     (← Json.readFile (stateDictionaryPath model)))
 
 /-- Load the MLP state dict and evaluate `[0.5, 0.8]` on CPU with scalar `Float`. -/
@@ -207,8 +202,7 @@ public def cnnOutput : IO (Tensor Float [2]) := do
   let state ← loadState .cnn (nn.Sequential.stateShapes cnnModel) cnnNames
   -- Deterministic input matching the Python training script: values 1..64 laid out row-major.
   let input : Tensor Float [cnnInputChannels, cnnInputHeight, cnnInputWidth] :=
-    Tensor.generate [cnnInputChannels, cnnInputHeight, cnnInputWidth] fun coordinates =>
-      Float.ofNat (coordinates.getD 1 0 * cnnInputWidth + coordinates.getD 2 0 + 1)
+    Tensor.ofCoordFn fun (_, i, j, _) => Float.ofNat (i.val * cnnInputWidth + j.val + 1)
   let module ← nn.Module.instantiate cnnModel (α := Float) (initialState? := some state)
   module.forward (mode := some .eval) input
 
@@ -240,7 +234,7 @@ private def importTransformer : IO Unit := do
 /-- Run the import example of the selected model. Without `--model` it runs the MLP. -/
 public def main (args : List String) : IO Unit := do
   let args := CLI.dropDashDash args
-  if CLI.hasHelp args then
+  if CLI.isHelpRequested args then
     IO.println usage
     return
   let (modelArg?, args) ← CLI.orThrow "PyTorch.Roundtrip" <|
@@ -256,4 +250,4 @@ public def main (args : List String) : IO Unit := do
   | .cnn => importCNN
   | .transformer => importTransformer
 
-end TorchLean.Examples.PyTorchRoundtrip
+end TorchLeanExamples.Interop.PyTorch.Roundtrip

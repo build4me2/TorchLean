@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -30,7 +29,8 @@ import TorchLean.NN.Trainer.Constructor
 import TorchLean.NN.Trainer.Train
 import TorchLean.NN.Data.Image
 import TorchLean.NN.Session.Selection
-import TorchLean.Verify.Lowering
+import TorchLean.NN.Sequential.Execution
+import TorchLean.Verify.CROWN.Arithmetic
 import TorchLean.NN.Backend.Graph
 import TorchLean.NN.IR.CustomRule
 import TorchLean.NN.IR.Tangent
@@ -45,7 +45,7 @@ import TorchLean.Verify.Trainer
 
 open Verso.Genre Manual
 open Verso.Genre.Manual.InlineLean
-open TorchLean Backend.Device Trainer.Objective
+open TorchLean Backend.Device
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 
 /-! Guide page: one model followed through the TorchLean and PyTorch interfaces. -/
@@ -226,7 +226,7 @@ After initialization, the description holds the initial tensors. Execution insta
 -- from the initialized weights.
 #eval do
   let module ← nn.Module.instantiate tpInit
-    { device := cpu }
+    { backend := .maintained cpu }
   module.eval
   let output ← module.forward [0.1, 0.2, 0.3, 0.4]
   IO.println s!"{output}"
@@ -264,7 +264,7 @@ accumulates their results while traversing its tape. Each rule belongs to a regi
 `TorchLean.Op`. On CPU, `Tape.apply` takes the operator's rule from `Op.rule?` and prepares it with
 its parents' gradient flags, so the pullback computes contributions only for the parents that need
 one (as PyTorch's `needs_input_grad` does). On CUDA, `LibTorch.Tape.apply` runs the operator's
-entry in `LibTorch.Kernel.ofOp`, whose backward rules either call a backend VJP or combine ATen
+entry in `LibTorch.OpKernel.ofOp`, whose backward rules either call a backend VJP or combine ATen
 operations. For example, the matrix-product rule computes its two input gradients with transposed
 matrix products, without asking LibTorch to differentiate a graph. To reason about a backward step,
 TorchLean's proofs refer to an ideal derivative or VJP definition: for covered operations,
@@ -311,7 +311,7 @@ def tpNet : nn.Sequential [2] [1] :=
     nn.linear 2 1
   ]
 
-def tpState : autograd.model.State tpNet Float :=
+def tpState : autograd.Model.State tpNet Float :=
   Pack.nil
     |>.snoc tpW1 |>.snoc tpB1
     |>.snoc tpW2 |>.snoc tpB2
@@ -337,8 +337,8 @@ giving squared error $`(-0.925-0.5)^2=2.030625`. The specification-level forward
 -- Evaluate the explicit payload before comparing its loss
 -- derivatives.
 #eval MLP.forward (α := Float)
-  { weights := tpW1, bias := tpB1 }
-  { weights := tpW2, bias := tpB2 } tpX
+  { weight := tpW1, bias := tpB1 }
+  { weight := tpW2, bias := tpB2 } tpX
 ```
 ```leanOutput tpSpecForward
 [-0.925000]
@@ -367,8 +367,8 @@ Now the runtime:
 -- Request parameter cotangents and the scalar loss from the
 -- same forward/backward run.
 #eval do
-  let (grads, loss) ← autograd.model.grad tpNet
-    autograd.model.Loss.mse
+  let (grads, loss) ← autograd.Model.grad tpNet
+    autograd.Model.Loss.mse
     tpState tpX tpY (value := true)
   IO.println s!"loss  = {loss}"
   IO.println s!"grads = {reprStr grads}"
@@ -425,7 +425,7 @@ bits:
 /-- The same four tensors, cast into any runtime scalar. -/
 def tpStateIn (α : Type) [Storage α] [Context α]
     [FromFloat α] :
-    autograd.model.State tpNet α :=
+    autograd.Model.State tpNet α :=
   let c : Float → α := ofFloat
   Pack.nil
     |>.snoc (Tensor.map c tpW1)
@@ -435,7 +435,7 @@ def tpStateIn (α : Type) [Storage α] [Context α]
 
 /-- Gradient payload flattened in state order. -/
 def tpFlat {α : Type} [Storage α] [Context α]
-    (g : autograd.model.State tpNet α) : Array α :=
+    (g : autograd.Model.State tpNet α) : Array α :=
   match g with
   | .cons w1 (.cons b1 (.cons w2 (.cons b2 .nil))) =>
       Tensor.to w1 (Array α) ++ Tensor.to b1 (Array α)
@@ -447,8 +447,8 @@ def tpFlat {α : Type} [Storage α] [Context α]
 -- Flatten Float32 gradients in state order and compare
 -- their exact stored words.
 #eval do
-  let g ← autograd.model.grad (α := Float32) tpNet
-    autograd.model.Loss.mse
+  let g ← autograd.Model.grad (α := Float32) tpNet
+    autograd.Model.Loss.mse
     (tpStateIn Float32)
     (Tensor.map ofFloat tpX)
     (Tensor.map ofFloat tpY)
@@ -531,14 +531,14 @@ TorchLean's trainer packages the same lifecycle:
 -- definition configures a trainer.
 def tpTrainer :=
   Trainer.create tpModel
-    { objective := oneHotCrossEntropy 0
+    { objective := .crossEntropy 0
       optimizer := optim.adam
         { lr := 0.001 }
       seed := 2026 }
 ```
 
 Here the output is a vector of two class logits, so its class axis is zero. In
-`oneHotCrossEntropy 0`, that argument selects the axis, and the one-hot target of shape `[2]`
+`.crossEntropy 0`, that argument selects the axis, and the one-hot target of shape `[2]`
 selects the desired class. The objective reduces the logits to a scalar loss. `tpTrainer`
 configures this objective and Adam, while a subsequent training call supplies the dataset and
 performs the updates.
@@ -575,14 +575,14 @@ def tpGradient : Tensor Float [3] := [0.1, 0.3, -0.2]
 
 def tpSgdSteps (n : Nat) : Tensor Float [3] :=
   let rec go (k : Nat)
-      (st : MomentumSGD.State Float [3])
+      (st : optim.MomentumSGD.State Float [3])
       (p : Tensor Float [3]) : Tensor Float [3] :=
     match k with
     | 0 => p
     | k + 1 =>
-      let step := MomentumSGD.update st p tpGradient
-      go k step.optimizerState step.parameters
-  go n (MomentumSGD.init 0.1 0.9 tpTheta) tpTheta
+      let step := optim.MomentumSGD.update st p tpGradient
+      go k step.state step.parameters
+  go n (optim.MomentumSGD.init 0.1 0.9 tpTheta) tpTheta
 
 #eval tpSgdSteps 1
 #eval tpSgdSteps 3
@@ -598,7 +598,7 @@ Starting from a zero buffer, the first three momentum buffers are `g`, `1.9 * g`
 so the total displacement after three updates is `0.1 * 5.61 * g` in exact arithmetic. For the
 first coordinate that subtracts 0.0561 from one, and for the third it adds 0.1122 to 0.5 because
 the gradient is negative. This explains the direction and scale of every coordinate in the printed
-vector. Threading `step.optimizerState` is essential: reinitializing the buffer on each call would
+vector. Threading `step.state` is essential: reinitializing the buffer on each call would
 erase this history and produce plain SGD behavior instead.
 
 Use binary64 in PyTorch too, so the comparison holds the scalar format fixed:
@@ -648,15 +648,15 @@ attenuation of the moment estimates, making that effect easy to isolate:
 -- epsilon effect easier to inspect.
 def tpAdamSteps (n : Nat) : Tensor Float [3] :=
   let rec go (k : Nat)
-      (st : Adam.State Float [3])
+      (st : optim.Adam.State Float [3])
       (p : Tensor Float [3]) : Tensor Float [3] :=
     match k with
     | 0 => p
     | k + 1 =>
-      let step := Adam.update st p tpGradient
-      go k step.optimizerState step.parameters
+      let step := optim.Adam.update st p tpGradient
+      go k step.state step.parameters
   go n
-    (Adam.init 0.1 0.9 0.999 1.0e-8 tpTheta) tpTheta
+    (optim.Adam.init 0.1 0.9 0.999 1.0e-8 tpTheta) tpTheta
 
 #eval tpAdamSteps 1
 #eval tpAdamSteps 3
@@ -786,8 +786,9 @@ def tpCudaOnCpuBuild : Profile :=
 
 #eval show IO Unit from do
   let l ← IO.ofExcept
-    (Verification.lowerForwardToIR (α := Float)
-      tpInit (nn.initialState tpInit))
+    (IR.lowerForward
+      (nn.Sequential.forward tpInit (α := Float))
+      (nn.initialState tpInit))
   for p in [Profile.checkedCPU,
       Profile.libTorchCUDA, tpCudaOnCpuBuild] do
     match l.graph.plan p.policy p.availability
@@ -805,26 +806,18 @@ end
 ```
 
 ```leanOutput tpDispatch (whitespace := lax)
-checked_cpu: 6 capsules
-  reference.reshape
-  reference.permute
-  reference.matmul
-  reference.broadcast
-  reference.add
+checked_cpu: 2 capsules
+  reference.linear
   reference.relu
-libtorch_cuda: 6 capsules
-  libtorch.reshape
-  libtorch.permute
-  libtorch.matmul
-  libtorch.broadcast
-  libtorch.add
+libtorch_cuda: 2 capsules
+  libtorch.linear
   libtorch.relu
 cuda_request_cpu_build: rejected
-  no admissible kernel capsule for op reshape on device cuda
+  no admissible kernel capsule for op linear on device cuda
 ```
 
-The three profiles describe different plans for the same eighteen-node graph: the CPU profile
-selects six reference capsules, while the CUDA profile selects LibTorch capsules for those
+The three profiles describe different plans for the same eight-node graph: the CPU profile
+selects two reference capsules, while the CUDA profile selects LibTorch capsules for the same
 operations. The third request asks for CUDA while declaring only CPU availability, so planning
 rejects it and names the unsupported operation before any allocation or launch.
 
@@ -897,27 +890,29 @@ call_function   aten.linear.default
 output          output
 ```
 
-TorchLean's verification lowering produces eighteen:
+TorchLean's verification lowering produces eight:
 
 ```lean (name := tpNodes)
--- Inspect the successful lowering's node count and boundary
--- ids, not a timing measurement.
-#eval (Verification.lowerForwardToIR (α := Float)
-    tpInit (nn.initialState tpInit)).map fun l =>
-  (l.graph.nodes.size, l.input.node, l.output.node)
+-- Inspect the successful lowering's node count and output
+-- nodes, not a timing measurement.
+#eval (IR.lowerForward
+    (nn.Sequential.forward tpInit (α := Float))
+    (nn.initialState tpInit)).map fun l =>
+  (l.graph.nodes.size, l.graph.outputs.map (·.node))
 ```
 ```leanOutput tpNodes
-Except.ok (18, 0, 17)
+Except.ok (8, #[7])
 ```
 
 `aten.linear.default` retains the affine layer as one graph operation, whose execution can depend
-on later dispatch and compilation choices. TorchLean's verification graph expands that layer into
-reshapes, a matrix product, a broadcast, and an addition, each with a semantic equation used when
-reasoning through the graph one node at a time. Our {ref "graphs-and-ir"}[graph chapter] lists the
-node kinds.
+on later dispatch and compilation choices. TorchLean's verification graph keeps it as one `linear`
+node too, whose semantic equation, `W x + b` at every leading index, is used when reasoning through
+the graph one node at a time. The weights and biases are constant nodes where `torch.export` has
+placeholders, and the graph lists its outputs where `torch.export` has an `output` node. Our
+{ref "graphs-and-ir"}[graph chapter] lists the node kinds.
 
-Both counts describe this difference in granularity. Eighteen nodes versus nine gives no direct
-comparison of memory or speed, because those depend on how the operations execute.
+Neither count, eight nodes or nine, measures memory or speed, because those depend on how the
+operations execute.
 
 The verification lowering pass can lower supported initialized models and parameter payloads to
 this IR. Its output provably runs as the typed graph the pass records, but no theorem relates that
@@ -934,7 +929,8 @@ generation, so recording a typed graph doesn't imply a `torch.compile`-style com
 PyTorch checkpoints are Python-oriented zip/pickle artifacts, and TorchLean doesn't duplicate that
 loader inside Lean. Its Python module `torchlean.state` asks PyTorch for a module's `state_dict`
 and writes each named tensor as plain JSON with the words of its elements. Lean's
-`TorchLean.PyTorch.state` then reads each requested tensor word for word into a statically known
+`TorchLean.PyTorch.loadStateDict` then
+    reads each requested tensor word for word into a statically known
 shape.
 
 Graph import is separate. The Python module `torchlean.export` uses `torch.export` or FX to capture
@@ -992,8 +988,8 @@ TorchLean names several numerical meanings so that a statement can pick one:
 
 - real-valued specifications for ideal mathematics
 - `NF`, a configurable rounded-real arithmetic
-- `FP32`, a rounded-real specialization with binary32 precision and gradual underflow, but without
-  an upper exponent bound or IEEE special values
+- `Rounded format`, the rounded-real specialization to the precision and gradual underflow of a
+  binary format, without an upper exponent bound or IEEE special values
 - FloatLib binary32, an executable bit-level binary32 model
 - runtime CPU representations and LibTorch CUDA tensors.
 

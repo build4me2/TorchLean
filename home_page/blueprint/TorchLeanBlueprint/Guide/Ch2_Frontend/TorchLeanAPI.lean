@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -30,6 +29,7 @@ import TorchLean.NN.Trainer.Constructor
 import TorchLean.NN.Trainer.Train
 import TorchLean.NN.Data.Image
 import TorchLean.NN.Models.KNN
+import TorchLeanExamples.Models.Classical.KNN
 import TorchLeanBlueprint.Bib
 import TorchLeanBlueprint.Roles
 import TorchLean.NN.Loss
@@ -38,7 +38,7 @@ import TorchLean.Verify.Trainer
 
 open Verso.Genre Manual
 open Verso.Genre.Manual.InlineLean
-open TorchLean Arithmetic Trainer.Objective
+open TorchLean Arithmetic
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 
 /-! Guide page: the namespaces and tensor operations of the TorchLean API. -/
@@ -186,12 +186,14 @@ Its signature says the same thing:
 @Tensor.dot : {α : Type} →
   [inst : Storage α] →
     [Add α] → [Mul α] → [Zero α] →
-      {s : Shape} → Tensor α s → Tensor α s → α
+      {s : Shape} → Tensor α s → Tensor α s →
+        optParam Tensor.ReduceOrder Tensor.ReduceOrder.leftFold → α
 ```
 
 Both arguments have the same shape `s`, so a dot product between a length three and a length four
 vector doesn't typecheck. Its result is a scalar of the element type, not a rank-zero tensor, and
-that choice is what lets it be used directly in arithmetic.
+that choice is what lets it be used directly in arithmetic. The last argument is the order in which
+the products are added, the left fold unless a call names another.
 
 Nothing restricts the implicit `s` to a vector shape: both operands may be any same-shaped tensors,
 and all corresponding products contribute to the returned scalar. `Storage α` supplies their
@@ -253,7 +255,8 @@ that axis incorrectly).
 
 ## Matrix Products
 
-Three products, distinguished by what is a matrix and what is a vector:
+One product, `Tensor.matmul`, in three layouts that differ in what is a matrix and what is a
+vector:
 
 ```lean (name := apiMatmul)
 -- Contract the left columns with the right rows to produce
@@ -266,7 +269,8 @@ Three products, distinguished by what is a matrix and what is a vector:
 
 ```lean (name := apiMatvec)
 -- A right-hand vector of ones sums each matrix row.
-#eval Tensor.matvec apiM1 [1.0, 1.0, 1.0]
+#eval Tensor.matmul apiM1
+  ([1.0, 1.0, 1.0] : Tensor Float [3])
 ```
 ```leanOutput apiMatvec (whitespace := lax)
 [6.000000, 15.000000]
@@ -275,7 +279,7 @@ Three products, distinguished by what is a matrix and what is a vector:
 ```lean (name := apiVecmat)
 -- A left-hand vector of ones combines the two rows
 -- coordinatewise.
-#eval Tensor.vecmat (α := Float) [1.0, 1.0] apiM1
+#eval Tensor.matmul ([1.0, 1.0] : Tensor Float [2]) apiM1
 ```
 ```leanOutput apiVecmat (whitespace := lax)
 [5.000000, 7.000000, 9.000000]
@@ -284,16 +288,17 @@ Three products, distinguished by what is a matrix and what is a vector:
 Against PyTorch:
 
 ```
-matmul     : [[22.0, 28.0], [49.0, 64.0]]
-matvec     : [6.0, 15.0]
-vecmat     : [5.0, 7.0, 9.0]
+m1 @ m2         : [[22.0, 28.0], [49.0, 64.0]]
+m1 @ ones(3)    : [6.0, 15.0]
+ones(2) @ m1    : [5.0, 7.0, 9.0]
 ```
 
-From the type of `matmul` you can read which dimension is contracted and which dimensions remain:
+The type of `matmul` leaves the shapes to a layout `Shape.MatmulLayout s t u`, which Lean finds
+from the operand shapes `s` and `t` and which fixes the result shape `u`:
 
 ```lean (name := apiMatmulSig)
--- Only the shared dimension n is contracted, so m and p
--- become the result dimensions.
+-- The layout instance relates the operand shapes to the
+-- result shape.
 #check @Tensor.matmul
 ```
 ```leanOutput apiMatmulSig (whitespace := lax)
@@ -302,15 +307,20 @@ From the type of `matmul` you can read which dimension is contracted and which d
     [Add α] →
       [Mul α] →
         [Zero α] →
-          {m n p : ℕ} →
-            Tensor α [m, n] →
-              Tensor α [n, p] → Tensor α [m, p]
+          {s t u : Shape} →
+            [layout : s.MatmulLayout t u] →
+              Tensor α s →
+                Tensor α t → optParam Tensor.ReduceOrder Tensor.ReduceOrder.leftFold → Tensor α u
 ```
 
-That shared `n` is the contraction. A dimension typo is reported where the product is written, not
-where the resulting tensor is first used, and the instance list says exactly what the element type
-must support: addition, multiplication, and a zero. No ordering, no division, no transcendental
-functions. That's why the same operation works over the rationals in the certificate examples.
+The matrix layout is `Shape.MatmulLayout [m, n] [n, p] [m, p]`, and its shared `n` is the
+contraction; a vector is a one-row matrix on the left and a one-column matrix on the right, whose
+axis the result drops. A dimension typo is reported where the product is written, as shapes with
+no layout, not where the resulting tensor is first used, and the instance list says exactly what
+the element type must support: addition, multiplication, and a zero. No ordering, no division, no
+transcendental functions. That's why the same operation works over the rationals in the
+certificate examples. The argument before the result is the order of each entry's sum, the left
+fold by default.
 
 For `apiM1.matmul apiM2`, the result has two rows and two columns. Its top-left entry, `22`, is
 `1 * 1 + 2 * 3 + 3 * 5`: one row of the left matrix paired with one column of the right matrix.
@@ -323,7 +333,7 @@ Use the rearrangement notation for a bare transposed matrix:
 ```lean (name := apiTranspose)
 -- Exchange the row and column axes, including the
 -- corresponding coordinate permutation.
-open TorchLean.Tensor in
+open scoped TorchLean.Einops in
 #eval rearrange apiM1 "row column -> column row"
 ```
 ```leanOutput apiTranspose (whitespace := lax)
@@ -405,7 +415,7 @@ def apiWeight : Tensor Float [2, 3] :=
 
 def apiBias : Tensor Float [2] := [0.5, -0.5]
 
-#eval Tensor.linear apiRows apiWeight apiBias
+#eval Tensor.linear apiRows apiWeight (some apiBias)
 ```
 ```leanOutput apiLinear (whitespace := lax)
 [[1.500000, -0.500000], [0.500000, 0.500000],
@@ -444,7 +454,7 @@ dimensions:
               [endsWith : Shape.EndsWith inputWidth shape] →
                 Tensor α shape →
                   Tensor α [outputWidth, inputWidth] →
-                    Tensor α [outputWidth] →
+                    optParam (Option (Tensor α [outputWidth])) none →
                       Tensor α (shape.replaceLast outputWidth)
 ```
 
@@ -462,10 +472,10 @@ For example, the reshape is written `apiV1.reshape [3, 1]`. A choice such as a d
 is a constructor of its own type. Where Lean expects that type, a leading dot names it, as in
 `device := .cpu`, and opening the type's namespace allows the plain name: devices `cpu` and `cuda`
 in `Backend.Device`, arithmetic `native`, `ieee` and `complex` in `Arithmetic`, losses `mse` and
-`oneHotCrossEntropy` in `Trainer.Objective`, activations such as `relu` in `Activation.Kind`, the
+`crossEntropy` in `autograd.Model.Loss`, activations such as `relu` in `Activation.Kind`, the
 verifier's `ibp` and `crown` in `Verification.Algorithm`, and its `outputBounds` and `topLabel` in
-`Verification.Property`. This file opens `Arithmetic` and `Trainer.Objective`. The verifier's
-choices are written with a leading dot, as in `(algorithm := .ibp)` and
+`Verification.Property`. This file opens `Arithmetic`. Its losses and the verifier's choices are
+written with a leading dot, as in `objective := .mse`, `(algorithm := .ibp)` and
 `(property := .topLabel 0)`. A choice whose word is generic is written with its type instead, such
 as `nn.Mode.eval` or `Loss.Reduction.sum`, so that it can't capture a variable of the same name.
 
@@ -510,7 +520,7 @@ def apiData := Data.fromTensors apiXs apiYs
 
 def apiTrainer :=
   Trainer.create apiModel
-    { objective := mse
+    { objective := .mse
       optimizer := optim.adam { lr := 0.03 }
       arithmetic := native
       seed := 2026 }
@@ -518,10 +528,10 @@ def apiTrainer :=
 #check apiData
 ```
 ```leanOutput apiModel (whitespace := lax)
-apiData : Trainer.Dataset [2] [1]
+apiData : Data.Dataset [2] [1]
 ```
 
-As with PyTorch's `TensorDataset`, TorchLean infers `Trainer.Dataset [2] [1]` because `apiXs` has
+As with PyTorch's `TensorDataset`, TorchLean infers `Data.Dataset [2] [1]` because `apiXs` has
 batched shape `[4, 2]` and `apiYs` has batched shape `[4, 1]`. Those two shape parameters describe
 one input sample and one target sample: the dataset constructor removes the leading batch dimension
 (its size only has to agree between the two arguments).
@@ -542,7 +552,7 @@ required:
 @Data.fromTensors : {n : ℕ} →
   {σ τ : Shape} →
     Tensor Float (Shape.dim n σ) →
-      Tensor Float (Shape.dim n τ) → Trainer.Dataset σ τ
+      Tensor Float (Shape.dim n τ) → Data.Dataset σ τ
 ```
 
 That shared `n` is why a dataset with four inputs and three targets can't be built. Add a `main`
@@ -698,17 +708,17 @@ To see where the shapes in the error come from, look at the layer constructor's 
 #check @nn.linear
 ```
 ```leanOutput apiLinearBuilder (whitespace := lax)
-@nn.linear : (inputWidth outputWidth : ℕ) →
+@nn.linear : (inFeatures outFeatures : ℕ) →
   (batchShape : optParam Shape []) →
     optParam nn.Linear.Config { } →
       nn.Builder
-        (nn.Sequential (batchShape ++ [inputWidth])
-          (batchShape ++ [outputWidth]))
+        (nn.Sequential (batchShape ++ [inFeatures])
+          (batchShape ++ [outFeatures]))
 ```
 
 Both the batch shape and the layer configuration are optional parameters with defaults, which is why
 `nn.linear 2 8` is enough in the common case and why an unbatched layer has boundary shapes
-`[inputWidth]` and `[outputWidth]`.
+`[inFeatures]` and `[outFeatures]`.
 
 Place the cursor on `trained.predict`. Its input and output are trainer-facing host-`Float` tensors
 with the model's checked shapes. Conversion to the arithmetic semantics selected by the training
@@ -729,13 +739,19 @@ architecture reusable:
 @Trainer.create : {Model : Type u_1} →
   {σ τ : Shape} →
     [Trainer.ToModel Model σ τ] →
-      Model → optParam (Trainer.Config σ τ) { } → Trainer σ τ
+      Model →
+        (config :
+            optParam (Trainer.Config σ τ)
+              { objective := autograd.Model.Loss.mse }) →
+          Trainer σ τ config.target
 ```
 
 A `nn.Builder (nn.Sequential input output)` describes architecture and seeded initialization.
 `Trainer.create model config` materializes the builder at the selected seed and attaches objective,
-optimizer, and runtime choices, but it hasn't consumed data. `trainer.train data options` executes
-updates and returns a `Trainer.Result` with the final parameters and prediction operations.
+optimizer, and runtime choices, but it hasn't consumed data. The trainer's type records
+`config.target`, what the objective compares the output with: a tensor of the output's shape unless
+the configuration names class indices. `trainer.train data options` executes updates and returns a
+`Trainer.TrainedModel` with the final parameters and prediction operations.
 
 Thanks to the `Trainer.ToModel` instance, `Trainer.create` accepts a builder, an already-built model
 definition, or anything else that can present itself as a model with those shapes, without a
@@ -758,10 +774,10 @@ def nativeCpu : Trainer.RunConfig :=
 def ieeeCpu : Trainer.RunConfig :=
   { nativeCpu with
     arithmetic := ieee
-    device := .cpu }
+    backend := .maintained .cpu }
 
 def configuredTrainer :=
-  Trainer.create model { ieeeCpu with objective := mse, seed := 2026 }
+  Trainer.create model { ieeeCpu with objective := .mse, seed := 2026 }
 ```
 
 `RunConfig` adds the optimizer and arithmetic semantics to the `Session.Config` fields: device,
@@ -779,9 +795,8 @@ the constructor and configuration:
 ```
 ```leanOutput apiDescribe (whitespace := lax)
 "optim.adam { lr := 2.9999999999999999e-2,
-  beta1 := 9.0000000000000002e-1,
-  beta2 := 9.9900000000000000e-1,
-  epsilon := 1.0000000000000000e-8 }"
+  betas := (9.0000000000000002e-1, 9.9900000000000000e-1),
+  eps := 1.0000000000000000e-8 }"
 ```
 
 Those moment coefficients match PyTorch's Adam defaults, so a script ported from
@@ -792,8 +807,8 @@ expression). That check protects small stabilizers and coefficients near one whe
 descriptions are copied.
 
 You can choose among `optim.sgd` (with optional heavy-ball momentum {Informal.citep polyak1964}[]),
-`optim.adaGrad`, `optim.rmsProp`, `optim.adam`, `optim.adamW` (decoupled weight decay
-{Informal.citep adamw2019}[]), and `optim.adaDelta`. At this layer they're configuration records,
+`optim.adagrad`, `optim.rmsprop`, `optim.adam`, `optim.adamW` (decoupled weight decay
+{Informal.citep adamw2019}[]), and `optim.adadelta`. At this layer they're configuration records,
 while the update rules themselves live in the runtime and are stated as specifications in the
 training chapter.
 
@@ -822,18 +837,18 @@ binary64 type. Each dataset materializes its samples in the scalar selected by t
 an input boundary, and it doesn't imply that training itself uses binary64.
 
 For a different precision, choose a FloatLib binary format directly in typed tensors, state and
-graphs. On the CPU path, `nn.sgdStep` or a supervised `trainer.openTyped (α := α)` session supports
+graphs. On the CPU path, `nn.sgdStep` or a supervised `trainer.open (.cpu α)` session supports
 binary128 and custom valid binary widths. Typed sessions preserve samples, state, losses,
 predictions, and checkpoint encodings. Supply typed `initialState?` when the parameters need digits
 beyond the model's stored seeded `Float` values. In the ordinary trainer, the `ieee` setting
 selects binary32, not an arbitrary width.
 
-Proofs choose `ℝ` or `TorchLean.FP32` directly (neither is a runtime mode, because both are
-noncomputable). The high-level trainer accepts the real runtime modes. For a real loss on complex
-parameters, use `autograd.complex.grad` and `nn.sgdStep` with explicit complex state. That gradient
-contains both real-coordinate derivatives, and predictions and `Checkpoint.State` preserve both
-components. The reference gradient algorithm takes two forward passes per complex parameter entry
-(requesting the objective value adds one ordinary evaluation). It doesn't turn the trainer's
+Proofs choose `ℝ` or `TorchLean.Rounded format` directly (neither is a runtime mode, because both
+are noncomputable). The high-level trainer accepts the real runtime modes. For a real loss on
+complex parameters, use `autograd.Complex.grad` and `nn.sgdStep` with explicit complex state. That
+gradient contains both real-coordinate derivatives, and predictions and `Checkpoint.State` preserve
+both components. The reference gradient algorithm takes two forward passes per complex parameter
+entry (requesting the objective value adds one ordinary evaluation). It doesn't turn the trainer's
 real-data interface into a complex-data interface.
 
 Try `scripts/lake.sh exe torchlean complex_regression` for a complete complex binary32 example.
@@ -847,7 +862,7 @@ attributing a binary64 calculation to binary32 merely because both print six dec
 
 # Runtime-Polymorphic Data
 
-`Trainer.Dataset input target` knows how to materialize samples after the trainer selects
+`Data.Dataset input target` knows how to materialize samples after the trainer selects
 a scalar:
 
 ```
@@ -879,7 +894,8 @@ arbitrary Lean function:
 -- square retains three coordinates, and mean produces the
 -- scalar tensor required by grad.
 /-- Mean of squares, as a differentiable tensor program. -/
-def apiEnergy : autograd.Function [3] [] := fun x => do
+def apiEnergy :
+    autograd.TensorFunction [3] [] := fun x => do
   let squares ← nn.functional.square x
   nn.functional.mean squares
 
@@ -956,8 +972,8 @@ differentiating twice in reverse) is the standard choice for a small input dimen
 {Informal.citep baydin2018}[].
 
 The full set is `autograd.grad`, `autograd.vjp`, `autograd.jacfwd`, `autograd.jacrev`, and
-`autograd.hessian` for tensor functions, and `autograd.model.grad`, `autograd.model.vjp`,
-`autograd.model.jvp`, and `autograd.model.hvp` for a checked model.
+`autograd.hessian` for tensor functions, and `autograd.Model.grad`, `autograd.Model.vjp`,
+`autograd.Model.jvp`, and `autograd.Model.hvp` for a checked model.
 
 Derivatives are returned as values. Parameter derivatives have the same dependent tensor-pack
 structure as the parameters, and there's no mutable `.grad` field on `Tensor` values. That's a
@@ -999,7 +1015,7 @@ while only the first one can be differentiated by `autograd.grad`, `jacrev`, and
 This is the usual distinction for an embedded differentiable language: operations must register the
 semantics that execution and automatic differentiation need. Tracing frameworks reach the same
 place from the other direction, by recording a graph while ordinary code runs
-{Informal.citep fx2022}[]. Here the graph is what the `autograd.Function` monad builds, so
+{Informal.citep fx2022}[]. Here the graph is what the `autograd.TensorFunction` monad builds, so
 typechecking establishes the operation interface and shapes, though a selected transform can still
 reject operations whose derivative lowering it doesn't support.
 
@@ -1010,56 +1026,59 @@ are no layers to initialize). Its definition lives in `TorchLean/NN/Models`, alo
 classical models that use the same shape-indexed tensors.
 
 The opening imports don't bring in these models, so a file that uses them adds one
-focused import. Here is a complete executable k-nearest-neighbor classifier: the model stores its
-labeled samples, while evaluation computes distances and applies a deterministic majority vote
-(ties are broken deterministically by neighbor order).
+focused import. The example module
+{src "TorchLeanExamples/Models/Classical/KNN.lean"}[`TorchLeanExamples.Models.Classical.KNN`] holds
+a complete executable k-nearest-neighbor classifier, which the tests import too: the model stores
+its labeled samples, while evaluation computes distances and applies a deterministic majority vote
+(ties are broken deterministically by neighbor order). `apiPoint x y` is the tensor `[x, y]`. The
+vote reports the winning label, its votes and the number of neighbors that voted.
 
 ```lean (name := apiKnn)
 -- Three neighbors vote using the four stored labeled
 -- points. There is no optimizer step.
-/-- Four labeled points, classified by three neighbors. -/
-def apiPoint (x y : Float) : Tensor Float [2] := [x, y]
+open TorchLeanExamples.Models.Classical.KNN in
+#print apiKnn
 
-def apiKnn : KNN Float String 2 :=
-  { k := 3
-    dataset := #[
-      (apiPoint 0.0 0.0, "blue"),
-      (apiPoint 0.0 1.0, "blue"),
-      (apiPoint 3.0 3.0, "orange"),
-      (apiPoint 3.0 4.0, "orange")] }
-
-open KNN in
+open TorchLeanExamples.Models.Classical.KNN KNN in
 #eval classify Float String 2 apiKnn (apiPoint 0.2 0.1)
 ```
 ```leanOutput apiKnn (whitespace := lax)
-"blue"
+def TorchLeanExamples.Models.Classical.KNN.apiKnn : KNN Float String 2 :=
+{ k := 3,
+  dataset :=
+    #[(apiPoint 0.0 0.0, "blue"), (apiPoint 0.0 1.0, "blue"), (apiPoint 3.0 3.0, "orange"),
+      (apiPoint 3.0 4.0, "orange")] }
+```
+```leanOutput apiKnn (whitespace := lax)
+some { label := "blue", votes := 2, neighbors := 3 }
 ```
 
 Its dataset is an `Array` of labeled tensors, and `k := 3` selects three neighbors. A point near
-the far cluster classifies the other way:
+the far cluster classifies the other way, and `label` projects the winner:
 
 ```lean (name := apiKnnOrange)
 -- This query lies near the two orange points rather than
 -- the two blue points.
-open KNN in
-#eval classify Float String 2 apiKnn (apiPoint 2.9 3.5)
+open TorchLeanExamples.Models.Classical.KNN KNN in
+#eval (classify Float String 2 apiKnn
+    (apiPoint 2.9 3.5)).map (·.label)
 ```
 ```leanOutput apiKnnOrange (whitespace := lax)
-"orange"
+some "orange"
 ```
 
 With $`k = 3` and only four stored points, every query mixes clusters, and the confidence is the
 vote share, not a probability:
 
 ```lean (name := apiKnnConf)
--- Return the winning label together with its fraction of
--- the three selected neighbor votes.
-open KNN in
-#eval classifyWithConfidence Float String 2
-  apiKnn (apiPoint 0.2 0.1)
+-- The winning label's fraction of the three selected
+-- neighbor votes.
+open TorchLeanExamples.Models.Classical.KNN KNN in
+#eval (classify Float String 2 apiKnn
+    (apiPoint 0.2 0.1)).map (·.share Float)
 ```
 ```leanOutput apiKnnConf (whitespace := lax)
-("blue", 0.666667)
+some 0.666667
 ```
 
 Two of the three nearest neighbors of $`(0.2, 0.1)` are blue, which makes the ideal vote share
@@ -1068,27 +1087,29 @@ $`2/3`, and the returned `Float` is rounded. This vote share is not a calibrated
 What the classifier needs from its scalars and labels is written in its type:
 
 ```lean (name := apiClassifySig)
--- Ordering ranks distances, label equality tallies votes,
--- and Inhabited handles an empty vote.
+-- Ordering ranks distances, the counter tallies labels,
+-- and an empty vote is none.
 open KNN in
 #check @classify
 ```
 ```leanOutput apiClassifySig (whitespace := lax)
-classify : (α β : Type) →
+@classify : (α β : Type) →
   (n : ℕ) →
     [inst : Storage α] →
       [inst_1 : Context α] →
         [DecidableRel fun x1 x2 => x1 > x2] →
-          [BEq β] →
-            [Hashable β] →
-              [Inhabited β] →
-                KNN α β n → Tensor α [n] → β
+          KNN α β n →
+            Tensor α [n] →
+              optParam (Tensor α [n] → Tensor α [n] → α) Tensor.dist →
+                autoParam (Counter β) classify._auto_1 → Option (Vote β)
 ```
 
-With the decidable ordering the classifier can rank distances, and with `BEq` and `Hashable` it can
-tally labels. `Inhabited` supplies a default label when there are no neighbors to vote. Callers
-that require a vote-supported prediction must therefore ensure that neighbors exist. Other
-families, including the GMM and HMM likelihood operations in the table, expose invalid inputs
+With the decidable ordering the classifier can rank distances. The argument `metric` is the
+distance and defaults to the Euclidean one. The last argument, `counter`, tallies labels: by
+default `KNN.Counter.hash`, which needs `BEq` and `Hashable` labels, and `(counter := .ordered)`
+counts labels that have only `Ord`. With no neighbors to vote, from `k = 0` or an empty dataset,
+the result is `none`, and a caller that wants a default label asks for one with `getD`. Other
+families, including the GMM and HMM likelihood operations in the table, also expose invalid inputs
 through optional results.
 
 We deliberately expose different amounts of fitting and inference machinery across the exported
@@ -1114,27 +1135,30 @@ families:
     training
 *
   * SVM
-  * linear decisions, hinge objective, VJP, gradient-descent fit, prediction, and kernel functions
-  * the fitter is a linear primal baseline, and exported kernels do not constitute a kernel-SVM
-    solver
+  * linear and kernel SVMs: hinge objectives on the tape, subgradient-descent fits in the primal,
+    prediction, polynomial and RBF kernels, and Gram matrices
+  * plain subgradient descent, which approaches the optimum but is not a QP or SMO solver
 *
   * GMM
-  * component log densities, responsibilities, VJP, log likelihood, initialization, and EM
+  * component log densities on the tape, responsibilities, log likelihood, initialization, and EM
   * optional evaluation checks weights and a scalar-arithmetic covariance criterion, but a rounded
     check is not a proof of real positive definiteness
 *
   * PCA
-  * projection, inverse, VJP, reconstruction statistics, and a leading-component fit
+  * projection, inverse and reconstruction error on the tape, explained variance, and a
+    leading-component fit
   * fitting approximates one component with deterministic multistart power iteration and is not a
     full SVD-based PCA fit
 *
   * linear regression
-  * scalar and batched forward/VJP, one gradient step, metrics, and regularized loss variants
-  * exposes mathematical update primitives rather than a separate multi-step estimator
+  * forward and VJP, the mean squared error with L1 and L2 penalties on the tape, gradient and
+    proximal steps, R², and polynomial features
+  * exposes update steps rather than a separate multi-step estimator
 *
   * logistic regression
-  * deterministic gradient-descent fit, probabilities, and thresholded predictions
-  * unregularized binary baseline with explicit sigmoid evaluation, not an optimized solver
+  * the summed binary cross-entropy on the tape, a gradient-descent fit, probabilities, and
+    thresholded predictions
+  * unregularized binary baseline, not an optimized solver
 *
   * gradient-boosted trees
   * regression ensemble evaluation and boosting steps plus standalone Gini classification-tree
@@ -1142,18 +1166,21 @@ families:
   * bounded, deterministic tree routines, with no exported boosted classification ensemble
 *
   * HMM
-  * scaled and unscaled forward passes, batching, likelihood, initialization, and Baum-Welch
-    updates
+  * the scaled forward pass, likelihood and log-likelihood, initialization, and Baum-Welch steps
+    and epochs over a batch of sequences
   * finite discrete observations (probability normalization is an input invariant, not a type
     invariant)
 :::
 
 These definitions execute directly when their scalar `Context` is executable (as `Float` is in the
-example). They're pure tensor/reference algorithms, not automatic `Trainer.create`, typed graph,
-LibTorch, or CUDA routes. Shape indices rule out dimensional mismatches, but they don't by
-themselves prove statistical assumptions, optimizer convergence, or a family-wide correctness
-claim. Consult each declaration's hypotheses and result type, especially for the `Option`-returning
-GMM and HMM likelihood operations.
+example). None is a `Trainer.create` route. The linear and logistic regressions and the SVMs
+write their training objectives with registered operators, PCA its projection and reconstruction
+error and the GMM its component log densities, so the gradient comes from the typed graph or from
+an eager session on LibTorch or CUDA; the other families are pure tensor/reference algorithms.
+Shape indices rule out dimensional mismatches, but they don't by themselves prove statistical
+assumptions, optimizer convergence, or a family-wide correctness claim. Consult each declaration's
+hypotheses and result type, especially for the `Option`-returning GMM and HMM likelihood
+operations.
 
 # Additional Imports
 
@@ -1165,14 +1192,14 @@ with tensor proofs and verification, imports a module from each:
 -- lowering come from three libraries.
 import TorchLean.NN.Trainer.Constructor
 import TorchLean.Tensor.Algebra
-import TorchLean.Verify.Lowering
+import TorchLean.Verify.CROWN.Arithmetic
 ```
 
 Prefer the narrowest stable import that expresses the file's responsibility. For a concrete case,
-take `Classical Models`: the opening imports don't carry the classical models, so the example adds
-`import TorchLean.NN.Models.KNN` and nothing else. A numerical theorem should not
-import the entire executable example catalog merely for convenience, and a training script should
-not depend on the internal tape API.
+take `Classical Models`: the opening imports don't carry the classical models, so the example
+module imports `TorchLean.NN.Models.KNN` and the tensor literals, nothing else. A numerical theorem
+should not import the entire executable example catalog merely for convenience, and a training
+script should not depend on the internal tape API.
 
 # API Objects And Their Semantics
 

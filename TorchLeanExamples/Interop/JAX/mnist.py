@@ -207,19 +207,19 @@ theorem reference_margin : HasLogitMargin referenceLogits winner margin := by
 
 /-- Check the observed difference in every coordinate using exact arithmetic. -/
 theorem drift_bound :
-    distance (α := ℝ) (linfNorm (α := ℝ)) referenceLogits candidateLogits ≤ drift := by
-  rw [distance_eq_norm_sub]
-  apply List.foldl_max_le_of_le (List.finRange {len(expected)})
-    (fun i => linfNorm (α := ℝ) ((referenceLogits - candidateLogits).unstack i))
+    distance (α := ℝ) (Tensor.maxAbs (α := ℝ)) referenceLogits candidateLogits ≤ drift := by
+  rw [distance_eq_norm_sub, Tensor.maxAbs_dim]
+  apply TorchLean.List.foldl_max_le_of_le (List.finRange {len(expected)})
+    (fun i => Tensor.maxAbs ((referenceLogits - candidateLogits).unstack i))
     (by norm_num [drift])
   intro i _
-  fin_cases i <;> norm_num [linfNorm, MathFunctions.abs, Tensor.item, Tensor.unstack,
-    Tensor.sub_def, referenceLogits, candidateLogits, drift]
+  fin_cases i <;> norm_num [Tensor.maxAbs_scalar_of_nonneg, MathFunctions.abs, Tensor.item,
+    Tensor.unstack, Tensor.sub_def, referenceLogits, candidateLogits, drift]
 
 /-- Any logits within less than half this margin retain the same winning class. -/
 theorem prediction_stable (logits : Tensor ℝ [{len(expected)}]) (δ : ℝ)
     (hδ : 2 * δ < margin)
-    (hdist : distance (α := ℝ) (linfNorm (α := ℝ)) referenceLogits logits ≤ δ) :
+    (hdist : distance (α := ℝ) (Tensor.maxAbs (α := ℝ)) referenceLogits logits ≤ δ) :
     argmaxClassifier logits = winner.val :=
   argmaxClassifier_eq_of_distance_le reference_margin hδ hdist
 
@@ -251,7 +251,7 @@ def replay(model, arguments, directory: Path, name: str, checker: Path) -> dict:
     expected = np.asarray(recorded["bits"], dtype=np.uint32).view(np.float32).reshape(
         recorded["shape"])
     write(directory / f"{name}.json", document)
-    checked = torchlean.verify(document, checks=("structure", "types", "execute"), checker=checker)
+    checked = torchlean.verify(document, checks=("types", "execute"), checker=checker)
     write(directory / f"{name}-checks.json", checked)
     if not checked["ok"]:
         raise RuntimeError(f"{name}: capture or reference execution failed; inspect its report")

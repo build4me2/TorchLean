@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -30,9 +29,9 @@ import TorchLean.NN.Trainer.Constructor
 import TorchLean.NN.Trainer.Train
 import TorchLean.NN.Data.Image
 import TorchLean.NN.RL.Backup
-import TorchLean.NN.RL.Boundary.Soundness
+import TorchLean.NN.RL.Boundary
 import TorchLean.NN.RL.Environment.Safety
-import TorchLean.NN.RL.StochasticMDP.Bellman
+import TorchLean.NN.RL.MDP.Bellman
 import TorchLeanExamples.Models.RL.GridWorld.Properties
 import TorchLean.NN.RL.Replay.Capacity
 import TorchLean.NN.RL.DQN.SoftUpdate
@@ -80,14 +79,14 @@ theorem hypotheses. A result is only as broad as the layer that produced it.
 We split these responsibilities across {src "TorchLean/NN/RL.lean"}[`TorchLean.NN.RL`] and its
 submodules in {srcDir "TorchLean/NN/RL"}[`TorchLean/NN/RL`]:
 
-- `TorchLean.NN.RL` itself, `Environment`, `FiniteMDP`, `StochasticMDP`, and `MDP` define
-  environments, MDPs, Bellman operators, returns, and advantages. Numerical trajectories use
-  shape-indexed tensors over the chosen scalar type.
+- `TorchLean.NN.RL` itself, `Environment`, and `MDP` define environments, MDPs, Bellman
+  operators, returns, and advantages. Numerical trajectories use shape-indexed tensors over the
+  chosen scalar type.
 - `Transition`, `Boundary`, `Replay`, `Session`, and the modules under `PPO` and `Gymnasium`
-  implement checked transitions, replay, rollouts, PPO, and Gymnasium communication.
-- `Backup`, `Environment.Safety`, `Boundary.Soundness`, `Replay.Capacity`, and the three
-  `Bellman` modules under the MDP modules prove structural, numerical, and dynamic-programming
-  facts about named objects from the first two groups.
+  implement checked transitions, replay, rollouts, PPO, and Gymnasium communication. A checked
+  transition carries the proof of its contract.
+- `Backup`, `Environment.Safety`, `Replay.Capacity`, and `MDP.Bellman` prove structural,
+  numerical, and dynamic-programming facts about named objects from the first two groups.
 
 The algebraic return and advantage recurrences are polymorphic in the scalar type. Running them at
 `ℚ` exposes exact fractions before the same recurrence is evaluated at `Float`.
@@ -196,25 +195,24 @@ changed cells lie off the path.
 
 ## Reward Shaping
 
-`TorchLeanExamples.Models.RL.GridWorld.Env` pays $`-1` for every non-terminal step, so no episode
-can have a positive total. Our example program uses a different transition function with a dense
-progress reward:
+Under its default sparse rewards, `TorchLeanExamples.Models.RL.GridWorld.Env` pays $`-1` for every
+non-terminal step, so no episode can have a positive total. Our example program runs the same
+`step` under dense progress rewards, `shapedRewards`:
 
 ```
 -- Reward distance reduction, then charge a small cost for
 -- spending another step.
-let progress := goalDistance pos - goalDistance nextPos
-{ state := nextState
-  reward := progress - 0.05
-  terminated := false
-  truncated := false }
+def shapedRewards : GridWorld.Rewards Float width height :=
+  { toGoal := 1
+    move := fun pos next =>
+      goalDistance pos - goalDistance next - 0.05 }
 ```
 
-The shaped variant gives reward $`+1` for entering the goal, $`0` once at the goal, and a declared
-reward range of $`[-1.05, 1]`.
+The shaped variant gives reward $`+1` for entering the goal, $`0` once at the goal (the absorbing
+reward under every `Rewards`), and a declared reward range of $`[-1.05, 1]`.
 
 Reward shaping changes the objective presented to the learner, and the example records it next to
-the transition code. So we have two environments to distinguish: the sparse specification used by
+the environment. So we have two environments to distinguish: the sparse specification used by
 the MDP theorems and the shaped variant used by the optimizer.
 
 With that in hand the returns are arithmetic. Manhattan distance to the goal $`(3,3)` along the
@@ -300,7 +298,7 @@ border-clamped instead of wrapping or erroring:
 ```lean (name := rlClamp)
 -- An upward action at the top boundary leaves the state
 -- unchanged.
-open Examples.GridWorld in
+open TorchLeanExamples.Models.RL.GridWorld in
 #eval nextState (width := 4) (height := 4)
   (0, 0) Action.up
 ```
@@ -312,7 +310,7 @@ open Examples.GridWorld in
 ```lean (name := rlClampRight)
 -- A rightward action at the final column is clamped at that
 -- column.
-open Examples.GridWorld in
+open TorchLeanExamples.Models.RL.GridWorld in
 #eval nextState (width := 4) (height := 4)
   (1, 3) Action.right
 ```
@@ -331,7 +329,7 @@ mathlib's `finProdFinEquiv` {Informal.citep mathlib2020}[]:
 ```lean (name := rlEncode)
 -- Flatten one coordinate pair and decode its corresponding
 -- state index.
-open Examples.GridWorld in
+open TorchLeanExamples.Models.RL.GridWorld in
 #eval (encode (width := 4) (height := 4) (1, 3),
   decode (width := 4) (height := 4) 7)
 ```
@@ -348,10 +346,11 @@ the reward for a step that does not reach the goal:
 
 ```lean (name := rlGridDefs)
 /-- The 4x4 grid used throughout this chapter. -/
-noncomputable def rlGrid : Examples.GridWorld 4 4 :=
+noncomputable def rlGrid :
+    TorchLeanExamples.Models.RL.GridWorld ℝ 4 4 :=
   { start := (0, 0), goal := (3, 3), discount := 99/100 }
 
-open Examples.GridWorld in
+open TorchLeanExamples.Models.RL.GridWorld in
 /-- A step that does not enter the goal costs one unit. -/
 theorem rlGridStepCost :
     (rlGrid.step (0, 0) Action.right).reward = -1 := by
@@ -367,7 +366,7 @@ After unfolding the step definition, `norm_num` discharges $`(0,0)\neq(3,3)` and
 (using `Fin.ext_iff`) and reads off the reward field. A change to the reward convention would
 require revisiting this proof.
 
-Although the sparse reward theorem and the shaped training reward share movement rules, they don't
+Although the sparse reward theorem and the shaped training reward share one step, they don't
 define the same value function. A value is an expected accumulated reward under a particular reward
 convention and discount, so changing progress rewards can change which policy is preferred unless
 an appropriate invariance result is supplied. Keeping the two apart lets us use the GridWorld
@@ -452,7 +451,8 @@ width and hidden-width configuration. Downstream, the `[64, 1]` critic output mu
 scalar target per collected step (the singleton axis is a model interface choice, not sixty-four
 additional value predictions).
 
-For a single observation, `RL.PPO.value` accepts any output shape with exactly one element. By
+For a single observation,
+    `RL.PPO.valueFunction` accepts any output shape with exactly one element. By
 default the critic returns `[1]`, but a scalar `[]` or a tensor `[1, 1]` expresses the same number
 of predictions. The adapter reshapes that one element to a scalar and reads it:
 
@@ -461,7 +461,7 @@ of predictions. The adapter reshapes that one element to a scalar and reads it:
   let model : nn.Sequential [1, 1] [1, 1] := .id [1, 1]
   let graph ←
     nn.Sequential.lowerToTypedGraph model (α := Float)
-  let value := RL.PPO.value
+  let value := RL.PPO.valueFunction
     graph model model .nil
   IO.println (value ([[2.5]] : Tensor Float [1, 1]))
 ```
@@ -479,20 +479,20 @@ training still needs one target per prediction, with matching shapes.
 For a discrete action space of size $`A`, one PPO step stores
 
 $$`(s_t,\;a_t,\;\log\pi_{\mathrm{old}}(a_t\mid s_t),\;
-r_t,\;d_t,\;\mathrm{terminated}_t,\;V(s_t),\;V(s_{t+1})).`
+r_t,\;\mathrm{terminated}_t,\;\mathrm{truncated}_t,\;V(s_t),\;V(s_{t+1})).`
 
 The Lean structure in
 {src "TorchLean/NN/RL/PPO/Rollout.lean"}[`TorchLean.NN.RL.PPO.Rollout`] holds one
-observation tensor, one `Fin nActions` action, four scalars, and two Boolean markers per step.
-`done` marks either termination or truncation and stops advantage continuation, while `terminated`
-suppresses the next-state value bootstrap. Every step sets both fields: a truncated step that
-should bootstrap has `done := true` and `terminated := false`. The rollout container also fixes the
-number of steps:
+observation tensor, one `Fin nActions` action, four scalars, and the step's `EpisodeBoundary`, the
+two flags of Gymnasium. `terminated` suppresses the next-state value bootstrap, and
+`EpisodeBoundary.isDone`, either flag, stops advantage continuation. A truncated step has
+`terminated := false` and `truncated := true`, so it ends its episode and still bootstraps. The
+rollout container also fixes the number of steps:
 
 ```
 structure Rollout (α : Type) [TorchLean.Storage α]
-    (obsShape : Shape) (nActions horizon : Nat) where
-  steps : Array (Step α obsShape nActions)
+    (observationShape : Shape) (nActions horizon : Nat) where
+  steps : Array (Step α observationShape nActions)
   /-- Invariant: fixed-horizon rollouts always have exactly `horizon` steps. -/
   steps_size_eq_horizon : steps.size = horizon
 ```
@@ -573,7 +573,7 @@ and the matching value target is $`R_t=A_t+V(s_t)` {Informal.citep gae2015}[].
 
 `RL.gae` takes the termination mask $`z` and the boundary mask $`d`
 separately. Our examples have no external truncations, so $`z_t=d_t` and we pass the same mask
-twice. PPO's `Rollout.generalizedAdvantages` passes `terminated` and `done`.
+twice. PPO's `Rollout.generalizedAdvantages` passes `terminated` and `isDone`.
 
 Begin with discounted returns at $`\gamma=1/2` over rewards $`1,2,3`:
 
@@ -608,8 +608,9 @@ A `done` flag stops the return recursion at an episode boundary:
 ```lean (name := rlReturnsDone)
 -- Stop continuation after the middle reward, leaving the
 -- third reward in another episode.
-#eval RL.discountedReturnsDone (α := ℚ) (1/2)
-  ([1, 2, 3] : Tensor ℚ [3]) [false, true, false]
+#eval RL.discountedReturns (α := ℚ) (1/2)
+  ([1, 2, 3] : Tensor ℚ [3])
+  (dones := some [false, true, false])
 ```
 
 ```leanOutput rlReturnsDone (whitespace := lax)
@@ -892,11 +893,11 @@ $`-\infty` logit reaches neither the value nor the gradient. `RL.PolicyGradient.
 `PPO.collect` caches and `objectiveFromLogits` compares) runs the same program through the pure
 interpreter. So at unchanged logits `objectiveFromLogits` compares a cached value with itself, a
 ratio that decodes to exactly one for a finite value at IEEE configured formats
-(`toReal_ratio_self`). On a tape, the objective compares the cached value with itself only when the
-tape's interpreter reproduces that value bit for bit. Both the eager CPU tape and the typed graph
-evaluate the same `Op.rule?` rules as the pure interpreter, while the eager CUDA tape runs LibTorch
-kernels, which need not reproduce that value. The pure scalar functions above are the scalar
-formulas without a tape. You can check the ratio-based clipped objective exactly at `ℚ`, but
+(`toReal_importanceRatio_self`). On a tape, the objective compares the cached value with itself
+only when the tape's interpreter reproduces that value bit for bit. Both the eager CPU tape and the
+typed graph evaluate the same `Op.rule?` rules as the pure interpreter, while the eager CUDA tape
+runs LibTorch kernels, which need not reproduce that value. The pure scalar functions above are the
+scalar formulas without a tape. You can check the ratio-based clipped objective exactly at `ℚ`, but
 computing the ratio from log probabilities also needs an exponential. Their tape implementations
 live inside {ref "runtime-autograd"}[the autograd runtime] and need their own agreement arguments.
 
@@ -1036,10 +1037,15 @@ Except.error "RL numerics: non-finite value at
   discountedBackup/mul(gamma,bootstrap): inf"
 ```
 
-The label identifies the multiplication that produced the non-finite value:
+The label names the routine and the multiplication that produced the non-finite value:
 $`\gamma\cdot V(s')`. A terminal step reads neither $`\gamma` nor $`V(s')`, so the same infinite
-bootstrap with `done := true` returns the reward. Larger checked routines retain the labels of
-their primitive operations, so the diagnostic locates the failing calculation within the update.
+bootstrap with `done := true` returns the reward. This checked routine and the interval form below
+are one program, `RL.LabelledArithmetic.discountedBackup`, run in two arithmetics, and in the plain
+arithmetic of a scalar type the program is the spec `RL.discountedBackup`
+(`RL.LabelledArithmetic.plain_discountedBackup`), so all three perform the same operations in the
+same order. Inside a larger checked routine the label names that routine, as
+`gae/mul(gamma,bootstrap)` does in the checked GAE, so the diagnostic locates the failing
+calculation within the update.
 
 For background on formal floating-point analysis, see {Informal.citep flocq2011}[]. Here we can
 inspect the same recurrence with an interval calculation: compute the returns in binary32 and
@@ -1056,7 +1062,7 @@ open RL.Checked in
     ([1.0, 2.0, 3.0] : Tensor Float [3])
   let out ← discountedReturns (n := 3) g r
   let iv := discountedReturnsIntervals (n := 3) g r
-  pure (returnsWithinIntervals (n := 3) out iv)
+  pure (isReturnVectorEnclosed (n := 3) out iv)
 ```
 
 ```leanOutput rlEnclosure (whitespace := lax)
@@ -1122,81 +1128,101 @@ r(s,a)+\gamma\mathbb E_{s'\sim P(\cdot\mid s,a)}[V(s')]
 
 For $`0\le\gamma<1` both are contractions in the sup metric, which is the single fact from which
 value iteration, uniqueness of the fixed point, and the familiar geometric error bounds follow.
-TorchLean proves it for finite stochastic MDPs:
+TorchLean proves it once, for every kind of transition:
 
 ```lean (name := rlContraction)
--- Validity supplies probability rows and a discount
--- strictly below one.
-open Tensor (vectorEquiv) in
-open RL.StochasticMDP in
-#check @bellmanMax_contraction
+-- Lawful transitions satisfy Blackwell's conditions;
+-- the discount only has to be nonnegative.
+#check @RL.MDP.bellmanMax_contraction
 ```
 
 ```leanOutput rlContraction (whitespace := lax)
-@bellmanMax_contraction : ∀ {nStates nActions : ℕ}
-  [inst : Fact (0 < nActions)] (mdp : RL.StochasticMDP nStates nActions),
-  mdp.Valid →
-    ∀ (values₁ values₂ : RL.ValueFunction ℝ nStates),
-      dist ((vectorEquiv nStates) (mdp.bellmanMax values₁))
-          ((vectorEquiv nStates) (mdp.bellmanMax values₂)) ≤
-        mdp.discount *
-          dist ((vectorEquiv nStates) values₁) ((vectorEquiv nStates) values₂)
+@RL.MDP.bellmanMax_contraction : ∀ {S : Type u_1} {A : Type u_2} {T : Type u_3}
+  [inst : MeasurableSpace S] [inst_1 : RL.TransitionLaw T S ℝ]
+  {mdp : RL.MDP ℝ S A T} [inst_2 : Fintype A] [inst_3 : Nonempty A],
+  mdp.LawfulTransition →
+    0 ≤ mdp.discount →
+      ∀ {values₁ values₂ : S → ℝ},
+        RL.MDP.IsBoundedMeasurable values₁ →
+          RL.MDP.IsBoundedMeasurable values₂ →
+            RL.MDP.valueSupDist (mdp.bellmanMax values₁) (mdp.bellmanMax values₂) ≤
+              mdp.discount * RL.MDP.valueSupDist values₁ values₂
 ```
 
-The discount bound arrives through `Valid mdp`, which also requires the transition rows to be
-probability distributions. The action count is positive by an instance argument, and the state
-count may be zero. The distance is Mathlib's sup distance on `Fin nStates → ℝ`, between the tables
-read through `Tensor.vectorEquiv`. Nothing here is inferred from a simulator run.
+An `RL.MDP ℝ S A T` moves from each state-action pair by a transition in `T`, and the class
+`RL.TransitionLaw T S ℝ` reads off its expected next value: the value at the successor for a
+deterministic MDP (`T = S`), a weighted sum for a probability row over `Fin n`, and the integral
+for a measure. The theorem never looks at the law. Its assumptions on the law arrive through
+`LawfulTransition mdp`, which asks for Blackwell's conditions {Informal.citep blackwell1965}[]:
+the expected next value is monotone, is zero at zero, and moves by `c` when every value does. The
+discount only has to be nonnegative, so the bound holds at discount one too, where it is no
+contraction. The action space is finite and nonempty, and the state space may be empty.
+`valueSupDist` is the supremum of the pointwise distance, and on a finite state space it's
+Mathlib's sup distance on `S → ℝ` (`valueSupDist_eq_dist`). Nothing here is inferred from a
+simulator run.
 
-Iterating that inequality gives a geometric error bound for value iteration:
+Iterating that inequality gives a geometric error bound. It's proved once for any
+`BoundedContraction`, an operator that keeps value functions bounded and measurable and contracts
+the sup distance between them by a factor below one:
 
 ```lean (name := rlIterate)
 -- Iterate toward a supplied fixed point and inspect the
 -- discount power in the bound.
-open Tensor (vectorEquiv) in
-open RL.StochasticMDP in
-#check @bellmanMax_iterate_error
+#check @RL.MDP.BoundedContraction.iterate_error
 ```
 
 ```leanOutput rlIterate (whitespace := lax)
-@bellmanMax_iterate_error : ∀
-  {nStates nActions : ℕ} [inst : Fact (0 < nActions)]
-  (mdp : RL.StochasticMDP nStates nActions),
+@RL.MDP.BoundedContraction.iterate_error : ∀ {S : Type u_1} [inst : MeasurableSpace S]
+  {γ : ℝ} {T : (S → ℝ) → S → ℝ},
+  RL.MDP.BoundedContraction γ T →
+    ∀ {v vStar : S → ℝ},
+      RL.MDP.IsBoundedMeasurable v →
+        RL.MDP.IsBoundedMeasurable vStar →
+          T vStar = vStar → ∀ (k : ℕ),
+            RL.MDP.valueSupDist (T^[k] v) vStar ≤ γ ^ k * RL.MDP.valueSupDist v vStar
+```
+
+`Valid mdp` adds what a fixed point needs: a discount below one, and a reward, terminal flag and
+expected next value measurable in the state-action pair, so that a backup of a measurable value
+function is measurable. Bellman optimality of a valid MDP with bounded rewards is a
+`BoundedContraction`:
+
+```lean (name := rlBoundedContraction)
+-- Bounded rewards keep every backup of a bounded
+-- value function bounded.
+#check @RL.MDP.bellmanMax_boundedContraction
+```
+
+```leanOutput rlBoundedContraction (whitespace := lax)
+@RL.MDP.bellmanMax_boundedContraction : ∀ {S : Type u_1} {A : Type u_2} {T : Type u_3}
+  [inst : MeasurableSpace S] [inst_1 : MeasurableSpace A]
+  [inst_2 : RL.TransitionLaw T S ℝ] {mdp : RL.MDP ℝ S A T}
+  [inst_3 : Fintype A] [inst_4 : Nonempty A],
   mdp.Valid →
-    ∀ (v vStar : RL.ValueFunction ℝ nStates),
-      mdp.bellmanMax vStar = vStar →
-        ∀ (k : ℕ),
-          dist ((vectorEquiv nStates) (mdp.bellmanMax^[k] v))
-              ((vectorEquiv nStates) vStar) ≤
-            mdp.discount ^ k *
-              dist ((vectorEquiv nStates) v) ((vectorEquiv nStates) vStar)
+    ∀ {R : ℝ}, (∀ (s : S) (a : A), |mdp.reward s a| ≤ R) →
+      RL.MDP.BoundedContraction mdp.discount mdp.bellmanMax
 ```
 
 $`k` applications of the operator shrink the distance to a fixed point by $`\gamma^k`. The fixed
-point is not an extra assumption: `bellmanMax_existsUnique_fixedPoint` shows that exactly one
-exists, and `SupContraction.tendsto_iterate` applied to the certificate
-`bellmanMax_supContraction` shows that value iteration reaches it from any starting table.
-The same holds for policy evaluation.
+point is not an extra assumption: `BoundedContraction.existsUnique_fixedPoint`, Banach's
+fixed-point theorem, shows that exactly one bounded measurable fixed point exists, and
+`BoundedContraction.tendsto_iterate` shows that value iteration reaches it from any bounded
+measurable start. The same holds for policy evaluation once the policy is measurable
+(`bellmanPolicy_boundedContraction`). On a finite state space every value function is bounded and
+measurable, so these hypotheses hold for the value tables that `MDP.valueIteration` and
+`MDP.policyEvaluation` compute. All of it is proved in
+{src "TorchLean/NN/RL/MDP/Bellman.lean"}[`TorchLean.NN.RL.MDP.Bellman`], which also proves
+`LawfulTransition` and `Valid` for the three laws (`lawfulTransition_of_deterministic`,
+`lawfulTransition_of_rows` and `lawfulTransition_of_measure`, and `valid_of_deterministic`,
+`valid_of_rows` and `valid_of_measure`).
 
-These facts are proved once, in
-{src "TorchLean/NN/RL/MDP/Bellman.lean"}[`TorchLean.NN.RL.MDP.Bellman`], for MDPs on a
-measurable state space whose transitions are Markov kernels. Banach's fixed-point theorem is
-applied there to any `MDP.BddContraction`: an operator that keeps value functions bounded and
-measurable and contracts the sup distance between them by a factor below one. A `SupContraction`
-on finite tables is one (`SupContraction.toBdd`). Deterministic MDPs
-({src "TorchLean/NN/RL/FiniteMDP/Bellman.lean"}[`TorchLean.NN.RL.FiniteMDP.Bellman`]) and
-stochastic ones ({src "TorchLean/NN/RL/StochasticMDP/Bellman.lean"}[
-`TorchLean.NN.RL.StochasticMDP.Bellman`]) are read as
-Markov MDPs on `Fin n` by their `toMarkov` maps, with Dirac transitions and weighted sums of Dirac
-measures respectively, and their contraction bounds are the Markov ones. For general measurable
-state spaces the Markov layer gets a unique bounded measurable fixed point once the rewards are
-bounded and the policy is measurable.
-
-Sup distance asks for the largest error over all states. A stochastic transition row averages
-successor errors using nonnegative weights that sum to one, so this averaging can't exceed that
-largest error. Discounting then multiplies it by $`\gamma`, which is the source of the contraction
-factor. This explains both parts of `Valid`: probability-row conditions control the averaging, and
-a discount below one makes the factor contractive. Neither condition concerns how a neural network
+Sup distance asks for the largest error over all states. An expected next value averages the
+successor errors, and monotonicity with the constant shift is all it takes to keep that average
+below the largest error (`LawfulTransition.expectedNextValue_abs_sub_le`): a value function
+within `d` of another lies between it minus `d` and it plus `d`. Discounting then multiplies the
+error by $`\gamma`, which is the source of the contraction factor. This explains the two parts of
+`Valid`: the transition conditions control the averaging, and a discount below one makes the
+factor contractive. Neither condition concerns how a neural network
 is initialized or optimized.
 
 In this theorem the iteration counter counts exact Bellman applications. A PPO epoch instead
@@ -1212,37 +1238,37 @@ A theorem about `Valid mdp` is only useful if some concrete environment satisfie
 does, and the proof obligation is exactly the discount condition:
 
 ```lean (name := rlValidCheck)
--- A deterministic GridWorld transition induces a valid
--- stochastic row.
-open Examples.GridWorld in
-#check @toStochasticMDP_valid
+-- GridWorld's deterministic successor induces a valid
+-- MDP.
+open TorchLeanExamples.Models.RL.GridWorld in
+#check @toMDP_valid
 ```
 
 ```leanOutput rlValidCheck (whitespace := lax)
-@toStochasticMDP_valid : ∀ {width height : ℕ}
-  (gw : Examples.GridWorld width height),
-  0 ≤ gw.discount → gw.discount < 1 →
-    gw.toStochasticMDP.Valid
+@toMDP_valid : ∀ {width height : ℕ} {rewards : Rewards ℝ width height}
+  (gw : TorchLeanExamples.Models.RL.GridWorld ℝ width height),
+  0 ≤ gw.discount → gw.discount < 1 → (gw.toMDP rewards).Valid
 ```
 
-That theorem packages the proof that a deterministic successor state gives a row-stochastic kernel.
-Applying it to the grid we defined earlier takes two `norm_num` calls:
+`toMDP` reads the grid under any rewards as a deterministic MDP on the flattened cells, and the
+theorem is `valid_of_deterministic`: on a finite state space every successor, reward and terminal
+flag is measurable, so only the discount is left. Applying it to the grid we defined earlier takes
+two `norm_num` calls:
 
 ```lean (name := rlValidGrid)
+open TorchLeanExamples.Models.RL.GridWorld in
 /-- The MDP induced by `rlGrid` is well formed. -/
-theorem rlGridValid :
-    RL.StochasticMDP.Valid
-      rlGrid.toStochasticMDP :=
-  Examples.GridWorld.toStochasticMDP_valid
+theorem rlGridValid : RL.MDP.Valid rlGrid.toMDP :=
+  toMDP_valid
     rlGrid (by norm_num [rlGrid]) (by norm_num [rlGrid])
 ```
 
 When the `ppo_gridworld` banner says a formal MDP validity proof is available, it refers to this
 theorem, and the example file proves the same statement for its own grid.
 
-These Bellman results concern an operator on value functions over a finite state space with a known
-kernel. PPO, by contrast, optimizes a parameterized stochastic policy from sampled finite
-trajectories with a clipped surrogate and a learned critic. So the operator theorems don't
+These Bellman results concern an operator on value functions with a known transition law. PPO,
+by contrast, optimizes a parameterized stochastic policy from sampled finite trajectories with a
+clipped surrogate and a learned critic. So the operator theorems don't
 establish convergence of that sampled optimization procedure.
 
 # External Environments
@@ -1280,12 +1306,12 @@ $ python3 scripts/rl/gymnasium_server.py --env-id CartPole-v1
 We wrapped the observation lines to fit the page (on the wire each reply is one line). Lean
 constructs its tensor shapes from the dimensions in the `describe` reply. Gymnasium's `terminated`
 and `truncated` arrive as separate flags: an external time-limit truncation generally retains the
-value bootstrap, while termination ends it. The PPO collector records both the `done` episode
-boundary and the task's `terminated` flag. GAE uses `terminated` to mask the next-state value and
-`done` to stop advantage continuation. A truncated step therefore bootstraps from the final
+value bootstrap, while termination ends it. The PPO collector records both flags, the step's
+`EpisodeBoundary`. GAE uses `terminated` to mask the next-state value and `isDone` to stop
+advantage continuation. A truncated step therefore bootstraps from the final
 observation before auto-reset, without including rewards from the following episode. Training and
 the rollout viewer use the same calculation. PPO's `Rollout.generalizedAdvantages` calls the
-generic `RL.gae` with `terminated` and `done`. There's no
+generic `RL.gae` with `terminated` and `isDone`. There's no
 single-mask variant, so pass the same mask twice only when every episode end is a true termination.
 
 Python refuses the out-of-range action. Since the `close` command gets an acknowledgement, the Lean
@@ -1307,7 +1333,7 @@ requested by its caller. The two environment examples declare:
 :::table +header
 *
   * Environment
-  * `obsRange?`
+  * `observationRange?`
   * `rewardRange?`
   * Finiteness
 *
@@ -1332,9 +1358,9 @@ check the shipped example leaves off:
 ```lean (name := rlContractDef)
 /-- A contract for a 2-wide observation and 4 actions. -/
 def rlContract : RL.Boundary.Contract [2] 4 :=
-  { checkObsFinite := true
+  { checkObservationFinite := true
     checkRewardFinite := true
-    obsRange? := some (0, 1)
+    observationRange? := some (0, 1)
     rewardRange? := some (-1.05, 1)
     requireExclusiveDoneFlags := true }
 
@@ -1435,38 +1461,33 @@ index without repeating the range check.
 
 ## Checker Soundness
 
-A theorem connects the checker's successful execution to the declared contract:
+The checker returns the transition together with the proof that it meets the declared contract:
 
 ```lean (name := rlContractBridge)
--- The successful checker equality is the hypothesis used to
--- derive the contract proposition.
+-- The proof a checked transition carries for its
+-- contract.
 open RL.Boundary in
-#check @checkTransitionFin_sound
+#check @CheckedTransition.holds
 ```
 
 ```leanOutput rlContractBridge (whitespace := lax)
-@checkTransitionFin_sound : ∀
-  {obsShape : Shape} {nActions : ℕ}
-  (c : Contract obsShape nActions)
-  (observation nextObservation : Tensor Float obsShape)
-  (action : Fin nActions) (reward : Float)
-  (terminated truncated : Bool)
-  (t : Transition obsShape nActions),
-  checkTransitionFin c observation nextObservation action
-        reward terminated truncated =
-      Except.ok t →
-    ContractHolds c t
+@CheckedTransition.holds : ∀ {observationShape : Shape} {nActions : ℕ}
+  {c : Contract observationShape nActions} (self : CheckedTransition c),
+  ContractHolds c self.toObservedTransition
 ```
 
 `ContractHolds` is a Prop-level structure with one field per clause of the contract (the done
-flags, the reward, and both observations). Since the theorem says the executable checker is sound
-with respect to it, a proof of the checker's successful equality yields the propositions downstream
-lemmas quantify over. A printed `.ok` from native execution doesn't itself supply that proof term.
-This is the proof-carrying code arrangement in miniature {Informal.citep necula1997}[]: the
-untrusted producer supplies data, the consumer checks it once at the boundary, and downstream
-lemmas use the resulting contract hypotheses.
+flags, the reward, and both observations). `checkTransitionFin` builds the proof from one soundness
+lemma per check (`checkDoneFlags_sound`, `checkReward_sound`, `checkObservation_sound`), and
+`checkTransitionFin_toObservedTransition` says that the transition it returns is the one it was
+given. A checked session returns such a transition from every step, so downstream lemmas take the
+contract hypotheses from the data they are about. Native execution erases the proof: it lives in
+the type of the value the program holds, not in a printed `.ok`. This is the proof-carrying code
+arrangement in miniature {Informal.citep necula1997}[]: the untrusted producer supplies data, the
+consumer checks it once at the boundary, and downstream lemmas use the resulting contract
+hypotheses.
 
-That theorem establishes the checked contract clauses. An environment with incorrect dynamics could
+The proof establishes the checked contract clauses. An environment with incorrect dynamics could
 still emit finite, correctly shaped values that pass those checks. Agreement with CartPole's
 intended dynamics requires a separate specification.
 
@@ -1527,10 +1548,12 @@ def rlObsOne (x : Float) : Tensor Float [1] :=
 
 open RL.Replay in
 #eval
-  let mk (k : Float) : RL.Transition Float [1] 2 :=
+  let mk (k : Float) : RL.Transition Float [1] (Fin 2) :=
     { state := rlObsOne k, action := ⟨0, by decide⟩,
-      reward := k, nextState := rlObsOne k, done := false }
-  let b0 : Buffer Float [1] 2 := Buffer.empty 2
+      reward := k, nextState := rlObsOne k,
+      terminated := false, truncated := false }
+  let b0 : Buffer (RL.Transition Float [1] (Fin 2)) :=
+    Buffer.empty 2
   let b := ((b0.push (mk 1)).push (mk 2)).push (mk 3)
   (b.size, b.items.map (fun tr => tr.reward))
 ```
@@ -1558,28 +1581,27 @@ TorchLean also proves the size after pushing into a full buffer:
 -- Positivity and a full initial buffer are needed for this
 -- capacity equality.
 open RL.Replay.Buffer in
-#check @push_size_of_full
+#check @size_items_push_of_full
 ```
 
 ```leanOutput rlPushFull (whitespace := lax)
-@push_size_of_full : ∀ {α : Type} {obsShape : Shape}
-  {nActions : ℕ}
-  (b : RL.Replay.Buffer α obsShape nActions)
-  (t : RL.Transition α obsShape nActions),
+@size_items_push_of_full : ∀ {Item : Type}
+  (b : RL.Replay.Buffer Item) (t : Item),
   0 < b.capacity → b.items.size = b.capacity →
     (b.push t).items.size = b.capacity
 ```
 
-`push_size_of_room` says the size increases by one when it's below capacity. `push_size_of_full`
-says it stays at capacity when the buffer is full and capacity is positive. These are size
-statements under their respective hypotheses. The push definition appends the new transition and,
-if necessary, removes the oldest entry, but the displayed size theorem alone doesn't establish
-which transitions were retained.
+`size_items_push_of_room` says the size increases by one when it's below capacity.
+`size_items_push_of_full` says it stays at capacity when the buffer is full and capacity is
+positive. These are size statements under their respective hypotheses. The push definition
+appends the new transition and, if necessary, removes the oldest entry, but the displayed size
+theorem alone doesn't establish which transitions were retained.
 
-The type also pins the transition down. `RL.Transition Float [1] 2` fixes the observation shape
-and the action count, and the action field is a `Fin 2`, which is why the literal above needs
-`by decide`. A `deque` does not check these fields when an item is appended. Its callers must
-arrange those checks separately.
+The type also pins the items down. `Buffer (RL.Transition Float [1] (Fin 2))` fixes the
+observation shape and the action type, here two discrete actions, which is why the literal above
+needs `by decide`. A continuous-control buffer takes `Tensor Float [d]` as its action type, and
+AlphaZero's buffer holds self-play positions (`RL.Search.AlphaZero.Position`). A `deque` does not
+check these fields when an item is appended. Its callers must arrange those checks separately.
 
 ## DQN Replay Example
 
@@ -1620,14 +1642,16 @@ def rlTargetQ (obs : Tensor Float [2]) : Tensor Float [3] :=
   [0.1 + obs[1], 1.4 + obs[0], 0.3]
 
 /-- The non-terminal transition stored by the example. -/
-def rlTrA : RL.Transition Float [2] 3 :=
+def rlTrA : RL.Transition Float [2] (Fin 3) :=
   { state := rlObsA, action := 1, reward := 1.0,
-    nextState := rlObsB, done := false }
+    nextState := rlObsB, terminated := false,
+    truncated := false }
 
 /-- The terminal transition stored by the example. -/
-def rlTrB : RL.Transition Float [2] 3 :=
+def rlTrB : RL.Transition Float [2] (Fin 3) :=
   { state := rlObsB, action := 0, reward := 0.5,
-    nextState := rlObsA, done := true }
+    nextState := rlObsA, terminated := true,
+    truncated := false }
 ```
 
 Evaluate the two Q-functions at the states that matter for the first transition:
@@ -1675,7 +1699,7 @@ $`\tfrac12(0.7)^2=0.245`. Lean agrees with all four:
 -- Huber loss.
 #eval RL.DQN.loss rlOnlineQ rlTargetQ 0.9 rlTrA
   (error := fun prediction target =>
-    Huber.term prediction target 1.0)
+    Loss.Huber.term prediction target 1.0)
 ```
 
 ```leanOutput rlDqnHuberA (whitespace := lax)
@@ -1687,7 +1711,7 @@ $`\tfrac12(0.7)^2=0.245`. Lean agrees with all four:
 -- branch.
 #eval RL.DQN.loss rlOnlineQ rlTargetQ 0.9 rlTrB
   (error := fun prediction target =>
-    Huber.term prediction target 1.0)
+    Loss.Huber.term prediction target 1.0)
 ```
 
 ```leanOutput rlDqnHuberB (whitespace := lax)
@@ -1718,16 +1742,16 @@ numbers the example printed:
 #eval RL.DQN.loss rlOnlineQ rlTargetQ 0.9
   #[rlTrA, rlTrB, rlTrA, rlTrB] (batch := true)
   (error := fun prediction target =>
-    Huber.term prediction target 1.0)
+    Loss.Huber.term prediction target 1.0)
 ```
 
 ```leanOutput rlDqnBatchHuber (whitespace := lax)
 0.452500
 ```
 
-The `done` flag marks termination and decides whether the target includes a next-state value.
-A time-limit truncation passes `false`, because the state after it has a value. Keeping the
-reward, discount, and next-state values fixed isolates its effect:
+The target's `done` argument, a transition's `terminated` flag, decides whether the target
+includes a next-state value. A time-limit truncation passes `false`, because the state after it
+has a value. Keeping the reward, discount, and next-state values fixed isolates its effect:
 
 ```lean (name := rlDqnTarget)
 -- The largest next-state value contributes when the
@@ -1870,7 +1894,7 @@ assumptions each check uses.
    --log /tmp/rl.json --path /tmp/rl-path.json`. Recompute the final return from that path
    and the shaped reward, rather than assuming it follows the one-update path shown above.
 2. Change the discount in the `rlGrid` definition above to $`1` and see which hypothesis of
-   `toStochasticMDP_valid` fails, and what the error message says.
+   `toMDP_valid` fails, and what the error message says.
 3. Evaluate `discountedReturns` at `ℚ` on a reward tensor of your own, then evaluate the same tensor
    at `Float`, and find the shortest trajectory where the two answers disagree once you convert.
 4. Write the GAE recursion in NumPy for $`\lambda=0.5` and cross-check three horizons against

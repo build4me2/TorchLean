@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -86,7 +85,7 @@ dimensions. A two-by-three matrix makes the representation easier to inspect.
 
 # Tensor Type
 
-In the library, `Tensor α s` expands to:
+In the library, `Tensor α s` is the structure:
 
 ```lean -show
 namespace TensorDefinitionInGuide
@@ -96,14 +95,10 @@ universe u
 ```lean
 abbrev Shape := List Nat
 
-structure Tensor.Rep (α : Type u) (s : Shape)
+structure Tensor (α : Type u) (s : Shape)
     [storage : Storage α] where
   buffer : storage.Buffer
   size_eq : storage.size buffer = Shape.size s
-
-abbrev Tensor (α : Type u) (shape : Shape)
-    [Storage α] : Type u :=
-  Tensor.Rep α shape
 ```
 
 ```lean -show
@@ -246,12 +241,12 @@ the physical buffer. Lean lets us write `t i` as shorthand for `t.get i`.
 namespace TensorReadInGuide
 open TorchLean.Shape (Coord)
 universe u
-abbrev Rep := @TorchLean.Tensor.Rep
+abbrev Tensor := @TorchLean.Tensor
 ```
 
 ```lean
 def get {α : Type u} [Storage α] {s : Shape}
-    (x : Rep α s) (i : Coord s) : α :=
+    (x : Tensor α s) (i : Coord s) : α :=
   x.getFlat (Coord.linearize i)
 ```
 
@@ -259,7 +254,7 @@ def get {α : Type u} [Storage α] {s : Shape}
 end TensorReadInGuide
 ```
 
-Now we can build a small matrix from a formula. `Tensor.Rep.ofFn` runs the function once
+Now we can build a small matrix from a formula. `Tensor.ofCoordFn` runs the function once
 at each valid coordinate to fill the flat buffer. Then we read it both ways. The value at the
 coordinate is the sixth entry
 of the flat array, so function notation and a buffer read give us the same value.
@@ -267,7 +262,7 @@ of the flat array, so function notation and a buffer read give us the same value
 ```lean (name := tensorViews)
 -- Fill the matrix row by row from a formula.
 def storageGrid : Tensor Nat [2, 3] :=
-  Tensor.Rep.ofFn fun (row, column, _) =>
+  Tensor.ofCoordFn fun (row, column, _) =>
     3 * row.val + column.val + 1
 
 -- Row one and column two, followed by the empty tuple.
@@ -275,7 +270,7 @@ def storageIndex : Shape.Coord [2, 3] := (1, 2, ())
 
 #eval (Shape.Coord.linearize storageIndex).val
 #eval storageGrid storageIndex
-#eval storageGrid.data
+#eval storageGrid.toArray
 ```
 
 ```leanOutput tensorViews
@@ -291,20 +286,20 @@ def storageIndex : Shape.Coord [2, 3] := (1, 2, ())
 ## Prove Equality By Reading Entries
 
 To prove two tensors equal, pick an arbitrary coordinate and show that both return the same value.
-`Tensor.Rep.ext` says that equality at every coordinate gives equality of the tensors.
-`Tensor.Rep.get_ofFn` says that reading a tensor built from a function gives that function's
+`Tensor.ext` says that equality at every coordinate gives equality of the tensors.
+`Tensor.get_ofCoordFn` says that reading a tensor built from a function gives that function's
 value. Here they show why rebuilding from all the reads gives the original tensor back.
 
 ```lean
 example {α : Type} [Storage α] {s : Shape}
     (t : Tensor α s) :
-    Tensor.Rep.ofFn (fun i => t i) = t := by
-  apply Tensor.Rep.ext
+    Tensor.ofCoordFn (fun i => t i) = t := by
+  apply Tensor.ext
   intro i
-  exact Tensor.Rep.get_ofFn _ i
+  exact Tensor.get_ofCoordFn _ i
 ```
 
-The ordinary-array view, `t.data`, gives us a way to compare storage implementations and
+The ordinary-array view, `t.toArray`, gives us a way to compare storage implementations and
 send data to an API that expects an array. That conversion can allocate for packed storage.
 For proofs about an operation like `map`, we usually work at a coordinate.
 
@@ -371,11 +366,10 @@ To try the public tensor and model examples in a Lean file, start with these imp
 -- tensor constructors and public shape notation.
 import TorchLean.NN.Builder
 import TorchLean.NN.Sequential.Execution
-open TorchLean
 ```
 
 These imports cover the application examples. Theorem examples later in the chapter also require
-`TorchLean.Tensor.Algebra` and `TorchLean.Tensor.Reduce.Real`, and the explicit float
+`TorchLean.Tensor.Algebra` and `TorchLean.Tensor.Reduce.Sum`, and the explicit float
 example uses `FloatLib`. (We write `ExecFloat` for `FloatLib.Floats.ExecFloat`.)
 
 # Tensor Literals And Shape Checking
@@ -567,15 +561,18 @@ Multiply and then sum is the dot product, and TorchLean defines it once under th
 ```leanOutput dotSignature (whitespace := lax)
 @Tensor.dot : {α : Type} → [inst : Storage α] →
   [Add α] → [Mul α] → [Zero α] →
-    {s : Shape} → Tensor α s → Tensor α s → α
+    {s : Shape} → Tensor α s → Tensor α s →
+      optParam Tensor.ReduceOrder Tensor.ReduceOrder.leftFold → α
 ```
 
-Two details in that signature are deliberate. Because `s` is an arbitrary shape and not a single
+Three details in that signature are deliberate. Because `s` is an arbitrary shape and not a single
 axis, the definition is "sum of elementwise products over all coordinates" and it applies to
-matrices and higher-rank tensors as written. And the definition really is `Tensor.sum (a * b)`, one
-line, which is what the executable path ran to produce `1.000000`. The theorems in
+matrices and higher-rank tensors as written. The last argument is the order of that sum, the left
+fold by default, so `weights.dot features (order := .pairwise)` adds the products in a balanced tree
+instead. And the definition really is `Tensor.sum (a * b) order`, one line, which is what the
+executable path ran to produce `1.000000`. The theorems in
 {src "TorchLean/Tensor/Algebra.lean"}[`TorchLean/Tensor/Algebra.lean`] reach it
-through the bridge lemma `Tensor.dot_eq_rep_dot`. Runtime dot and contraction kernels have
+through the bridge lemma `Tensor.dot_eq_repDotProduct`. Runtime dot and contraction kernels have
 separate implementations whose relation to this reference must be established by their contracts.
 
 Here are the same three steps in PyTorch {Informal.citep pytorch2019}[]:
@@ -614,7 +611,7 @@ def rowWeights : Tensor Float [2] := [1.0, 1.0]
 ```lean (name := matvecEval)
 -- Each row is paired with the three-entry direction,
 -- leaving one value per row.
-#eval Tensor.matvec frame direction
+#eval Tensor.matmul frame direction
 ```
 ```leanOutput matvecEval
 [-2.000000, -2.000000]
@@ -638,7 +635,7 @@ length two, while the output's column axis has length two because `basis` has tw
 ```lean (name := vecmatEval)
 -- The two row weights combine the matrix rows into one
 -- three-entry vector.
-#eval Tensor.vecmat rowWeights frame
+#eval Tensor.matmul rowWeights frame
 ```
 ```leanOutput vecmatEval
 [5.000000, 7.000000, 9.000000]
@@ -646,12 +643,15 @@ length two, while the output's column axis has length two because `basis` has tw
 
 With both entries equal to one, `rowWeights` adds the rows of `frame`. Each output position is one
 column sum, so the three entries are `1 + 4`, `2 + 5`, and `3 + 6`. That's a different contraction
-from `matvec`: the length-two input weights rows, while `direction` weights the three columns.
+from the first: a vector on the left is a row, so the length-two input weights rows, while
+`direction` on the right is a column and weights the three columns.
 
-`Tensor.matmul` has type `Tensor α [m, n] → Tensor α [n, p] → Tensor α [m, p]`, so the shared inner
-extent is a single variable `n` and a mismatch is a type error, not a runtime exception.
-`Tensor.matvec` and `Tensor.vecmat` are the two one-sided cases, while PyTorch reaches all three
-through `torch.matmul` and decides which one it means from the ranks it sees at run time.
+`Tensor.matmul` reads its layout, `Shape.MatmulLayout`, off the two shapes: a `Tensor α [m, n]`
+and a `Tensor α [n, p]` give a `Tensor α [m, p]`, a vector on either side drops its axis from the
+result, and batches of matrices multiply at each batch coordinate (its optional last argument is
+the order of each entry's sum). The shared inner extent is a single variable `n`, so a mismatch is
+a type error, not a runtime exception. PyTorch's `torch.matmul` covers the same cases and decides
+which one it means from the ranks it sees at run time.
 
 Whole-tensor reductions ignore the axis structure:
 
@@ -719,12 +719,13 @@ pass from the executable fold to the finite sum `∑ i, a i * b i` and apply its
 -- then use symmetry of the pairing.
 example (a b : Tensor ℝ [3]) :
     a.dot b = b.dot a := by
-  rw [Tensor.dot_eq_rep_dot, Tensor.dot_eq_rep_dot,
-    Tensor.dot_comm]
+  rw [Tensor.dot_eq_repDotProduct,
+    Tensor.dot_eq_repDotProduct, Tensor.dot_comm]
 ```
 
 `Tensor.dot a b` is `Tensor.sum (a * b)`, a zero-seeded left fold in row-major order, and
-`Tensor.dot_eq_rep_dot` rewrites it to the pairing over any `AddCommMonoid` with a multiplication.
+`Tensor.dot_eq_repDotProduct` rewrites it to the pairing over any `AddCommMonoid` with a
+multiplication.
 `Tensor.dot_comm` closes the goal. It is stated over any `CommSemiring` from Mathlib
 {Informal.citep mathlib2020}[], so the same lemma serves `ℝ`, `ℚ`, and other lawful commutative
 semirings. Rounded floating-point arithmetic is not associative and does not satisfy those
@@ -739,7 +740,7 @@ pairings of the slices.
 In the same file, the neighbouring lemmas are the ones an application proof usually needs:
 `dot_scale_left` and `dot_scale_right` for scalar multiples, `dot_add_left` and
 `dot_add_right` for linearity, `dot_full_zero_left` and `dot_full_zero_right` for the zero
-tensor, `dot_vec_eq_sum` to reach an ordinary finite sum, and `dot_contract_matVec` for the
+tensor, `dot_vector_eq_sum` to reach an ordinary finite sum, and `dot_contract_matvec` for the
 adjoint identity that the backward pass of a linear layer relies on.
 
 # Total Indexing
@@ -778,16 +779,16 @@ after the second it's the scalar element type `Nat`. Because the bounds are atta
 before either selection occurs, a function can accept an arbitrary `Fin 2` without rechecking it,
 even when the function can't know which of the two valid positions it will receive.
 
-A complete typed coordinate can be passed to `tensor.at` for a direct scalar read, whereas chained
-indexing first constructs the selected row tensor and so can incur the cost of an intermediate
-slice. Both immutable operations, `tensor.set coordinate value` and `tensor.modify coordinate f`,
-preserve the static tensor type. Packed `Float` and `UInt8` tensors use native copy-on-write
-updates (which can reuse a uniquely owned buffer), while other element types use the general
-array-backed implementation. Semantic laws for both operations are available to the simplifier,
-including `(tensor.set coordinate value).at coordinate = value`.
+A tensor applied to a complete typed coordinate, `tensor coordinate`, reads the scalar directly,
+whereas chained indexing first constructs the selected row tensor and so can incur the cost of an
+intermediate slice. Both immutable operations, `tensor.set coordinate value` and
+`tensor.modify coordinate f`, preserve the static tensor type. Packed `Float` and `UInt8` tensors
+use native copy-on-write updates (which can reuse a uniquely owned buffer), while other element
+types use the general array-backed implementation. Semantic laws for both operations are available
+to the simplifier, including `(tensor.set coordinate value) coordinate = value`.
 
-Unchecked coordinate arrays cross a validation boundary: `tensor.at? #[...]`,
-`tensor.set? #[...] value`, and `tensor.modify? #[...] f` return `none` when the rank or a bound is
+Unchecked coordinate lists cross a validation boundary: `tensor.get? [...]`,
+`tensor.set? [...] value`, and `tensor.modify? [...] f` return `none` when the rank or a bound is
 wrong.
 
 Total indexing is useful in proofs: a theorem about a tensor with one or more dimensions introduces
@@ -902,19 +903,19 @@ format and look at the bits it returns.
   * `FloatLib.Floats.ExecFloat.Binary e f`
   * executable configured binary arithmetic with `e` exponent bits and `f` fraction bits
 *
-  * `TorchLean.FP32`
-  * rounded-real binary32-precision proof model, with no upper exponent bound or IEEE special
-    values
+  * `TorchLean.Rounded format`
+  * rounded-real proof model at the precision of a binary format, with no upper exponent bound or
+    IEEE special values
 *
-  * `TorchLean.Complex (ExecFloat.Binary 8 23)`
+  * `TorchLean.ComplexScalar (ExecFloat.Binary 8 23)`
   * executable complex scalar with binary32 real and imaginary components
 :::
 
 A run's executable arithmetic comes from the trainer's `arithmetic` field. Proofs instantiate
-tensors over `ℝ` or `Floats.FP32` directly, and those noncomputable types don't appear as
-command-line runtime choices. The generic runtime can execute complex scalar programs, but the
+tensors over `ℝ` or `TorchLean.Rounded format` directly, and those noncomputable types don't appear
+as command-line runtime choices. The generic runtime can execute complex scalar programs, but the
 supervised trainer only offers its two real modes. Explicit complex training uses
-`autograd.complex.grad` for a real loss, with both components retained in the state, predictions,
+`autograd.Complex.grad` for a real loss, with both components retained in the state, predictions,
 and checkpoints. FloatLib formats use the same tensor construction API. Select binary32 and
 construct the decimals directly in that format:
 
@@ -927,7 +928,7 @@ def binary32 : Tensor (ExecFloat.Binary 8 23) [3] :=
 ```lean (name := binary32Eval)
 -- Decode the encodings explicitly. The scalar's internal
 -- representation is not the display contract.
-#eval binary32.data.map ExecFloat.Binary.toBits32
+#eval binary32.toArray.map ExecFloat.Binary.toBits32
 ```
 ```leanOutput binary32Eval
 #[1036831949, 1045220557, 1050253722]
@@ -979,7 +980,7 @@ def wideForwardAndDerivative : IO (Bool × Bool × Bool) := do
   -- Zero parameter tangent, unit input tangent:
   -- differentiate with respect to x.
   let inputJvp :=
-    nn.TypedGraphModel.jvp graph state .zero
+    nn.TypedGraphModel.jvp graph state (.fill 0)
       input (Tensor.full [1] 1)
   let (_, inputVjp) :=
     nn.TypedGraphModel.vjp graph state input
@@ -1018,12 +1019,12 @@ handle a model-validation error or continue with the updated immutable state. Be
 rate is a `TensorBinary128`, this update need not pass through a native `Float`. The maintained
 typed training {src "TorchLeanExamples/Quickstart/TypedTraining.lean"}[code] implements this loop
 for half squared error. The update preserves frozen state entries and rejects models with
-buffer-update hooks (including BatchNorm, whose running statistics need a separate update).
+buffer effects (including BatchNorm, whose running statistics need a separate update).
 
 This workflow runs through typed CPU operations. The file's imports bring in the configured
 scalar instances, but `nn.sgdStep` needs `TorchLean.NN.Sequential.Training`. A supervised loop can
 import `TorchLean.NN.Trainer.Session` and open
-`trainer.openTyped (α := TensorBinary128) (initialState? := some state)` to preserve typed samples,
+`trainer.open (.cpu TensorBinary128) (initialState? := some state)` to preserve typed samples,
 losses, predictions, and exact model-state checkpoints on CPU. The
 {ref "training-from-scratch"}[training chapter] checks that session interface on an affine model.
 Construct inputs and initial state in the chosen type: widening a stored `Float` cannot recover
@@ -1070,7 +1071,7 @@ output buffer is built. TorchLean's built-in promotion order is
 the operation you intend and not a consequence of binary arithmetic.
 
 That promotion chain covers the registered real numeric scalar families. Proof-oriented or
-domain-specific scalars (such as `Real`, configured FloatLib binary formats, and `Complex α`)
+domain-specific scalars (such as `Real`, configured FloatLib binary formats, and `ComplexScalar α`)
 remain valid homogeneous tensor elements, but mixed arithmetic for a new pair requires an explicit
 promotion instance so TorchLean never invents numerical semantics.
 
@@ -1083,12 +1084,13 @@ numeric tensors.
 
 Transpose a `[2, 3]` matrix and you get shape `[3, 2]`. A reshape can also give you
 `[3, 2]`, with the entries in a different order. Named patterns say where the axes go,
-and Lean checks the lengths. Open `TorchLean.Tensor` to use the syntax.
+and Lean checks the lengths. Write `open scoped TorchLean.Einops` to use the syntax.
 
 ```lean
 -- Axis names describe rearrangement and contraction, and
 -- their lengths come from the tensor types.
 open TorchLean.Tensor
+open scoped TorchLean.Einops
 
 def matrix : Tensor Float [2, 3] :=
   [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]

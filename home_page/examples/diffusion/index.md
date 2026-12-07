@@ -2,24 +2,27 @@
 title: Diffusion Walkthrough
 ---
 
-Take an image and add noise we know. That gives us a training pair for a denoiser.
-Once it can predict the noise, we can run the reverse steps and see what image we get back.
-We write the model, training loop, and sampler in Lean.
+In this example, we'll add noise to images and train a small network to predict the noise we
+added. Then we'll use its predictions to reconstruct or generate an image. We'll work in Lean
+for the model, training code, sampler, and mathematical definitions.
 
 <figure class="media-slab">
   <img src="{{ '/assets/media/examples/diffusion_imagenette64_real_vs_generated_plot.png' | relative_url }}" alt="Real Imagenette image, diffusion-generated sample, and diffusion reconstruction"/>
-  <figcaption>Figure 1. Left to right: a real 64×64 Imagenette image, a sample of the diffusion
-  example trained on the <code>imagenet64</code> data, and the model's reconstruction of the real
-  image, each enlarged five times with bicubic interpolation.</figcaption>
+  <figcaption>Figure 1. Left to right: a real Imagenette image, a generated sample, and a
+  reconstruction of the real image.</figcaption>
 </figure>
 
-The sample in the middle still has visible noise. It comes from the longer Imagenette run.
+The saved comparison above uses Imagenette-derived 64×64 images, enlarged for display. Its
+generated sample is still noisy, and it isn't the output of the one-step CIFAR-10 run below.
 
 ## Run It First
 
 Let's run a small version first, then go through how it works. We'll prepare the CIFAR-10 arrays
 and train a tiny model for one step. For the CUDA commands you'll need a compatible LibTorch SDK
-and GPU (see the [installation guide]({{ '/installation/' | relative_url }})):
+and GPU (see the [installation guide]({{ '/installation/' | relative_url }})). On an AMD GPU,
+swap `-Kcuda=true` for `-Krocm=true` and use a ROCm build of torch
+([AMD ROCm]({{ '/installation/#amd-rocm' | relative_url }})). We keep `--device cuda` there too,
+since ROCm's torch shows the GPU as a `cuda` device:
 
 ```bash
 python3 scripts/datasets/download_example_data.py --cifar10
@@ -41,8 +44,12 @@ scripts/lake.sh -Kcuda=true exe torchlean diffusion --device cuda \
 
 ## Data: Where Images Come From
 
-The preparation script decodes and resizes images into `.npy` files. Lean loads the arrays in
-`[batch, channel, height, width]` order, checks their shapes and class labels, and batches them.
+TorchLean doesn't decode JPEG/PNG inside Lean. Image decoding and resizing happen before Lean, and
+the Lean side receives fixed-layout `.npy` tensors and checks their shapes.
+
+Once the arrays exist, Lean loads tensors with axes ordered as
+`[batch, channel, height, width]`, checks their shapes and class range, and batches them. This is a
+layout convention for the dataset, not a separate image tensor type.
 
 `TorchLeanExamples.Models.Generative.Diffusion` has two dataset modes:
 
@@ -103,7 +110,7 @@ def epsPredLoss (sched : VPSchedule α T) (model : EpsModel α s)
   let x_t := qSample (α := α) (T := T) (s := s) sched x0 t eps
   let tScalar : α := VPSchedule.timeOfIndex (α := α) (T := T) t
   let epsHat := model.eps x_t tScalar
-  Tensor.meanSquaredError (α := α) (shape := s) epsHat eps
+  Tensor.mseLoss (α := α) (shape := s) epsHat eps
 ```
 
 Then the surrounding spec modules define:
@@ -150,7 +157,7 @@ def config (c h w hiddenChannels : Nat) :
   { dataChannels := c
     spatial := [h, w]
     hiddenChannels := hiddenChannels
-    kernelRadius := [1, 1] }
+    kernelRadius := ![1, 1] }
 
 def model (c h w hiddenChannels : Nat) :
     nn.Builder (nn.Sequential (input c h w) (output c h w)) :=
@@ -181,8 +188,8 @@ We're training the model to predict $\varepsilon$, the noise added to the image.
 5. take an optimizer step on MSE.
 
 TorchLean represents the supervised pair as a `Sample.Supervised` value.
-`TorchLean.Diffusion.sample` constructs $x_t$ from $x_0$ and $\varepsilon$ by applying the spec's
-`qSampleAt` to the stored coefficient of the selected timestep.
+`TorchLean.Diffusion.trainingSample` constructs $x_t$ from $x_0$ and $\varepsilon$ by applying the
+spec's `qSampleAt` to the stored coefficient of the selected timestep.
 
 That helper performs the schedule lookup, noising formula, time-channel append and supervised-pair
 construction. We can choose a seed or supply the noise tensor ourselves:
@@ -192,10 +199,10 @@ def samples {batchSize c h w T : Nat} (schedule : Diffusion.Schedule T)
     (x0 eps : Tensor Float (Diffusion.sampleShape [batchSize] c ([h, w] : Tensor Nat [2])))
     (seed step : Nat) :=
   let sample :=
-    Diffusion.sample [batchSize] ([h, w] : Tensor Nat [2]) schedule x0
+    Diffusion.trainingSample [batchSize] ([h, w] : Tensor Nat [2]) schedule x0
       (seed := seed) (step := step)
   let sampleFromNoise :=
-    Diffusion.sample [batchSize] ([h, w] : Tensor Nat [2]) schedule x0 step (noise := eps)
+    Diffusion.trainingSample [batchSize] ([h, w] : Tensor Nat [2]) schedule x0 step (noise := eps)
   (sample, sampleFromNoise)
 ```
 
@@ -250,9 +257,9 @@ We also get the “three pictures” view from the sampler:
 
 ## What To Look At After A Run
 
-Once the run finishes, let's look at the saved images as well as the loss log. A lower noise-prediction loss does not by itself
-tell you whether the generated images look better. Keep both outputs when comparing sampling
-settings, noise schedules, or model widths.
+Once the run finishes, let's look at the saved images as well as the loss log. A lower
+noise-prediction loss does not by itself tell you whether the generated images look better. Keep
+both outputs when comparing sampling settings, noise schedules, or model widths.
 
 For interactive inspection, open `TorchLeanExamples.Models.Generative.Diffusion` in VS Code with
 the Lean Infoview enabled. Its widgets can display tensor summaries, graph and shape views, and

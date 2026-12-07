@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -29,12 +28,13 @@ import TorchLean.NN.Text.Generation
 import TorchLean.NN.Trainer.Constructor
 import TorchLean.NN.Trainer.Train
 import TorchLean.NN.Data.Image
-import TorchLean.Verify.Lowering
+import TorchLean.NN.Sequential.Execution
+import TorchLean.Verify.CROWN.Arithmetic
 import TorchLean.NN.IR.CustomRule
 import TorchLean.NN.IR.Tangent
 import TorchLean.NN.IR.Program
 import FloatLib.Floats
-import TorchLean.Verify.Floats.FP32
+import TorchLean.Verify.Floats.Rounded
 import FloatLib.Floats.Formats.BinaryInterchange
 import FloatLib.Floats.Formats.Flocq.Theory.Rounding.Affine
 import TorchLeanBlueprint.Bib
@@ -46,7 +46,7 @@ import TorchLean.Verify.Trainer
 
 open Verso.Genre Manual
 open Verso.Genre.Manual.InlineLean
-open TorchLean Trainer.Objective
+open TorchLean
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 
 open FloatLib.Floats (ExecFloat)
@@ -125,7 +125,7 @@ or ask the trainer to initialize and execute it:
 -- training step.
 def trainer :=
   Trainer.create model
-    { objective := mse
+    { objective := .mse
       optimizer := optim.adam
         { lr := 0.03 }
       seed := 2026 }
@@ -165,8 +165,9 @@ check the prediction function's single-input type:
 #check nn.initialState initialized
 example : Tensor Float [2] → IO (Tensor Float [1]) :=
   trainer.predict
-#check Verification.lowerForwardToIR (α := Float)
-  initialized (nn.initialState initialized)
+#check IR.lowerForward
+  (nn.Sequential.forward initialized (α := Float))
+  (nn.initialState initialized)
 ```
 ```leanOutput ovSix
 model : nn.Builder (nn.Sequential [2] [1])
@@ -179,8 +180,8 @@ nn.initialState initialized Float : TensorPack Float
   initialized.stateShapes
 ```
 ```leanOutput ovSix (whitespace := lax)
-Verification.lowerForwardToIR initialized
-  (nn.initialState initialized Float) : Except String (IR.LoweredModel Float)
+IR.lowerForward (fun {m} [Monad m] [Ops m Float] => initialized.forward nn.Mode.eval)
+  (nn.initialState initialized Float) : Except String (IR.LoweredGraph Float)
 ```
 
 `model` and `initialized` have different types. A builder is a recipe, while a
@@ -198,7 +199,7 @@ computation. For the same network, the specification-level forward function is a
 function with no `IO`, and the {ref "running-example"}[running example] checks that the two agree
 on a held-out point.
 
-Lowering returns `Except String (IR.LoweredModel Float)`. Its error alternative reports unsupported
+Lowering returns `Except String (IR.LoweredGraph Float)`. Its error alternative reports unsupported
 forward programs or invalid inputs, and its success alternative contains the lowered artifact,
 whose semantics need a correctness argument of their own.
 
@@ -231,7 +232,7 @@ Each stage of the workflow has corresponding objects in Lean and PyTorch:
   * whatever kernel ATen dispatch picks after `.to(device)`
 *
   * the object a verifier analyzes
-  * `IR.LoweredModel α`
+  * `IR.LoweredGraph α`
   * an ONNX or VNN-LIB file handed to an external checker
 :::
 
@@ -264,7 +265,7 @@ TorchLean's eager runtime owns autograd tape nodes, parameter and optimizer stat
 accelerator buffers. Each operation it records is a registered operator of one table,
 `TorchLean.Op`, whose rule `Op.rule?` gives the operator's forward value and pullback. On the CPU
 tape, `Tape.apply` records an operator through that rule. On the CUDA tape, `LibTorch.Tape.apply`
-records it through its entry in `LibTorch.Kernel.ofOp`, which calls LibTorch kernels that no
+records it through its entry in `LibTorch.OpKernel.ofOp`, which calls LibTorch kernels that no
 theorem relates to the rule. A backend profile selects implementations without changing the source
 model, and the backend chapter explains the profiles we maintain and what their evidence supports.
 
@@ -275,31 +276,31 @@ the graph input, a constant, or an operator with one reference per input port. C
 and similar data live in a separate payload, so you can inspect the structure without inspecting
 every parameter.
 
-For the two linear layers and ReLU above, we can inspect the node count and input and output ids:
+For the two linear layers and ReLU above, we can inspect the node count and the output ids:
 
 ```lean (name := ovGraphIds)
 -- Keep lowering errors visible while extracting the graph
--- size and its input and output nodes.
+-- size and the nodes of its outputs.
 def ovGraphFacts :
-    Except String (Nat × Nat × Nat) := do
-  let lowered ← Verification.lowerForwardToIR
-    (α := Float) initialized
+    Except String (Nat × Array Nat) := do
+  let lowered ← IR.lowerForward
+    (nn.Sequential.forward initialized (α := Float))
     (nn.initialState initialized)
   return (lowered.graph.nodes.size,
-    lowered.input.node, lowered.output.node)
+    lowered.graph.outputs.map (·.node))
 
 #eval ovGraphFacts
 ```
 ```leanOutput ovGraphIds
-Except.ok (18, 0, 17)
+Except.ok (8, #[7])
 ```
 
-So the graph has eighteen nodes, input id `0`, and output id `17`. Seventeen identifies a node, not
-a dimension (the output still has shape `[1]`). Nor is the node count a parameter count: a constant
-node can hold an entire weight matrix.
+So the graph has eight nodes and one output, node `7`, and like every lowering its input is
+node `0`. Seven identifies a node, not a dimension (the output still has shape `[1]`). Nor is
+the node count a parameter count: a constant node can hold an entire weight matrix.
 
-Two linear layers and a ReLU expand to eighteen nodes because reshapes, broadcasts, matrix
-products, and bias additions each have their own nodes. A proof can follow these operations
+Two linear layers and a ReLU give eight nodes: the input, a weight and a bias constant for each
+layer, one `linear` node per layer and the `relu` between them. A proof can follow these operations
 one at a time using the equation attached to each node.
 
 By itself, the graph structure doesn't choose an element type. Evaluation does:
@@ -308,50 +309,53 @@ intermediates, and output. We explain in the {ref "tensors-shapes"}[tensor chapt
 arithmetic is selected and recorded.
 
 Lowering builds this graph by recording the forward program's operations as registered operators of
-`TorchLean.Op` in a typed graph (`IR.record`), then building that typed
-graph's graph of registered operators node for node (`IR.OpGraph.toOp`). On every input, the
-lowered graph returns the typed graph's value at the output (`IR.lowerForward_eq_ok`). That
-recording is a construction, though: no theorem relates the recorded graph to the forward program
-it came from. The PyTorch and JAX captures write typed programs of these registered operators as
-JSON, in the `torchlean.ir` artifact format (`IR.Artifact`), and `IR.loadFlow` checks and loads them
-(`IR.load` those without control flow).
+`TorchLean.Op` in a typed graph (`IR.record`), then building that typed graph's graph of registered
+operators node for node (`IR.OpGraph.toLoweredGraph`). On every input, the lowered graph returns the
+typed graph's value at the output (`IR.lowerForward_eq_ok`). That recording is a construction,
+though: no theorem relates the recorded graph to the forward program it came from. The PyTorch and
+JAX captures write typed programs of these registered operators as JSON, in the `torchlean.ir`
+artifact format (`IR.Artifact`), and `IR.loadFlow` checks and loads them (`IR.load` those without
+control flow).
 
 ## Verification Artifacts
 
-Verification lowering converts supported forward programs and a concrete parameter payload to a
-`IR.LoweredModel`. Interval bound propagation (IBP) carries lower and upper bounds through the
-operations, while CROWN uses affine bounds to retain more information about how values depend on
-the input. Both operate on the lowered graph's import as a graph of registered operators
-(`IR.LoweredModel.toImported`), and numerical certificates can replay bit-level ranges and backend
-policies over it. Other checkers consume external artifacts such as alpha-beta-CROWN leaves
-{Informal.citep betacrown2021}[] or PINN residual certificates.
+Verification lowering converts supported forward programs and a concrete parameter payload to an
+`IR.LoweredGraph`. Interval bound propagation (IBP) carries lower and upper bounds through the
+operations, while CROWN uses affine bounds to retain more information about how values depend on the
+input. Both operate on that graph of registered operators with its payload, and numerical
+certificates can replay bit-level ranges and backend policies over it. Other checkers consume
+external artifacts such as alpha-beta-CROWN leaves {Informal.citep betacrown2021}[] or PINN
+residual certificates.
 
 ## Comparing Runtime And Graph Evaluation
 
 Shrink the verifier's input region to the single point
 $`(0.25,-0.75)`. This is the input used for the earlier prediction, so we can compare runtime
-evaluation with interval propagation through the lowered graph:
+evaluation with interval propagation through the lowered graph. `linfBox` rounds the endpoints
+outward, so at radius zero it gives that point widened by one adjacent value on each side:
 
 ```lean (name := ovAgree)
 -- Feed the same input to the runtime and to a zero-radius
 -- graph-bound calculation.
 #eval show IO Unit from do
   let lowered ←
-    match Verification.lowerForwardToIR (α := Float)
-        initialized (nn.initialState initialized) with
+    match IR.lowerForward
+        (nn.Sequential.forward initialized (α := Float))
+        (nn.initialState initialized) with
     | .ok c => pure c
     | .error e => throw <| IO.userError e
   let x0 : Tensor Float [2] := [0.25, -0.75]
-  -- Radius zero: the "region" is one point.
-  let xB := CROWN.FlatBox.lInfBall
-    (α := Float) x0 0.0
-  let imported := lowered.toImported
-  let box ← IO.ofExcept <|
-    imported.outputBox? (imported.runIBP xB)
+  -- Radius zero: the point, rounded outward.
+  let xB := CROWN.FlatBox.linfBox
+    (α := Float) x0 (Tensor.full [2] 0.0)
+  let ibp := CROWN.Op.IntervalTable.ibp
+    lowered.graph lowered.payload xB
+  let out ← IO.ofExcept <|
+    CROWN.BoundRun.outputBox lowered.graph ibp.boxes
   let y ← trainer.predict x0
   IO.println s!"runtime  = {y}"
-  IO.println s!"IBP lo   = {box.lo}"
-  IO.println s!"IBP hi   = {box.hi}"
+  IO.println s!"IBP lo   = {out.box.lo}"
+  IO.println s!"IBP hi   = {out.box.hi}"
 ```
 
 ```leanOutput ovAgree
@@ -367,7 +371,7 @@ A zero-radius box removes input variation but leaves those numerical choices in 
 Agreement at one point and six decimal places does not establish an enclosure theorem for host
 `Float` execution, or rule out smaller differences.
 
-Since the graph is itself a value, we can print its eighteen nodes. This is the level of detail the
+Since the graph is itself a value, we can print its eight nodes. This is the level of detail the
 verifier sees:
 
 ```lean (name := ovKinds)
@@ -375,8 +379,9 @@ verifier sees:
 -- high-level layers.
 #eval show IO Unit from do
   let lowered ←
-    match Verification.lowerForwardToIR (α := Float)
-        initialized (nn.initialState initialized) with
+    match IR.lowerForward
+        (nn.Sequential.forward initialized (α := Float))
+        (nn.initialState initialized) with
     | .ok c => pure c
     | .error e => throw <| IO.userError e
   let nodes := lowered.graph.nodes
@@ -395,39 +400,28 @@ verifier sees:
 
 ```leanOutput ovKinds (whitespace := lax)
 0: input [2]
-1: reshape [0]
-2: const [8, 2]
-3: permute [2]
-4: matmul [1, 3]
-5: const [8]
-6: broadcast [5]
-7: add [4, 6]
-8: reshape [7]
-9: relu [8]
-10: reshape [9]
-11: const [1, 8]
-12: permute [11]
-13: matmul [10, 12]
-14: const [1]
-15: broadcast [14]
-16: add [13, 15]
-17: reshape [16]
+1: const [8, 2]
+2: const [8]
+3: linear [1, 2, 0]
+4: relu [3]
+5: const [1, 8]
+6: const [1]
+7: linear [5, 6, 4]
 ```
 
-Each operator lists the nodes it reads, and each input and constant its shape. Follow the first
-affine layer through the listing. Its input vector becomes a one-row matrix of shape `[1, 2]`.
-Since the stored weight has shape `[8, 2]`, permuting its two dimensions gives the `[2, 8]` matrix
-needed on the right of that row. Their product has shape `[1, 8]`. Broadcasting the length-eight
-bias gives it the same shape before addition, and the last reshape removes the temporary row axis.
+Each operator lists the nodes it reads, and each input and constant its shape. The first affine
+layer is node `3`: it reads the stored `[8, 2]` weight, the length-eight bias and the input, in
+that order, and its rule is `W x + b`, the weight stored `[out, in]` as in PyTorch's `nn.Linear`.
 ReLU then acts on the eight entries. With eight inputs and one output, the second affine layer
-repeats the same construction. These structural nodes spell out the storage convention.
+is node `7`, reading its own `[1, 8]` weight and bias and the ReLU's output. The same `linear`
+operator serves a layer at any leading shape, so a batched layer lowers to one node as well.
 
 A soundness proof can relate each of these primitives to its equation and compose the results
 along the graph.
 
 ## Interval And Affine Bounds
 
-With a positive radius, the library offers three analyses of that graph's import. Interval
+With a positive radius, the library offers three analyses of that lowered graph. Interval
 propagation, the CROWN output box, and the backward objective pass all read the same nodes and the
 same payload:
 
@@ -436,24 +430,29 @@ same payload:
 -- the scalar output.
 #eval show IO Unit from do
   let lowered ←
-    match Verification.lowerForwardToIR (α := Float)
-        initialized (nn.initialState initialized) with
+    match IR.lowerForward
+        (nn.Sequential.forward initialized (α := Float))
+        (nn.initialState initialized) with
     | .ok c => pure c
     | .error e => throw <| IO.userError e
   let x0 : Tensor Float [2] := [0.25, -0.75]
   let eps : Float := 1.0
-  let xB := CROWN.FlatBox.lInfBall
-    (α := Float) x0 eps
-  let imported := lowered.toImported
-  let ibp := imported.runIBP xB
-  let ibpBox ← IO.ofExcept (imported.outputBox? ibp)
-  let crown ← IO.ofExcept (imported.outputBoxCROWN? xB)
-  let obj : CROWN.Graph.FlatTensor Float :=
-    { n := 1, v := Tensor.full [1] 1.0 }
-  IO.println s!"IBP      = {ibpBox.lo}, {ibpBox.hi}"
-  IO.println s!"CROWN    = {crown.lo}, {crown.hi}"
-  match imported.backwardObjectiveBox? ibp xB obj with
-  | .ok b => IO.println s!"backward = {b.lo}, {b.hi}"
+  let xB := CROWN.FlatBox.linfBox
+    (α := Float) x0 (Tensor.full [2] eps)
+  let ibp := CROWN.Op.IntervalTable.ibp
+    lowered.graph lowered.payload xB
+  let ibpBox ← IO.ofExcept
+    (CROWN.BoundRun.outputBox lowered.graph ibp.boxes)
+  let crown ← IO.ofExcept
+    (CROWN.Op.outputBoxCROWN? lowered.graph
+      lowered.payload xB)
+  let obj : CROWN.FlatTensor Float :=
+    ⟨1, Tensor.full [1] 1.0⟩
+  IO.println s!"IBP      = {ibpBox.box.lo}, {ibpBox.box.hi}"
+  IO.println s!"CROWN    = {crown.box.lo}, {crown.box.hi}"
+  match CROWN.Op.backwardObjectiveBox? ibp obj with
+  | .ok b =>
+    IO.println s!"backward = {b.box.lo}, {b.box.hi}"
   | .error m => IO.println s!"backward: {m}"
 ```
 
@@ -476,8 +475,8 @@ among them) bounds its coefficient by its IBP box.
 
 So on this network each ReLU enters the bound as its interval, which is why the three bounds agree
 here. For a crossing-zero ReLU, the α-CROWN relaxation belongs to the forward pass, which
-`Op.outputBoxAlphaCROWN?` runs only at scalars with exact affine reassociation, and `Float` isn't
-one of them.
+`Op.outputBoxAlphaCROWN?` runs only at an ordered field whose context is exact (`LawfulContext`),
+and `Float` isn't one of them.
 
 Replacing an affine form with its enclosing interval can lose tightness, and the validity of that
 interval still depends on the arithmetic and enclosure hypotheses. There's a theorem for the
@@ -542,10 +541,10 @@ Mean squared error on two tensors of the same shape is fine:
 ```lean (name := ovLossOk)
 -- Matching prediction and target shapes permit a scalar
 -- mean squared error.
-#check Tensor.meanSquaredError predictions predictions
+#check Tensor.mseLoss predictions predictions
 ```
 ```leanOutput ovLossOk
-predictions.meanSquaredError predictions : Float
+predictions.mseLoss predictions : Float
 ```
 
 Mixing the two shapes isn't, and the message names the argument:
@@ -554,7 +553,7 @@ Mixing the two shapes isn't, and the message names the argument:
 -- The loss requires a common shape, so it cannot broadcast
 -- these labels silently.
 example : Float :=
-  Tensor.meanSquaredError predictions labels
+  Tensor.mseLoss predictions labels
 ```
 ```leanOutput ovLossClash
 Application type mismatch: The argument
@@ -564,7 +563,7 @@ has type
 but is expected to have type
   Tensor Float [32, 1]
 in the application
-  predictions.meanSquaredError labels
+  @Tensor.mseLoss Float instStorageFloat ?m.3 [32, 1] predictions labels
 ```
 
 With all-zero tensors, even incorrectly paired entries would give zero loss, but the type error
@@ -589,15 +588,15 @@ We write the axis exchange in the einops-style notation from the tensor chapter:
 def ovW : Tensor Float [2, 2] :=
   [[0.5, 1.5], [2.5, 3.5]]
 
-open TorchLean.Tensor in
+open scoped TorchLean.Einops in
 /-- The same four numbers, read the other way round. -/
 def ovWT : Tensor Float [2, 2] :=
   rearrange ovW "i j -> j i"
 
 def ovIn : Tensor Float [2] := [1.0, 0.0]
 
-#eval Tensor.matvec ovW ovIn
-#eval Tensor.matvec ovWT ovIn
+#eval Tensor.matmul ovW ovIn
+#eval Tensor.matmul ovWT ovIn
 ```
 ```leanOutput ovTranspose
 [0.500000, 2.500000]
@@ -616,14 +615,14 @@ matrix would let the wrong convention pass this particular check.
 A loader that reads this row-major buffer as column-major would introduce exactly that transpose
 while preserving the tensor type `Tensor Float [2, 2]`.
 
-It helps to remember what the contraction is doing. `Tensor.matvec` sums over the second axis,
-so entry $`i` of the result is the dot product of row $`i` with the input:
+It helps to remember what the contraction is doing. `Tensor.matmul` of a matrix and a vector sums
+over the second axis, so entry $`i` of the result is the dot product of row $`i` with the input:
 
 ```lean (name := ovDot)
 -- Use basis and all-ones inputs to make contraction
 -- directions easy to identify.
 #eval Tensor.dot ovIn ovIn
-#eval Tensor.matvec ovW (Tensor.full [2] 1.0)
+#eval Tensor.matmul ovW (Tensor.full [2] 1.0)
 ```
 ```leanOutput ovDot
 1.000000
@@ -840,17 +839,18 @@ the library, and its type lists the same ingredients:
       [Op.Capabilities α] →
         IR.Graph →
           IR.Payload α →
-            List (Op.Value α) →
-              Except String (List (Op.Value α))
+            List (ErasedValue α) →
+              Except String (List (ErasedValue α))
 ```
 
 Those arguments fix the scalar type, its storage and arithmetic instances, and the optional
 capabilities that some operators read (`Op.Capabilities`), then the graph, the payload, and the
 list of graph inputs. Evaluation returns the graph's output values as a list. Our lowered model has
-one output, the length-one vector of node `17`, and the formula reads its coordinate `0`.
+one output, the length-one vector of node `7`, and the formula reads its coordinate `0`.
 `IR.Graph.run` returns the outputs of every node.
 
-Each `Op.Value α` pairs a tensor with its port, because a graph supplied as data records its ports
+Each `ErasedValue α` pairs a tensor with its port,
+    because a graph supplied as data records its ports
 in its nodes, not in its type. `Except String` reports the first error that stops an evaluation,
 such as a missing graph input or constant, a reference that names no output, a value at a port that
 the node reading it doesn't accept, or an operator whose attribute or value-domain check fails.
@@ -870,7 +870,7 @@ For the interval passes above (`CROWN.Op.runIBP`), that theorem is
 encloses its node's value in a successful real run of the graph, not in a native run, given lawful
 endpoint operations (`LawfulNonlinearBoundOps`), an input box that encloses graph input `0`, and a
 real payload that holds the real values of the rounded constants. A node whose operator has no
-interval rule gets no box. `ℝ` and the rounded binary32 model `FP32` have lawful instances, but
+interval rule gets no box. `ℝ` and the rounded reals `Rounded format` have lawful instances, but
 host `Float` has none, so the `Float` passes above are outside the theorem.
 
 Throughout the guide we use this vocabulary:
@@ -904,7 +904,7 @@ property we actually care about.
 # Native Kernels And Backend Contracts
 
 Numerical work can still use established native kernels. PyTorch provides operator coverage,
-distributed training, compilers, and pretrained models that a project may already depend on.
+compilers, and pretrained models that a project may already depend on.
 
 TorchLean calls LibTorch's ATen operators for CUDA computation while retaining its own model,
 parameter layout, tape, and backward traversal.
@@ -922,17 +922,15 @@ Building and training a model takes the two trainer modules:
 -- builder and the optimizers.
 import TorchLean.NN.Trainer.Constructor
 import TorchLean.NN.Trainer.Train
-open TorchLean
 ```
 
-A file that also verifies a model adds a module of `TorchLean.Verify`, such as the lowering
-interface:
+A file that also verifies a model adds a module of `TorchLean.Verify`, such as the bound passes
+with the lowering:
 
 ```
 -- Verification is in TorchLean.Verify, which the trainer
 -- modules don't import.
-import TorchLean.Verify.Lowering
-open TorchLean
+import TorchLean.Verify.CROWN.Arithmetic
 ```
 
 TorchLean's Lean code is in four libraries, each built only on the ones named before it.

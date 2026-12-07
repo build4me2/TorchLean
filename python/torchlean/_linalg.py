@@ -327,8 +327,9 @@ class LinalgImport:
         ``A`` with ``A[i, i - 1] = dl[i]``, ``A[i, i] = d[i]`` and ``A[i, i + 1] = du[i]``
         (``dl[0]`` and ``du[m - 1]`` are not read): the system that ``lax.linalg.tridiagonal_solve``
         documents and ``IsTridiagonalSolve`` of ``TorchLean.Tensor.Factorization.Decomposition``
-        states, by the LU factorization with partial pivoting that the docstring names (under
-        ``perturb_singular``) and its CPU lowering calls, LAPACK ``gtsv`` (``gtsv_ffi``; we read
+        states at the band ``dl[1:]``, ``d``, ``du[:-1]``, by the LU factorization with partial
+        pivoting that the docstring names (under ``perturb_singular``) and its CPU lowering
+        calls, LAPACK ``gtsv`` (``gtsv_ffi``; we read
         dgtsv.f and sgtsv.f of LAPACK 3.12.0, whose test is ``ABS( D( I ) ).GE.ABS( DL( I ) )``,
         false at a NaN). Step ``i`` keeps rows ``i`` and ``i + 1`` where ``|u_i| >= |l_i|``, ``u_i``
         the current diagonal entry of row ``i`` and ``l_i = dl[i + 1]`` the one below it,

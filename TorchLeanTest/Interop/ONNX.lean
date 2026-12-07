@@ -14,7 +14,7 @@ public import TorchLeanTest.Harness
 # ONNX artifact round trip
 
 Build small ONNX models and run the ONNX bridge `python3 -m torchlean.onnx`, which reads Lean's op
-table (`TorchLean.IR.table`, written to the work directory when the test runs). Then check every
+table (`TorchLean.IR.opTable`, written to the work directory when the test runs). Then check every
 artifact it writes: decoding its JSON and writing the artifact again gives the same JSON, and
 `Artifact.load` accepts it. For the models with a reference, the inputs and outputs have the element
 types of their ONNX values, and the reference runtime computes the outputs from the inputs' words.
@@ -34,15 +34,18 @@ type, shape and words.
   payloads.
 
 The bridge refuses an operator of a custom domain, integer data, an empty mean, shapes that opset 6
-does not broadcast and BatchNorm with `is_test=0` at opset 6. It accepts integer shape and axis
-metadata, a square root of any operand and BatchNorm with a negative variance. The command line's
-`--sources` file has one entry per step, and a source value named like a generated helper keeps its
-own step. This covers the ONNX bridge, not a general import-equivalence theorem.
+does not broadcast, BatchNorm with `is_test=0` at opset 6 and a graph input with an initializer
+default unless asked to bind it to its default (`input_default_bound`). It accepts the int64 shape
+and axis metadata of the `tensor` and `folded` models, a square root of any operand (`raw_sqrt`)
+and BatchNorm with a negative variance. The command line's `--sources` file has one entry per step,
+and a source value named like a generated helper keeps its own step. This covers the ONNX bridge,
+not a general import-equivalence theorem.
 -/
 
 public section
 
-namespace TorchLean.Test.ONNX
+namespace TorchLeanTest.Interop.ONNX
+open TorchLean
 
 open Lean TorchLean.IR
 
@@ -242,9 +245,12 @@ model('concat_v1', [node('Concat', ['x', 'x'], 'y')], {'x': np.array([[5.0]], dt
       reference=lambda x: [np.concatenate([x, x], axis=1)])
 def check_case(label, nodes, *, dtype=TensorProto.FLOAT, shape=(1,), out_shape=None,
                initializers=(), domain=None, opset=17, output_dtype=None, error=None,
-               sources=None):
+               sources=None, defaults=(), bind_defaults=False):
+    # `defaults` names the initializers that are also graph inputs, so their defaults.
     graph = helper.make_graph(nodes, label,
-        [helper.make_tensor_value_info('x', dtype, shape)],
+        [helper.make_tensor_value_info('x', dtype, shape)] +
+        [helper.make_tensor_value_info(i.name, i.data_type, i.dims) for i in initializers
+         if i.name in defaults],
         [helper.make_tensor_value_info('y', output_dtype or dtype, out_shape or shape)],
         initializer=initializers)
     opsets = [helper.make_operatorsetid('', opset)]
@@ -256,7 +262,7 @@ def check_case(label, nodes, *, dtype=TensorProto.FLOAT, shape=(1,), out_shape=N
     sources = [] if sources is None else sources
     try:
         artifact = bridge.export_onnx_torchlean_graph_json(path, work / (label + '.json'),
-                                                          sources)
+                                                          sources, bind_defaults)
     except RuntimeError as exc:
         assert error and error in str(exc), (label, str(exc))
     else:
@@ -273,14 +279,6 @@ check_case('integer_direct_output', [], output_dtype=TensorProto.INT64,
 check_case('custom_add',
     [helper.make_node('Add', ['x', 'x'], ['y'], domain='custom.example')],
            domain='custom.example', error='registered semantics')
-check_case('safe_sqrt', [helper.make_node('Abs', ['x'], ['a']),
-                         helper.make_node('Sqrt', ['a'], ['y'])])
-for op, name, value in [('Reshape', 'shape', [1]), ('ReduceSum', 'axes', [0])]:
-    metadata = numpy_helper.from_array(np.asarray(value, dtype=np.int64), name=name)
-    check_case('integer_metadata_' + op, [helper.make_node(op, ['x', name], ['y'], keepdims=1)
-                                          if op == 'ReduceSum' else
-                                          helper.make_node(op, ['x', name], ['y'])],
-               initializers=[metadata])
 check_case('empty_mean', [helper.make_node('ReduceMean', ['x'], ['y'], axes=[1], keepdims=0)],
            shape=(2, 0), out_shape=(2,), error='empty fiber')
 check_case('negative_variance',
@@ -301,6 +299,15 @@ check_case('opset6_singleton', [helper.make_node('Add', ['x', 'b'], ['y'], broad
            error='neither one element')
 check_case('opset6_extrema', [helper.make_node('Max', ['x', 'b'], ['y'])], shape=(2, 2),
            opset=6, initializers=[constant('b', [1.0, 2.0])], error='broadcasts from opset 8')
+# An input with an initializer default is refused, and bound to its default only when asked.
+check_case('input_default', [helper.make_node('Add', ['x', 'w'], ['y'])],
+           initializers=[constant('w', [1.0])], defaults=('w',), error='initializer defaults')
+bound_sources = []
+bound = check_case('input_default_bound', [helper.make_node('Add', ['x', 'w'], ['y'])],
+                   initializers=[constant('w', [1.0])], defaults=('w',), bind_defaults=True,
+                   sources=bound_sources)
+assert bound_sources[:2] == [('input', None, 'x'), ('default', None, 'w')], bound_sources
+assert sum('input' in n for n in bound['nodes']) == 1, bound['nodes']
 # A source value whose name looks like a generated helper's keeps its own step, and each step
 # names its source.
 sources = []
@@ -329,7 +336,7 @@ private inductive Compare where
   | within (tolerance : Float)
 
 /-- Whether word `a` agrees with the reference word `b`. -/
-private def Compare.agree (compare : Compare) (a b : Nat) : Bool :=
+private def Compare.isMatch (compare : Compare) (a b : Nat) : Bool :=
   let x := Float32.ofBits a.toUInt32
   let y := Float32.ofBits b.toUInt32
   match compare with
@@ -357,12 +364,12 @@ private def Compare.ofJson? : Json → Option (Option Compare)
 words, and the components of index tuples, in order. -/
 private def words? : Program.Value .reference → Option (List Nat)
   | ⟨⟨⟨.value, s⟩, some (.binary f)⟩, x⟩ =>
-      some ((@Tensor.Rep.data _ (Program.Machine.reference.storage (.binary f)) s
+      some ((@Tensor.toArray _ (Program.Machine.reference.storage (.binary f)) s
         x).toList.map FloatLib.Floats.ExecFloat.Binary.toNatBits)
-  | ⟨⟨⟨.bool, _⟩, _⟩, x⟩ => some ((Tensor.Rep.data x).toList.map (if · then 1 else 0))
-  | ⟨⟨⟨.integer _ _, _⟩, _⟩, x⟩ => some ((Tensor.Rep.data x).toList.map (·.toNat))
+  | ⟨⟨⟨.bool, _⟩, _⟩, x⟩ => some ((Tensor.toArray x).toList.map (if · then 1 else 0))
+  | ⟨⟨⟨.integer _ _, _⟩, _⟩, x⟩ => some ((Tensor.toArray x).toList.map (·.toNat))
   | ⟨⟨⟨.index bounds, _⟩, _⟩, x⟩ =>
-      some ((Tensor.Rep.data x).toList.flatMap (Port.IndexTuple.components bounds))
+      some ((Tensor.toArray x).toList.flatMap (Port.IndexTuple.components bounds))
   | _ => none
 
 /-- Check the artifact `label`: its JSON is the JSON of its decoding, `Artifact.load` accepts it,
@@ -396,26 +403,26 @@ private def check (label : String) (compare : Option Compare) : IO Unit := do
     let type ← IO.ofExcept (c.getObjValAs? Nat "type")
     let some i := sources.findIdx? (· == Json.arr #[.str "initializer", .null, .str name])
       | throw (fail s!"no step holds the initializer {name}")
-    let some (some v) := P.consts[i]? | throw (fail s!"the step of {name} is not a constant")
-    unless v.typed.scalar == elemType? type && v.typed.port.shape == shape &&
+    let .const v := P.content i | throw (fail s!"the step of {name} is not a constant")
+    unless v.type.scalar == elemType? type && v.type.port.shape == shape &&
         words? v == some words do
       throw (fail s!"the constant of {name} has another element type, shape or words")
   let args ← (inputs.zip inputTypes).zipIdx.mapM fun ((words, type), k) => do
     let some i := p.input? k | throw (fail s!"no input {k}")
-    let some (.node (.input _ port)) := p.nodes[i]? | throw (fail s!"input {k} is not a step")
+    let some ⟨.node (.input _ port), _⟩ := p.nodes[i]? | throw (fail s!"input {k} is not a step")
     unless p.scalar i == elemType? type do throw (fail s!"input {k} has another element type")
-    let t : Program.Typed := ⟨port, p.scalar i⟩
+    let t : Program.PortType := ⟨port, p.scalar i⟩
     pure (⟨t, ← IO.ofExcept (t.decode .reference words)⟩ : Program.Value .reference)
   let (ys, _) ← IO.ofExcept (p.eval .reference P args.toArray)
   unless ys.length == outputs.length && ys.length == shapes.length &&
       ys.length == outputTypes.length do
     throw (fail "the output count differs")
   for (((y, expected), shape), type) in ((ys.zip outputs).zip shapes).zip outputTypes do
-    unless y.typed.scalar == elemType? type do throw (fail "an output has another element type")
-    unless y.typed.port.shape == shape do throw (fail "an output shape differs")
+    unless y.type.scalar == elemType? type do throw (fail "an output has another element type")
+    unless y.type.port.shape == shape do throw (fail "an output shape differs")
     let some words := words? y | throw (fail "an output has no words")
     unless words.length == expected.length &&
-        (words.zip expected).all fun (a, b) => compare.agree a b do
+        (words.zip expected).all fun (a, b) => compare.isMatch a b do
       throw (fail "an output differs from the reference")
 
 /-- Run the ONNX fixture and the bridge's command line, then check each artifact of the manifest. -/
@@ -448,4 +455,4 @@ def run : IO Unit := do
     check label compare
   IO.println s!"ONNX round trip: {entries.size} artifacts ok"
 
-end TorchLean.Test.ONNX
+end TorchLeanTest.Interop.ONNX

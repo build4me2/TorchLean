@@ -3,7 +3,6 @@ import VersoManual
 import VersoBlueprint
 import TorchLean.Verify.LibTorch.TreeSum
 import TorchLean.NN.Models.FNO.Block
-import TorchLean.NN.Functional.SelectiveScan
 import TorchLean.NN.Functional.Spectral
 import TorchLean.NN.Module.Evaluator
 import TorchLean.NN.Module.Instantiation
@@ -58,7 +57,7 @@ matters for both reading forward values and adding backward contributions.
 {uses "runtime_autograd_tape"}[CPU tape] through the operator's rule in `Op.rule?`. It checks the
 operator's attributes and the value domain, prepares the rule with the parents' runtime gradient
 flags, appends one node for the value output and returns the index and Boolean outputs. On the CUDA
-tape, an operator is recorded through its entry in `LibTorch.Kernel.ofOp` (`LibTorch.Tape.apply`).
+tape, an operator is recorded through its entry in `LibTorch.OpKernel.ofOp` (`LibTorch.Tape.apply`).
 :::
 
 :::theorem "tape_apply_backward" (parent := "autograd_execution") (lean := "TorchLean.Tape.apply_backward_eq_filter")
@@ -104,8 +103,9 @@ loop accumulates each node's contribution.
 
 :::definition "runtime_typed_graph_compiled" (parent := "autograd_execution") (lean := "TorchLean.TypedGraph.compileChecked")
 Checked execution validates and evaluates each node while retaining an indexed primal context and
-local reverse programs in `Compiled`. Checked and pure VJP calls use this saved execution through
-proved compiler simplifications, while the reverse-mode Jacobian transforms call it directly.
+local reverse programs in `Execution`. Checked VJP calls and the reverse-mode Jacobian transforms
+call it directly, and compiled checked tape lowering runs through it by a proved compiler
+simplification.
 :::
 
 :::theorem "typed_graph_compiled_forward_agreement" (parent := "autograd_execution") (lean := "TorchLean.TypedGraph.compileChecked_eq")
@@ -120,8 +120,8 @@ checked lowering keeps these programs and the indexed context aligned with the o
 interface.
 :::
 
-:::theorem "typed_graph_compiled_backward_agreement" (parent := "autograd_execution") (lean := "TorchLean.TypedGraph.Compiled.backwardDenseFrom_eq_tape")
-After successful checked compilation, `Compiled.backwardDenseFrom` agrees with dense backward on
+:::theorem "typed_graph_compiled_backward_agreement" (parent := "autograd_execution") (lean := "TorchLean.TypedGraph.Execution.backwardDenseFrom_eq_tape")
+After successful checked compilation, `Execution.backwardDenseFrom` agrees with dense backward on
 the original lowered tape for every seed pack and every gradient entry. The hypotheses require
 `Storage` and `Add`, preserving the chosen carrier's scalar addition order.
 :::

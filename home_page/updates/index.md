@@ -2,7 +2,108 @@
 title: Updates
 ---
 
+<nav class="timeline-nav" aria-label="TorchLean update timeline">
+  <a href="#december-2026-release">AMD GPUs and StableHLO</a>
+  <a href="#november-2026-lean-436">Lean 4.36 and Python graph import</a>
+  <a href="#november-2026-proved-gradients">Proved gradients and trees</a>
+  <a href="#november-2026-operator-table">One operator table</a>
+  <a href="#october-2026-one-tape">One tape and MoE</a>
+  <a href="#october-2026-lean-435">Lean 4.35 and numerical fixes</a>
+  <a href="#october-2026-custom-computations">Custom computations</a>
+  <a href="#september-2026-libtorch">LibTorch backend</a>
+  <a href="#september-2026-floatlib">FloatLib and precision</a>
+</nav>
+
 <div class="updates-timeline">
+
+<article class="update-card" id="december-2026-release" markdown="1">
+  <div class="update-date">December 2026</div>
+  <div class="update-body" markdown="1">
+
+## AMD GPUs, StableHLO, Custom Operators, and Reduction Orders
+
+TorchLean now runs on AMD GPUs as well as NVIDIA ones, reads StableHLO from JAX, TensorFlow and
+PyTorch, and lets you declare your own operators from their formula on one scalar. We also settled
+our names, moved to FloatLib 4.3.0 on Lean 4.36, and made the order of a sum something you can
+choose, compose and prove bounds for.
+
+- **AMD GPUs.** Build with `-Krocm=true` against a ROCm torch, and the GPU backend runs on AMD
+  GPUs, with ATen from that torch for the model operators and TorchLean's generated kernels
+  compiled by hipRTC. `--device cuda` works unchanged, since ROCm's torch calls AMD GPUs `cuda`
+  devices too. On an AMD Instinct MI355X with ROCm 7.2, 36 of the 37 GPU checks we ran passed. The
+  one that didn't is cross-entropy: ROCm's ATen kernel returns zero for a loss as small as the
+  least subnormal number, where TorchLean's semantics keep it. Cross-entropy is far too basic to
+  refuse over a tail that small, so we use ROCm's kernel on AMD GPUs, and the GPU guide says how
+  its result can differ. [AMD GPUs]({{ '/cuda/#amd-gpus' | relative_url }})
+- **CUDA 12.6 to 13.5.** We build TorchLean and pass its GPU tests with CUDA 13.5, 13.4, 13.0, 12.9
+  and 12.6, with pip torch 2.13 to 2.15, on an A100. [NVIDIA CUDA]({{ '/installation/#nvidia-cuda' | relative_url }})
+- **StableHLO.** JAX, TensorFlow and PyTorch (through torch_xla) all write StableHLO, so
+  `torchlean.stablehlo` is a way in for programs that never were a Jaxpr. It reads a module, as text
+  or bytecode, into TorchLean's IR, and an operation it can't map is refused by name, never dropped.
+  We check it on small modules written by JAX 0.12.1, TensorFlow 2.22 and PyTorch 2.8 with torch_xla
+  2.8: Lean runs them and compares the results bit for bit with the producer's outputs. The
+  [package README](https://github.com/lean-dojo/TorchLean/blob/main/python/README.md#stablehlo)
+  lists every operation of the spec with what it becomes or why it's refused.
+  [From StableHLO]({{ '/examples/jaxpr/#from-stablehlo' | relative_url }})
+- **Your own operators.** `custom_op gate (x y : α) : α := x * y + x` declares an operator like the
+  built-in ones: the formula at every scalar, tensor forms, a layer, tape recording and an IR
+  operator. When the body sticks to `+`, `-`, `*`, `/`, `fma`, comparisons and `if`, it also gets a
+  GPU kernel with a proof that the kernel computes the formula, plus derived gradient and tangent
+  kernels. With one more import it registers its roundoff bound too. Derivatives can be given after
+  `where`, and proved for one argument.
+  [Define your own operator]({{ '/examples/custom-computations/#define-your-own-operator' | relative_url }})
+- **Roundoff for your own code.** `roundoff` reads a function you write over any scalar and proves
+  its rounding bound for every IEEE format at once, and `#roundoff_check` prints that bound next to
+  the actual error at inputs you pick.
+  [Using `roundoff` on your own function](https://github.com/lean-dojo/TorchLean/blob/main/TorchLean/Verify/RuntimeApprox/README.md#using-roundoff-on-your-own-function)
+- **Reduction orders that compose.** Besides the left fold, pairwise and blocked sums and explicit
+  trees, an order can now split its entries into blocks (`split`), deal them into lanes (`stride`),
+  pair entries half the count apart (`halving`) or run backwards (`reverse`), nested freely. Every
+  composition gets its coverage and depth proved, so the ordered-sum bound applies to it.
+  `#reduce_order` prints the tree, the depth and the error factor in four formats, and the
+  `reduce_order` tactic proves the coverage and a depth bound of a concrete composition, e.g.
+  `((split 32 leftFold pairwise).tree 1000).depth ≤ 37`.
+  [Choosing a reduction order]({{ '/examples/numerical-runtime/#choosing-a-reduction-order' | relative_url }})
+- **Which order does a native sum use?** `TorchLean.Reveal` recovers the tree a native sum or
+  matrix product adds along, by the method of FPRev, and we prove that for anything that really adds
+  along a binary tree it returns that tree (up to swapping two children). At 1,024 entries a cuBLAS
+  binary32 matrix entry is a tree of depth 36, and TorchLean's reproducible product is exactly
+  `blocked 32`. At half precision the A100's matrix product gives nodes of eight or nine children:
+  its results fit a step that adds eight products to the running sum at once, which no binary tree
+  describes.
+  [Revealed orders]({{ '/examples/numerical-runtime/#which-order-does-a-native-sum-use' | relative_url }})
+- **The reproducible matrix product has its error bound.** Its fused multiply-add blocks are now
+  covered by a proved bound, and so are products rounded in one format and summed in a wider one.
+- **Less memory on the GPU.** A linear layer reads its weight in place through the kernel's
+  transpose flags instead of keeping a copy of `Wᵀ`, and the matrix product keeps no copy it doesn't
+  need. The bits are unchanged on the CPU and with the reproducible product. cuBLAS reads the
+  transposed weight in place and orders its additions differently, so its bits can differ.
+- **A failed step puts the trainer back.** A training step that fails, in a forward, in its update
+  or after it, puts back the trainer's parameters, buffers, random counter and optimizer state,
+  without copying a tensor.
+- **Division gradients that stay in range.** The divisor's gradient of `x / y` is `-g · x / y²`,
+  formed without the quotient `x / y`: it divides by `y` twice, choosing the factors of each
+  quotient to keep it in range, where PyTorch's `-(g · ((x / y) / y))` can underflow or overflow
+  even though the exact gradient is finite. The GPU computes it in the CPU tape's order. Entries
+  where a quotient or product would be subnormal or not finite come from the host, rounded once
+  from the exact value, as on the CPU.
+- **Tests that check what proofs can't.** The test suite keeps the checks no proof covers: GPU
+  kernels against the CPU semantics, native floats against FloatLib, file formats other tools
+  write, fixed bugs, and one short run per model family.
+- **Names.** Declarations now follow one naming convention: Boolean predicates read `isX`, an
+  acronym is one word (`relu`, `leakyReLU`, `parseCIFAR`), and helpers live in the namespace of
+  what they are about. Public names are fixed from here on: new declarations follow the
+  convention, and existing ones won't be renamed.
+
+Thanks to Nicolas Rouquette, whose pull requests are in this release: tape recording in linear time
+(128,000 additions went from 63.8 s to 0.159 s), NaN-ignoring `fmax`/`fmin`, powers and ordered
+comparisons on device buffers, a kernel conditional in an `else` branch, and the `log1p` guard for
+the cross-entropy's smallest tails.
+
+  </div>
+</article>
+
+
 
 <article class="update-card" id="november-2026-lean-436" markdown="1">
   <div class="update-date">November 2026</div>
@@ -26,7 +127,7 @@ be regenerated for operator-record version 5.
   separate proof. [Linear algebra]({{ '/examples/jaxpr/#linear-algebra' | relative_url }})
 - **More PyTorch operators.** Capture covers more indexing and sorting on integer and
   Boolean tensors, transposed convolution, and graph-valued convolution weights and
-  normalization parameters. [PyTorch operator coverage](https://github.com/lean-dojo/TorchLean/blob/main/TorchLean/NN/PyTorch/README.md#captured-operators)
+  normalization parameters. [PyTorch operator coverage](https://github.com/lean-dojo/TorchLean/blob/main/docs/PYTORCH.md#captured-operators)
 
 PyTorch graphs can move and convert the four supported float8 formats. JAX captures can also
 compute over those formats for supported operations. JAX complex captures keep paired real and
@@ -61,9 +162,9 @@ cannot produce a bound.
 
 ## Proved Operator Gradients and Recursion over Trees
 
-Across the fixed-arity real-valued operators, TorchLean has gradient certificates for 166
-value-input positions. At every regular point covered by one of those certificates, the stored
-backward computes the adjoint of the forward derivative in its value inputs. `cat` has
+Over the reals, the operators with a fixed number of inputs have 166 value inputs, and the gradient
+of each has a certificate. At the points its hypotheses name, the stored backward is the
+adjoint of the Fréchet derivative of the forward in all the value inputs together. `cat` has
 `cat_backward_eq_adjoint`, and at kinks, such as `relu` at zero or `max` at a tie, a `convention`
 certificate states the stored backward. The `op_deriv` tactic proves the same statement for a
 backward pass written by hand: `fun_prop` composes the pullbacks of the operators, and a wrong
@@ -97,7 +198,7 @@ the same table used by the verifier's graph lowering. It covers elementwise func
 scatters, sorts, convolution, normalization, attention and losses. Every operator carries its
 attributes and typed ports. For the supported scalar capabilities, `Op.rule?` supplies the forward
 map, pullback and prepared node. Each recorder has its own entry point (`Tape.apply` for CPU tensors,
-`LibTorch.Tape.apply` through the operator's entry in `LibTorch.Kernel.ofOp` for CUDA buffers, and
+`LibTorch.Tape.apply` through the operator's entry in `LibTorch.OpKernel.ofOp` for CUDA buffers, and
 `IR.record` in the lowering). On the CPU, a node's pullback computes
 contributions only for the parents that need a gradient. A CUDA entry calls LibTorch kernels, and
 no theorem relates them to the rule. No theorem relates the recorded graph to the program it was
@@ -112,7 +213,7 @@ and inputs the capture accepts, and a configuration the capture refuses fails at
 chapter]({{ '/blueprint/Semantics-and-Graphs/The-Operator-Table/' | relative_url }}) lists the
 operators by family, along with the framework operators the importers refuse, and the [PyTorch
 interop
-notes](https://github.com/lean-dojo/TorchLean/blob/main/TorchLean/NN/PyTorch/README.md)
+notes](https://github.com/lean-dojo/TorchLean/blob/main/docs/PYTORCH.md)
 record, operator by operator, where the import follows a framework kernel and where it differs from
 eager PyTorch.
 
@@ -137,11 +238,10 @@ in every IEEE format, with gradual underflow. Since the bound takes the scores a
 out the rounding of the score product. At 4096 keys in blocks of 128, with binary32 precision,
 scores of magnitude at most $2^{23}$ and values of magnitude at most one, the output is within
 `2.9e-5` of the softmax average. For a pre-normalization transformer block at GPT-2-small sizes, a
-theorem bounds the binary32 block within `0.538` of the exact block per token in Euclidean norm.
-Its hypotheses are bounds on the exact stages and the weights, its stores are unrounded, and its
-rounding has no upper exponent bound, so it describes executable binary32 only when nothing
-overflows. It bounds the rounding schedule `Arithmetic.block`. The executed op-table block
-normalizes and adds biases differently, and the bound does not cover it. See the
+theorem bounds the block in binary32 or binary64 within `0.589` of the exact block per token in
+Euclidean norm. Its hypotheses are bounds on the exact stages and the weights, and its stores are
+unrounded. It covers the op-table block run on the rounded-real carrier of the format, whose
+rounding has no upper exponent bound, so nothing overflows. See the
 [numerical runtime example]({{ '/examples/numerical-runtime/' | relative_url }}) for the
 `roundoff` theorems.
 
@@ -175,11 +275,11 @@ def trainer (model : nn.Sequential [2] [1]) (runtime : Trainer.RunConfig) : Trai
     { runtime with optimizer := optim.adam { lr := 0.03 }, objective := .mse }
 ```
 
-Learning-rate schedules live in `Trainer.Scheduler`, and training logs record the run's settings
+Learning-rate schedules live in `Trainer.Schedule`, and training logs record the run's settings
 as an `ExperimentLog`. The [run-configuration chapter]({{ '/blueprint/Runtime___-Autograd___-and-Interop/Choosing-How-A-Model-Runs/' | relative_url }})
 explains device selection, arithmetic and train/evaluation mode.
 
-Mixture of experts is new: `nn.moe` and `nn.moeMLP`, a `topKMask` IR operation with CPU and native
+Mixture of experts is new: `nn.moe` and `nn.moeMLP`, a `topkMask` IR operation with CPU and native
 CUDA implementations, and PyTorch MoE import. Configured-precision GPU arithmetic does not
 support this mask operation. The spec, `TorchLean.MoE`, comes with a proof that over `ℝ` the
 dense layer equals Mixtral's sparse block.
@@ -280,7 +380,7 @@ FloatLib's configured binary formats, including binary128. Where hardware arithm
 format, we use it. For wider or custom formats, we store each number in several integers and do
 the arithmetic on the GPU, keeping the extra precision.
 
-We can pass parameters, branch on a value, or combine two tensors with `f.zip`. For calculations
+We can pass parameters, branch on a value, or combine two tensors with `f.zipWith`. For calculations
 such as row sums and repeated updates, `Program.of` lets us read tensor entries and write ordered
 loops. It also recognizes recursive functions whose parameters stay fixed and whose step count
 decreases by one. CPU-only scalar types or formats keep their precision on CPU with a diagnostic.
@@ -375,12 +475,12 @@ can retain $1+2^{-100}$, while binary64 rounds it to 1. The
 [tensor chapter]({{ '/blueprint/Building-Models/Tensors-That-Remember-Their-Shapes/' | relative_url }})
 constructs that parameter directly from a rational, keeps it through a typed affine model,
 and compares its forward value, input derivatives and `nn.sgdStep` update with an elementary
-calculation. This uses software arithmetic on the typed CPU path. `trainer.openTyped` also retains
-the chosen scalar in supervised samples, predictions, loss, reports and checkpoints. These typed
-sessions run on CPU and reject custom backend profiles. Their results carry no lowered model, so
-`Result.verify` on them raises an error.
-Initialization and optimizer settings enter through `Float`. The ordinary trainer can select its
-binary32 path through the runtime configuration.
+calculation. This uses software arithmetic on the typed CPU path. `trainer.open (.cpu α)` also
+retains the chosen scalar in supervised samples, predictions, loss, reports and checkpoints. These
+typed sessions run on CPU and reject custom backend profiles. Their results carry no lowered
+model, so `Result.verify` on them raises an error.
+Initialization and optimizer settings enter through `Float`. The ordinary trainer's `ieee`
+option selects binary32.
 
 The numerical proofs distinguish rounded trees from exact accumulation followed by one final
 rounding. Their intermediate values can differ, so an error theorem for one does not justify the

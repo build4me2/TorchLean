@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -130,7 +129,7 @@ arguments before constructing the training configuration:
 -- parses its remaining arguments.
 def main (args : List String) : IO Unit := do
   let args := CLI.dropDashDash args
-  if CLI.hasHelp args then
+  if CLI.isHelpRequested args then
     IO.println usage
     return
   let (seed, args) ← CLI.orThrow exeName <| CLI.takeSeed args
@@ -140,7 +139,7 @@ def main (args : List String) : IO Unit := do
 
   let trainer := Trainer.create model
     { runtime with
-        objective := mse
+        objective := .mse
         optimizer := optim.adam { lr := 0.03 }
         seed := seed }
   ...
@@ -337,15 +336,15 @@ separator is dropped for the benefit of wrappers that insist on one:
 ```lean (name := cliHelp)
 -- Help detection recognizes the request without running the
 -- selected model.
-#eval CLI.hasHelp ["quickstart_mlp", "--help"]
+#eval CLI.isHelpRequested ["quickstart_mlp", "--help"]
 ```
 
 ```leanOutput cliHelp (whitespace := lax)
 true
 ```
 
-`hasHelp` is checked before the other parsers, so help remains available even if another argument
-on the command line is invalid.
+`isHelpRequested` is checked before the other parsers, so help remains available even if another
+argument on the command line is invalid.
 
 Both the path and the Boolean outputs above describe parsing, not the effects of running the
 command. `FilePath.mk` doesn't check whether a file exists, whether its contents have the required
@@ -547,27 +546,26 @@ scripts/lake.sh exe torchlean quickstart_mlp --steps 1 --show-backend
 ```
 
 For each operation the report names its provider, trust level, VJP source, and reduction order,
-then four evidence lines. Wrapped to fit this page, the matrix-multiply entry reads:
+then four evidence lines. Wrapped to fit this page, the affine-layer entry reads:
 
 ```
-  matmul: reference.matmul provider=reference trust=checked
+  linear: reference.linear provider=reference trust=checked
       vjp=torchlean-tape reduction=fixed-left
-    shape: shape safety for matmul; guarded at runtime by
+    shape: shape safety for linear; guarded at runtime by
       portable runtime shape checks
-    layout: canonical-tensor layout compatibility for matmul;
+    layout: canonical-tensor layout compatibility for linear;
       guarded at runtime by typed tensor layout
-    value: matmul forward refines its TorchLean semantics;
+    value: linear forward refines its TorchLean semantics;
       uses canonical definition TorchLean.Op.rule? directly
-    vjp: matmul torchlean-tape VJP refines its TorchLean
+    vjp: linear torchlean-tape VJP refines its TorchLean
       semantics; uses canonical definition TorchLean.Op.rule? directly
 ```
 
-For that one-step run the report covers seven operations: `reshape`, `permute`, `matmul`,
-`broadcast`, `add`, `relu`, and `mse_loss`. `reduction=fixed-left` records a specific summation
-order, which matters when reproducing floating-point results {Informal.citep goldberg1991}[].
-`trust=checked` points to runtime guards and tests, while the two value/VJP lines say that the
-reference implementation uses the canonical definition directly. Those lines don't identify a
-kernel-checked refinement proof.
+For that one-step run the report covers three operations: `linear`, `relu`, and `mseLoss`.
+`reduction=fixed-left` records a specific summation order, which matters when reproducing
+floating-point results {Informal.citep goldberg1991}[]. `trust=checked` points to runtime guards
+and tests, while the two value/VJP lines say that the reference implementation uses the canonical
+definition directly. Those lines don't identify a kernel-checked refinement proof.
 
 Capsule lines may interleave with the application's output, so redirect to a file and search for
 `provider=` to find the report. {ref "backend-selection"}[Backend Selection] explains what the
@@ -928,7 +926,7 @@ scripts/lake.sh exe verify -- torchlean-ibp
 ```terminal +output
 === TorchLean → IR → IBP (small MLP) workflow ===
 [TorchLean] arithmetic: native binary32
-lowered IR nodes: 18
+lowered IR nodes: 8
 output box lo: [1.903999]
 output box hi: [2.256001]
 ```

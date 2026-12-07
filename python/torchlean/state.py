@@ -5,8 +5,9 @@
     {"format": "torchlean.state",
      "entries": {"fc.bias": {"dtype": "float32", "shape": [2], "words": [1065353216, 2147483648]}}}
 
-which Lean's `PyTorch.state` reads into `TensorPack α`, keyed by the same names, when every
-entry has the dtype `PyTorch.dtype α`. Each entry holds the dtype's name, the shape and the
+which Lean's `PyTorch.readState` reads against a signature of the same names, shapes and dtypes,
+and `PyTorch.loadStateDict` into `TensorPack α` when every entry has the dtype `PyTorch.dtype α`.
+Each entry holds the dtype's name, the shape and the
 unsigned word of every element in the dtype's own width, in row-major order, so `1065353216` is the
 binary32 word of `1.0` and `2147483648` that of `-0.0`. Negative zeros, subnormals and NaN payloads
 are written as they are stored, and a `bool` element as 0 or 1. The dtypes are the 13 names of

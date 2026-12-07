@@ -68,7 +68,10 @@ Each run writes `_out/bench/<label>-<suite>-<UTC time>/` (`<label>-<suite>-ab-<U
 `reps.jsonl` with one line per repetition, `out/` with the output of each repetition, and `log.txt`.
 `ab` writes `summaryA.json` and `summaryB.json` for the two checkouts and `compare.md` with the
 verdicts. `summary.json` also records the checkout's Git commit, a digest of its sources, the
-digests of the executables, the machine and the load.
+digests of the executables, the machine and the load. The sources are the Lake configuration,
+`TorchLean*/`, `csrc/` and every file or folder that `lakefile.lean` builds from
+(`pkg.dir / "..."` and `srcDir`), such as `scripts/lean_allocator.py`; `test_bench.py` checks
+that a change to any of them changes the digest.
 
 ## The performance page
 
@@ -82,3 +85,9 @@ python3 scripts/docs/runtime_bench.py --from _out/bench/release-quick-<UTC time>
 
 Without `--from`, the script renders the section from the saved JSON, as the `timings` step of
 `scripts/docs/build_site.sh` does, and `--check` exits with status 1 if the page does not match.
+
+## Documentation
+
+The docstring of `bench.py` sums up the subcommands and the measurements, and
+`scripts/bench/bench.py run --help` lists the options. [`scripts/README.md`](../README.md) describes
+the other scripts.

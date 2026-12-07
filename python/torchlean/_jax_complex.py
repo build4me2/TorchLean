@@ -48,7 +48,7 @@ def _wide(component: str, precision: int | None = None) -> dict[str, Any]:
                 bias=2 ** (bits - 1) - 1, encoding="ieee")
 
 
-# The lax primitives that TorchLean.Op.complex applies to a complex operand, the names of its
+# The lax primitives that TorchLean.Op.complexUnary applies to a complex operand, the names of its
 # functions (ComplexFn.jaxName).
 _FUNCTIONS = ("exp", "expm1", "log", "log1p", "sqrt", "rsqrt", "sin", "cos", "tan", "sinh", "cosh",
               "tanh", "asin", "acos", "atan", "asinh", "acosh", "atanh")
@@ -247,7 +247,8 @@ class ComplexImport:
 
     def rooted(self, x: int, shape: list[int], wide: dict[str, Any]) -> int:
         """``sqrt(x)`` at the format ``wide``, rounded once (TorchLean.Op.sqrt)."""
-        fields = [{"shape": shape}, {"nat": op_table(self.checker)["codes"]["sqrt"]["raw"]}]
+        policy = op_table(self.checker)["codes"]["sqrt"]["unclamped"]
+        fields = [{"shape": shape}, {"nat": policy}]
         return self.registered("sqrt", fields, [x], shape, wide, dtype=wide)
 
     def selected(self, x: tuple[int, int], y: tuple[int, int], name: str, shape: list[int],
@@ -378,7 +379,7 @@ class ComplexImport:
         exact part rounded once. ``lax.mul`` with an ``out_dtype`` converts its operands to that
         type first, as JAX 0.11.1 lowers it (``operand``), and a real operand is the real part,
         with imaginary part ``+0``. XLA's CPU code computes neither so, and its last places differ
-        (``TorchLean/NN/IR/README.md``). ``dot_general`` is the product extended by linearity: four
+        (``docs/IR.md``). ``dot_general`` is the product extended by linearity: four
         real contractions of the parts, ``re = a c - b d`` and
         ``im = b c + a d``, each summed in the IR's order as a real ``dot_general`` is, so a
         contraction of one term rounds ``a c`` and ``b d`` apart where ``mul`` rounds once. A
@@ -403,7 +404,7 @@ class ComplexImport:
         inference, not read from its code), and ``0`` at the greatest finite pair.
         ``exp``, ``expm1``, ``log``, ``log1p``, ``sqrt``, ``rsqrt``, ``sin``, ``cos``, ``tan``,
         ``sinh``, ``cosh``, ``tanh``, ``asin``, ``acos``, ``atan``, ``asinh``, ``acosh`` and
-        ``atanh`` are ``Op.complex`` of the function of that name (``_FUNCTIONS``), FloatLib's
+        ``atanh`` are ``Op.complexUnary`` of the function of that name (``_FUNCTIONS``), FloatLib's
         ``ExecComplex`` function, whose parts at a finite argument are the parts of the exact
         result rounded once (``TorchLean.Tensor.ConfiguredBinary.Complex``), with the special
         values and branch cuts of C23 7.3 and Annex G, the sign of a zero part selecting the side
@@ -504,7 +505,8 @@ class ComplexImport:
             if kind == 3:
                 for axis in axes[:-1]:
                     index = self.fourier(index, axis, inverse=True)
-                return self.registered("irfft", [{"shape": shape}, {"nat": rank - 1},
+                bins = shape[:-1] + [lengths[-1] // 2 + 1]
+                return self.registered("irfft", [{"shape": bins}, {"nat": rank - 1},
                                                  {"nat": lengths[-1]}],
                                        [self.hermitian(index, lengths[-1])], shape,
                                        self.current_dtype)
@@ -526,15 +528,15 @@ class ComplexImport:
             return self.pair(*self.phase(*[self.part(parents[0], k) for k in (0, 1)], shape,
                                          component))
         elif name in _FUNCTIONS:
-            index = self.registered("complex", [{"name": name}, {"shape": shape}], parents, paired,
-                                    component)
+            index = self.registered("complexUnary", [{"name": name}, {"shape": shape}], parents,
+                                    paired, component)
         elif name in ("pow", "exp2"):
             # The base is complex; a scalar or an integer exponent is broadcast and converted.
             if name == "exp2":
                 parents = [self.pair(*[self.scalar(v, component, shape) for v in (2, 0)]), *parents]
             operands = [i if i in self.paired and self.shape(i) == paired else
                         self.pair(*self.operand(i, shape, component)) for i in parents]
-            index = self.registered("complex_pow", [{"shape": shape}], operands, paired,
+            index = self.registered("complexPow", [{"shape": shape}], operands, paired,
                                     component)
         elif name in ("max", "min"):
             x, y = [self.operand(i, shape, component) for i in parents]
@@ -630,8 +632,6 @@ class ComplexImport:
         elif name in _WINDOWED or name == "reduce_window":
             kind, swapped = (_WINDOWED[name], False) if name in _WINDOWED else \
                 self.monoid(name, params)
-            if len(parents) != (1 if name in _WINDOWED else 2):
-                raise Unsupported(f"{name}: only one operand is imported")
             init = ([self.part(parents[1], k) for k in (0, 1)] if name == "reduce_window" else
                     [self.scalar(v, component, []) for v in (
                         {"add": 0.0, "max_elem": -math.inf, "min_elem": math.inf}[kind], 0.0)])

@@ -113,7 +113,7 @@ upper = inf, finite = false
 The syntax check has succeeded, but the field no longer satisfies a schema requiring a finite
 upper bound. Every finite value is below infinity, so an upper-bound test alone would accept
 without imposing a finite constraint. Other inequalities and interval ordering can still fail.
-Verification parsers therefore check finiteness after conversion, using `parseFiniteFloat` and its
+Verification parsers therefore check finiteness after conversion, using `Json.finiteFloat` and its
 array and matrix forms in {src "TorchLean/NN/Json.lean"}[`TorchLean/NN/Json.lean`]
 wherever the schema promises finite claims.
 
@@ -154,14 +154,15 @@ recognized fields doesn't report unknown fields that the schema ignores.
 
 ## Input Region Validation
 
-Every certificate describing an input box needs finite, ordered endpoints. `BoxRegion.parse` rounds
-each endpoint once outward into binary64 and checks these conditions on the rounded endpoints. The
-leaf checker of the verification chapter reads its boxes with `BoxRegion.parseEndpoints` instead,
-as the exact rationals of the decimals. `BoxRegion.parse` accepts either endpoint notation or
-center-and-radius notation and validates the result either way:
+Every certificate describing an input box needs finite, ordered endpoints. `FlatBox.parse` compares
+written endpoints exactly as decimals, rounds each endpoint once outward into binary64 and checks
+these conditions on the rounded endpoints, returning a flat box. The leaf checker of the
+verification chapter reads its boxes with `FlatBox.parseEndpoints` instead, as the exact rationals
+of the decimals. `FlatBox.parse` accepts either endpoint notation or center-and-radius notation and
+validates the result either way:
 
 ```lean (name := ffiRegionDef)
-open TorchLean.Json.BoxRegion in
+open TorchLean.CROWN.FlatBox in
 /-- Parse a box region and report the verdict. -/
 def ffiRegion (text : String) : String :=
   match TorchLean.Certificate.DecimalJson.parse text with
@@ -169,7 +170,9 @@ def ffiRegion (text : String) : String :=
   | .ok j =>
     match parse "region" j with
     | .error e => s!"rejected: {e}"
-    | .ok box => s!"accepted: lo={box.lo}, hi={box.hi}"
+    | .ok box =>
+      s!"accepted: lo={box.box.lo.toArray}, " ++
+        s!"hi={box.box.hi.toArray}"
 ```
 
 Two well-formed documents, in the two notations:
@@ -208,7 +211,8 @@ respectively:
 ```
 ```leanOutput ffiRegionBad (whitespace := lax)
 rejected: region.hi[0]: expected finite float
-rejected: region: invalid interval at coordinate 0: [0.500000, 0.200000]
+rejected: region: coordinate 0 has its lower endpoint
+  above its upper endpoint
 rejected: region: field `lo` requires a matching `hi` field
 rejected: region: endpoint fields (`lo`, `hi`) cannot be
   combined with `center` or `eps`
@@ -234,7 +238,8 @@ The Python package {srcDir "python/torchlean"}[`python/torchlean`] captures a su
 `nn.Module` with `torch.export` or FX {Informal.citep pytorch2019}[], and its JAX capture reads a
 jaxpr. Both write a capture document whose `"artifact"` field holds a typed artifact of format
 `torchlean.ir`. The format name, the record version, the operator codes and the pointwise forms
-they write come from the op table that Lean computes (`TorchLean.IR.table`). Lean reads the document
+they write come from
+    the op table that Lean computes (`TorchLean.IR.opTable`). Lean reads the document
 of either capture without control flow with one loader, `TorchLean.IR.load`, whose structural
 theorem is `TorchLean.IR.load_ok`. `TorchLean.IR.load_declared` states that the loaded program gives
 every declared value its recorded element type and shape. `load` refuses an artifact with a `cond`
@@ -266,11 +271,11 @@ def ffiGood : String := "{\"artifact\": {
   \"nodes\": [
     {\"input\": {\"index\": 0,
        \"port\": {\"value\": [1, 4]}}},
-    {\"op\": {\"record\": {\"version\": 5,
+    {\"op\": {\"record\": {\"version\": 20,
        \"tag\": \"relu\",
        \"fields\": [{\"shape\": [1, 4]}]},
      \"inputs\": [[0, 0]]}},
-    {\"op\": {\"record\": {\"version\": 5,
+    {\"op\": {\"record\": {\"version\": 20,
        \"tag\": \"reduce\",
        \"fields\": [{\"shape\": [1, 4]}, {\"nat\": 0},
          {\"nats\": [0, 1]}, {\"bool\": false},
@@ -348,7 +353,8 @@ not about text.
 # The Parser's Structural Guarantee
 
 `TorchLean.IR.load` reads a capture document into a typed program and its payload under the
-reference runtime, and `TorchLean.IR.load_ok` states the structural property of a successful load:
+reference runtime, for a program that runs on a given device, the CPU by default, and
+`TorchLean.IR.load_ok` states the structural property of a successful load:
 
 ```lean (name := ffiThm)
 -- Success of this loader call supplies the structural
@@ -357,10 +363,11 @@ reference runtime, and `TorchLean.IR.load_ok` states the structural property of 
 ```
 ```leanOutput ffiThm (whitespace := lax)
 @TorchLean.IR.load_ok : ∀ {document : Json}
+  {device : TorchLean.Backend.Device}
   {p : TorchLean.IR.Program}
   {P : TorchLean.IR.Program.Payload
     TorchLean.IR.Program.Machine.reference},
-  TorchLean.IR.load document = Except.ok (p, P) →
+  TorchLean.IR.load document device = Except.ok (p, P) →
     p.check TorchLean.IR.Program.Machine.reference =
         Except.ok () ∧
       P.check p = Except.ok ()
@@ -374,9 +381,10 @@ the step's type exactly at each constant step.
 
 If the loader returns a program, the theorem establishes that both checkers accept it. Downstream
 proofs can then use this result without re-running the checks or assuming that the loader
-remembered to call the checkers. Its premise mentions only the JSON value and a successful load, so
-its conclusion concerns that program's structure: it says nothing about whether Python captured the
-intended module or translated every operator correctly {Informal.citep necula1997}[].
+remembered to call the checkers. Its premise mentions only the JSON value, the device and a
+successful load, so its conclusion concerns that program's structure: it says nothing about whether
+Python captured the intended module or translated every operator correctly
+{Informal.citep necula1997}[].
 
 ## Shape Checking And Semantic Equality
 
@@ -407,7 +415,7 @@ def ffiDenote (text : String) : String :=
       let x ← TorchLean.IR.loadValue .reference ffiInput
       let (outputs, _) ←
         program.eval .reference payload #[x]
-      outputs.mapM TorchLean.IR.words
+      outputs.mapM TorchLean.IR.Program.Value.words
     match result with
     | .error e => s!"eval error: {e}"
     | .ok [(_, _, #[w])] =>
@@ -463,11 +471,11 @@ to the check responsible for it:
 ```leanOutput ffiReject (whitespace := lax)
 rejected: IR import: format unrecognized, not torchlean.ir
 rejected: IR import: the record unique does not decode
-rejected: IR check: node 1: output 0 of node 0 has port
+rejected: IR check: step 1: output 0 of step 0 has port
   { kind := TorchLean.Port.Kind.value, shape := [1, 5] }, which
   input port { kind := TorchLean.Port.Kind.value, shape := [1, 4] }
   does not accept
-rejected: IR check: node 1: no earlier output 0 of node 2
+rejected: IR check: step 1: no earlier output 0 of step 2
 ```
 
 These errors identify four stages of validation:
@@ -566,9 +574,10 @@ concat, transposes, `Gemm`, inference BatchNorm, and convolution with groups, di
 explicit asymmetric padding and any batch. It writes a typed artifact of format `torchlean.ir`:
 each operator is the codec record of a registered operator, every step has the floating element
 type of the ONNX value it computes, and each initializer the graph reads as data is a constant
-holding its own words. The format name, the record version, the operator codes and the JSON of
-each element type come from the op table. Lean decodes the artifact with
-`TorchLean.IR.Artifact.ofJson`, checks it and builds its constants with
+holding its own words. A graph input with an initializer default is refused, as the artifact has no
+default values, unless `--bind-defaults` binds it to its default. The format name, the record
+version, the operator codes and the JSON of each element type come from the op table. Lean decodes
+the artifact with `TorchLean.IR.Artifact.ofJson`, checks it and builds its constants with
 `TorchLean.IR.Artifact.load`, and runs it in those element types with `TorchLean.IR.Program.eval`.
 
 So ONNX protobuf parsing and shape inference remain outside Lean, and Lean checks the smaller
@@ -589,7 +598,7 @@ declarations such as:
 -- These declarations expose native ownership operations
 -- without exposing pointer storage.
 @[never_extract, extern "torchlean_cuda_buffer_of_float_array_io"]
-opaque ofFloatArrayIO (a : @& FloatArray) (dtype : Dtype := .float32) : IO Buffer
+opaque ofFloatArrayIO (a : @& FloatArray) (dtype : DType := .float32) : IO Buffer
 
 @[never_extract, extern "torchlean_cuda_buffer_to_float_array_io"]
 opaque toFloatArrayIO (b : @& Buffer) : IO FloatArray
@@ -616,7 +625,7 @@ repeat critical length and geometry checks. For these declarations, the file-to-
 
 `never_extract` prevents closed-term extraction and common-subexpression elimination for calls to
 the marked declaration. But it doesn't turn a pure signature into an effect type or establish
-unique ownership, so cleanup also needs a live result dependency or an effectful boundary.
+unique ownership, so an explicit release is an `IO` action.
 
 ## Checking Shape Metadata Against Storage
 
@@ -670,19 +679,20 @@ open TorchLean.LibTorch in
 #check @Buffer.ofFloatArrayIO
 ```
 ```leanOutput ffiToken
-@Buffer.ofFloatArray : FloatArray → optParam Dtype Dtype.float32 → Buffer
+@Buffer.ofFloatArray : FloatArray → optParam DType DType.float32 → Buffer
 ```
 ```leanOutput ffiToken
-@Buffer.ofFloatArrayIO : FloatArray → optParam Dtype Dtype.float32 → IO Buffer
+@Buffer.ofFloatArrayIO : FloatArray → optParam DType DType.float32 → IO Buffer
 ```
 
-In both signatures the dtype argument selects binary32 or binary64 storage. Nothing in the first
-signature expresses allocation effects or release-sensitive identity, and for an ordinary pure
-function, common subexpression elimination can reuse the result of identical calls. But
-`ofFloatArray` is marked `@[never_extract]`: in the pinned Lean compiler this suppresses both
-closed-term extraction and common subexpression elimination for the primitive. So the declaration
-already guards against those optimizations, though its pure type still doesn't express when the
-upload happens, how allocation can fail, or when releasing a buffer is safe.
+In both signatures the dtype argument selects binary32, binary64, binary16 or bfloat16 storage, and
+binary16 and bfloat16 values round on the host. Nothing in the first signature expresses allocation
+effects or release-sensitive identity, and for an ordinary pure function, common subexpression
+elimination can reuse the result of identical calls. But `ofFloatArray` is marked
+`@[never_extract]`: in the pinned Lean compiler this suppresses both closed-term extraction and
+common subexpression elimination for the primitive. So the declaration already guards against those
+optimizations, though its pure type still doesn't express when the upload happens, how allocation
+can fail, or when releasing a buffer is safe.
 
 The effectful entry point declares the native call itself in `IO`.
 
@@ -717,47 +727,29 @@ snapshots keep the allocation alive until their last owner is gone.
 
 # Workspaces And Backward
 
-Some forward kernels produce an output plus intermediates needed by their VJP. TorchLean records
-that ownership in a structure:
-
-```
--- Retain the intermediates needed by backward alongside the
--- forward value.
-structure WithWorkspace where
-  value : Buffer
-  workspace : Array Buffer := #[]
-```
-
-A tape node retains the workspace until backward has consumed it, and afterwards the cleanup is
-threaded through a value that's still used:
+Some forward kernels produce an output plus intermediates needed by their VJP. A tape node keeps
+them in its `workspace` field until the tape is retired, when the session releases them with the
+node's value, so tape closures do not keep workspaces alive across training steps. Every other
+buffer is freed with its last reference: Lean frees an external object as soon as its reference
+count reaches zero and drops a reference after its last use, so a formula's intermediates are freed
+as the formula goes on. An explicit release is an `IO` action, for buffers that are still
+referenced:
 
 ```lean (name := ffiWorkspace)
--- The returned keep buffer makes cleanup part of a used
--- result dependency.
+-- Release a buffer's device payload at this point of the
+-- IO sequence.
 open TorchLean.LibTorch in
-#check @Buffer.WithWorkspace.releaseWorkspaceThen
-open TorchLean.LibTorch in
-#check @Buffer.WithWorkspace.releaseAllThen
+#check @Buffer.release
 ```
 ```leanOutput ffiWorkspace (whitespace := lax)
-Buffer.WithWorkspace.releaseWorkspaceThen :
-  Buffer.WithWorkspace → Buffer → Buffer
-```
-```leanOutput ffiWorkspace (whitespace := lax)
-Buffer.WithWorkspace.releaseAllThen :
-  Buffer.WithWorkspace → Buffer → Buffer
+Buffer.release : Buffer → IO Unit
 ```
 
-Each helper takes a result-with-workspace and a buffer to keep, then returns the kept buffer.
-Callers thread that return value into their next computation, which keeps the release on a path
-whose result is still needed. Nothing in the type forces callers to invoke the helper, though: they
-already have the `keep` buffer and could use it directly. So cleanup remains an ownership protocol
-that the caller must follow, using a result dependency to retain the release operation.
-
-For long training runs this prevents two forms of growth:
-
-- GPU allocations waiting for Lean external-object finalizers
-- tape closures retaining workspaces after their VJP has run
+A release invalidates every alias of the buffer, since a `Buffer` value is a reference to one native
+wrapper, so code releases only buffers it owns. The sparse CUDA backward (`Tape.backwardSparse`)
+keeps a copy of each first contribution and releases the contribution, and releases a cotangent as
+soon as no retained node needs it; the caller releases the gradients it keeps with
+`releaseSparseGrads` once the optimizer has consumed them.
 
 Allocator counters report logical live and peak payload bytes, payload ownership counts, wrapper
 counts, native allocated and reserved bytes, and driver free memory. Logical payload bytes can
@@ -765,11 +757,6 @@ count shared tensor storage more than once, and they need not include native tem
 measurements help test the cleanup protocol (for example, live bytes shouldn't grow indefinitely
 when a fixed workload repeatedly releases its temporaries), but they describe the measured run and
 don't prove the absence of native leaks.
-
-These two workspace helpers retire different ownership sets. `releaseWorkspaceThen` keeps the
-result's own value alive while releasing its auxiliaries, and `releaseAllThen` also retires that
-value, so the returned `keep` must belong to storage the caller can still use. Neither type proves
-that those ownership sets are disjoint, so the surrounding operation must establish the protocol.
 
 Allocator telemetry can help distinguish retained payloads from retained Lean wrappers. A wrapper
 may remain alive after explicit payload release, while a device allocator may retain freed blocks

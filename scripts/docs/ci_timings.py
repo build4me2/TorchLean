@@ -45,7 +45,6 @@ def collect() -> dict:
         runs.append({
             "id": run["id"],
             "head_sha": run["head_sha"],
-            "display_title": run["display_title"],
             "html_url": run["html_url"],
             "run_started_at": run["run_started_at"],
             "job": {

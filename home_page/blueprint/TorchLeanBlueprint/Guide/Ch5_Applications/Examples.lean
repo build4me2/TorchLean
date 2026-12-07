@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -255,13 +254,13 @@ their sizes happen to agree. Naming those roles beside the values is part of spe
 # Function And Model Differentiation
 
 To compute a gradient, we first choose what may vary. `autograd.grad` takes the input tensor as
-that variable, while `autograd.model.grad` takes the model's typed state. We can see the difference
+that variable, while `autograd.Model.grad` takes the model's typed state. We can see the difference
 by differentiating a mean of squares, then a loss for one affine layer.
 
 ```lean (name := exGrad)
 -- Differentiate a scalar mean with respect to all three
 -- input coordinates.
-def exMeanSquare : autograd.Function [3] [] :=
+def exMeanSquare : autograd.TensorFunction [3] [] :=
   fun x => do
     let squared ← nn.functional.square x
     nn.functional.mean squared
@@ -316,12 +315,12 @@ def exModel : nn.Sequential [2] [1] :=
   nn.build 0 (nn.linear 2 1)
 
 #eval show IO Unit from do
-  let state : autograd.model.State exModel Float :=
+  let state : autograd.Model.State exModel Float :=
     nn.initialState exModel
   let input : Tensor Float [2] := [0.5, -1.0]
   let target : Tensor Float [1] := [0.25]
-  let (g, loss) ← autograd.model.grad exModel
-    autograd.model.Loss.mse state input target
+  let (g, loss) ← autograd.Model.grad exModel
+    autograd.Model.Loss.mse state input target
     (value := true)
   IO.println s!"loss     = {loss}"
   IO.println s!"gradient = {reprStr g}"
@@ -381,7 +380,7 @@ rounding of $`(-0.4)^2` showing through PyTorch's round-trip display.
 TorchLean's two gradient entry points differ in what they differentiate:
 
 - `autograd.grad` differentiates a scalar tensor function with respect to its input tensor.
-- `autograd.model.grad` differentiates a loss with respect to the model state.
+- `autograd.Model.grad` differentiates a loss with respect to the model state.
 - `(value := true)` also returns the scalar value from the same evaluation, so a training loop
   doesn't pay for a second forward pass to report the loss it just differentiated.
 
@@ -640,14 +639,14 @@ too, so the ReLU layer acts as the identity and we can chain the two affine laye
 -- Propagate each hidden interval before combining the three
 -- output contributions.
 #eval show IO Unit from do
-  let xLo := fun j => Tensor.at exCenter (j, ()) - exEps
-  let xHi := fun j => Tensor.at exCenter (j, ()) + exEps
+  let xLo := fun j => exCenter (j, ()) - exEps
+  let xHi := fun j => exCenter (j, ()) + exEps
   let intervals := (List.finRange 3).map fun i =>
-    exRow (fun j => Tensor.at exW1 (i, (j, ())))
-      (Tensor.at exB1 (i, ())) xLo xHi
+    exRow (fun j => exW1 (i, (j, ())))
+      (exB1 (i, ())) xLo xHi
   for (box, i) in intervals.zipIdx do
     IO.println s!"h{i + 1} = ({box.fst}, {box.snd})"
-  let y := exRow (fun i => Tensor.at exW2 (0, (i, ()))) exB2
+  let y := exRow (fun i => exW2 (0, (i, ()))) exB2
     (fun i => (intervals[i]!).fst)
     (fun i => (intervals[i]!).snd)
   IO.println s!"y   = ({y.fst}, {y.snd})"
@@ -694,7 +693,7 @@ rounding, a wider result can reflect the numerical enclosure policy.
 
 A lower endpoint rounded upward or an upper endpoint rounded downward can exclude the exact
 result. Interval operations must account for that error. The native path uses
-`HostFloat.nextUp` and `HostFloat.nextDown` from
+`Numeric.HostFloat.nextUp` and `Numeric.HostFloat.nextDown` from
 {srcDir "TorchLean/Verify/CROWN"}[`TorchLean/Verify/CROWN`] to widen ordinary binary32 results by
 one representable step. The following calculation measures the size of such a step near the final
 upper endpoint, without counting the widenings or their accumulated effect:
@@ -702,10 +701,10 @@ upper endpoint, without counting the widenings or their accumulated effect:
 ```lean (name := exUlp)
 -- Measure representable spacing near the upper endpoint, in
 -- billionths of a unit.
-open CROWN in
 #eval show IO Unit from do
   let top : Float32 := 2.256
-  let step := (HostFloat.nextUp top).toFloat - top.toFloat
+  let above := Numeric.HostFloat.nextUp top
+  let step := above.toFloat - top.toFloat
   IO.println s!"one ulp   = {1000000000.0 * step} nano"
   IO.println s!"four ulps = {4000000000.0 * step} nano"
 ```
@@ -803,16 +802,16 @@ $$`\frac{\partial y}{\partial W_2}=h,
 -- Reconstruct the three gradient factors using the already
 -- declared model constants.
 #eval show IO Unit from do
-  let x := fun j => Tensor.at exCenter (j, ())
-  let w2 := fun i => Tensor.at exW2 (0, (i, ()))
+  let x := fun j => exCenter (j, ())
+  let w2 := fun i => exW2 (0, (i, ()))
   let activations := (List.finRange 3).map fun i =>
     (List.finRange 2).foldl
-      (fun acc j => acc + Tensor.at exW1 (i, (j, ())) * x j)
-      (Tensor.at exB1 (i, ()))
+      (fun acc j => acc + exW1 (i, (j, ())) * x j)
+      (exB1 (i, ()))
   let dInput := (List.finRange 2).map fun j =>
     (List.finRange 3).foldl
       (fun acc i =>
-        acc + w2 i * Tensor.at exW1 (i, (j, ())))
+        acc + w2 i * exW1 (i, (j, ())))
       0.0
   IO.println s!"h      = {activations}"
   IO.println s!"W2     = {(List.finRange 3).map w2}"

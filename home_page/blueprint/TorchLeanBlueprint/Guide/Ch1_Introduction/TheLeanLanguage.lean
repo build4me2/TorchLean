@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -106,7 +105,6 @@ definitions into the file. Opening the namespace lets us use names like `Tensor`
 -- TorchLean names available.
 import TorchLean.NN.Trainer.Constructor
 
-open TorchLean
 ```
 
 `TorchLean.NN.Trainer.Constructor` defines `Trainer.create`, and its imports bring in tensors,
@@ -130,7 +128,8 @@ Lean can show you the type of any name it knows:
 ```
 
 ```leanOutput langTensorType (whitespace := lax)
-TorchLean.Tensor.{u} (α : Type u) (shape : Shape) [Storage α] : Type u
+TorchLean.Tensor.{u} (α : Type u) (shape : Shape)
+  [storage : Storage α] : Type u
 ```
 
 So a tensor type takes two arguments (an element type and a shape) plus one instance argument
@@ -175,17 +174,22 @@ One more, this time a definition with implicit and instance arguments and a defa
 ```leanOutput langTrainerType (whitespace := lax)
 TorchLean.Trainer.create.{u} {Model : Type u} {σ τ : Shape}
   [Trainer.ToModel Model σ τ] (model : Model)
-  (config : Trainer.Config σ τ := { }) : Trainer σ τ
+  (config : Trainer.Config σ τ :=
+    { objective := autograd.Model.Loss.mse }) :
+  Trainer σ τ config.target
 ```
 
-Start with the explicit argument `(model : Model)` and the result `Trainer σ τ`. Lean infers the
-curly-braced arguments (including the shapes) and searches for the square-bracketed `ToModel`
-instance that connects this model representation to the trainer. The printed `.{u}` is a universe
-parameter describing how general `Model`'s type may be.
+Start with the explicit argument `(model : Model)` and the result `Trainer σ τ config.target`. Lean
+infers the curly-braced arguments (including the shapes) and searches for the square-bracketed
+`ToModel` instance that connects this model representation to the trainer. The printed `.{u}` is a
+universe parameter describing how general `Model`'s type may be.
 
-The last argument has a default: `:= { }` fills the configuration with its default field values. So
-`Trainer.create model` is a complete call, with an objective and runtime settings even though we
-haven't written them out.
+The last argument has a default: `:= { objective := autograd.Model.Loss.mse }` fills the
+configuration with its default field values. Lean prints the objective, mean squared error, because
+a tactic supplies that default rather than a stored value. So `Trainer.create model` is a complete
+call, with an objective and runtime settings even though we haven't written them out. The result's
+last index, `config.target`, is what that objective compares the output with: a tensor of the
+output's shape unless the configuration names class indices.
 
 # Definitions
 
@@ -391,7 +395,7 @@ def origin : Tensor Float [2] := [0.0, 0.0]
 
 #eval Tensor.sum point
 #eval Tensor.mean point [⟨0, by decide⟩] false
-#eval Tensor.meanSquaredError point origin
+#eval Tensor.mseLoss point origin
 ```
 
 ```leanOutput langReductions
@@ -429,16 +433,16 @@ def rightMatrix : Tensor Float [3, 2] :=
 [[4.000000, 5.000000], [10.000000, 11.000000]]
 ```
 
-Matrix times vector and vector times matrix are separate operations, not one overloaded product
-with a promotion rule:
+Matrix times vector and vector times matrix are the same `Tensor.matmul`, whose layout is read
+off the two shapes:
 
 ```lean (name := langMatvec)
 -- Ones expose row sums on the right and column sums on the
 -- left.
 def ones : Tensor Float [3] := [1.0, 1.0, 1.0]
 
-#eval Tensor.matvec left ones
-#eval Tensor.vecmat ([1.0, 1.0] : Tensor Float [2]) left
+#eval Tensor.matmul left ones
+#eval Tensor.matmul ([1.0, 1.0] : Tensor Float [2]) left
 ```
 
 ```leanOutput langMatvec
@@ -450,9 +454,9 @@ def ones : Tensor Float [3] := [1.0, 1.0, 1.0]
 ```
 
 In PyTorch, `a @ b` covers vector times vector, matrix times vector, matrix times matrix, and
-batched products (it selects the operation from the ranks). TorchLean uses separate names with
-checked rank contracts, so `matvec` states the intended operation at the call site. Dependent
-typing also permits overloaded operations when their promotion rules are specified.
+batched products, and it selects the operation from the ranks when it runs. `Tensor.matmul` covers
+the same cases, but Lean finds the layout (`Shape.MatmulLayout`) from the shapes when it
+elaborates the call, so shapes with no layout, such as unequal inner extents, are a type error.
 
 ReLU preserves the shape, while `reshape` changes its axes without changing the element count:
 
@@ -549,7 +553,7 @@ torch.Size([2, 3])
   * `a @ b`
 *
   * matrix times vector
-  * `Tensor.matvec a v`
+  * `Tensor.matmul a v`
   * `a @ v`
 *
   * sum, mean
@@ -576,13 +580,13 @@ A coordinate into a shape has its own type, `Shape.Coord`, built from the shape:
 ```lean (name := langCoord)
 -- A complete coordinate reaches one scalar, with one
 -- bounded index per axis.
-#check (Tensor.at point)
-#eval Tensor.at point (0, ())
-#eval Tensor.at left (1, (2, ()))
+#check (point : Shape.Coord [2] → Float)
+#eval point (0, ())
+#eval left (1, (2, ()))
 ```
 
 ```leanOutput langCoord
-point.at : Shape.Coord [2] → Float
+point.get : Shape.Coord [2] → Float
 ```
 
 ```leanOutput langCoord
@@ -614,7 +618,7 @@ A numeral at a `Fin` type requires care, however:
 ```lean (name := langWrap)
 -- A numeral in Fin 2 wraps modulo two, so this is not a
 -- checked dynamic lookup of index five.
-#eval Tensor.at point (5, ())
+#eval point (5, ())
 ```
 
 ```leanOutput langWrap
@@ -633,8 +637,8 @@ checked accessor preserves an out-of-range result as a failure:
 ```lean (name := langAtQuestion)
 -- Dynamic Nat coordinates either find an entry or return
 -- none.
-#eval Tensor.at? left #[1, 2]
-#eval Tensor.at? left #[5, 0]
+#eval Tensor.get? left [1, 2]
+#eval Tensor.get? left [5, 0]
 ```
 
 ```leanOutput langAtQuestion
@@ -645,7 +649,7 @@ some 6.000000
 none
 ```
 
-The first array names a valid row and column and returns `some 6`. Row five in the second array
+The first list names a valid row and column and returns `some 6`. Row five in the second list
 exceeds the matrix's two rows, so it returns `none`. Use this interface for coordinates read from
 a file or supplied by a user when an out-of-range coordinate should fail.
 
@@ -832,8 +836,8 @@ We configure a trainer with the same record syntax:
 ```
 
 Lean recovers this literal's type from the expected type at the call site. The same expected type
-lets `.mse` name the loss: Lean looks `mse` up in `Trainer.Objective`, the type of the `objective`
-field, just as `.cuda` names `Backend.Device.cuda` where a device is expected.
+lets `.mse` name the loss: Lean looks `mse` up in `autograd.Model.Loss`, the type of the
+`objective` field, just as `.cuda` names `Backend.Device.cuda` where a device is expected.
 
 # Inductive Types
 
@@ -1010,13 +1014,13 @@ The following theorem connects a public operation to its specification:
 -- count.
 example (finite : Context.isFinite (Tensor.sum
       ((point - origin) * (point - origin))) = true) :
-    Tensor.meanSquaredError point origin =
+    Tensor.mseLoss point origin =
       Tensor.sum ((point - origin) * (point - origin)) /
         (Tensor.meanDenominator [2] : Float) :=
-  Tensor.meanSquaredError_of_isFinite point origin finite
+  Tensor.mseLoss_of_isFinite point origin finite
 ```
 
-`Tensor.meanSquaredError_of_isFinite` reads the ordinary branch of the definition: a finite sum of
+`Tensor.mseLoss_of_isFinite` reads the ordinary branch of the definition: a finite sum of
 the squared differences is divided once by the element count. The equality follows from the
 definition (without a tolerance or a numerical evaluation), so the program and the proof use the
 same definition. A sum that overflows while every difference is finite takes the other branch,
@@ -1092,7 +1096,7 @@ def unsharedUpdates (steps : Nat) : IO Float := do
     Tensor.full [65536] 0.0
   for i in [0:steps] do
     t := t.set (0, ()) (Float.ofNat i)
-  pure (Tensor.at t (0, ()))
+  pure (t (0, ()))
 
 def sharedUpdates (steps : Nat) : IO Float := do
   let original : Tensor Float [65536] :=
@@ -1100,7 +1104,7 @@ def sharedUpdates (steps : Nat) : IO Float := do
   let mut last := 0.0
   for i in [0:steps] do
     let next := original.set (0, ()) (Float.ofNat i)
-    last := Tensor.at next (0, ())
+    last := next (0, ())
   pure last
 ```
 
@@ -1189,8 +1193,9 @@ interface), and compose the pieces one at a time.
 
 Sources:
 
-- {src "TorchLean/Tensor/Operations.lean"}[TorchLean/Tensor/Operations.lean] for the elementwise,
-  matrix, and indexing operations used here
+- {src "TorchLean/Tensor/Operations.lean"}[TorchLean/Tensor/Operations.lean] for the elementwise
+  and matrix operations used here, and
+  {src "TorchLean/Tensor/Datatype.lean"}[TorchLean/Tensor/Datatype.lean] for `get?`
 - {src "TorchLean/Tensor/Reduce.lean"}[TorchLean/Tensor/Reduce.lean] for `sum`, `mean`, and the mean
   squared error
 - {src "TorchLean/Tensor/Shape.lean"}[TorchLean/Tensor/Shape.lean] for shapes and coordinates

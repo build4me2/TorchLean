@@ -6,7 +6,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -41,7 +40,7 @@ import TorchLeanExamples.BugZoo.ConstantSlice
 import TorchLeanExamples.BugZoo.KVCache
 import TorchLeanExamples.BugZoo.RoPEPosition
 import TorchLeanExamples.BugZoo.Tokenizer
-import TorchLeanExamples.Verification.Geometry3D.Box3D
+import TorchLean.Verify.Camera
 import TorchLean.NN.Attention.CausalMask
 import TorchLean.NN.Softmax.Correctness
 import TorchLean.NN.Loss.Cosine
@@ -54,7 +53,7 @@ import TorchLean.Verify.Trainer
 open Verso.Genre Manual
 open Verso.Genre.Manual.InlineLean
 open TorchLean
-open Examples.BugZoo
+open TorchLeanExamples.BugZoo
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 open FloatLib.Numerics (MathFunctions)
 
@@ -108,7 +107,7 @@ that every external framework implementation satisfies those contracts.
 
 The examples on this page import each non-attention entry individually. The attention entry also
 states $`\exp(-\infty)=0` in `EReal`; the calculation here uses the real-valued hard-mask theorem,
-through {lean}`Softmax.hardMasked_causalMask_eq_zero`, which needs no
+through {lean}`Softmax.innermost_causalMask_eq_zero`, which needs no
 extended reals.
 
 For a more interactive pass, create `BugZooAudit.lean`:
@@ -119,9 +118,9 @@ For a more interactive pass, create `BugZooAudit.lean`:
 import TorchLeanExamples.BugZoo.AttentionMask
 import TorchLeanExamples.BugZoo.Broadcasting
 
-#check TorchLean.Examples.BugZoo.AttentionMask.exp_logit_false
+#check TorchLeanExamples.BugZoo.AttentionMask.exp_logit_false
 #check TorchLean.Tensor.repeatLeading
-#check TorchLean.Examples.BugZoo.Broadcasting.broadcast_first
+#check TorchLeanExamples.BugZoo.Broadcasting.broadcast_first
 ```
 
 Open the file in the Lean Infoview. Its shape declarations expose the singleton batch insertion and
@@ -304,9 +303,9 @@ Distillation has a different cancellation problem: subtracting independently rou
 teacher probabilities can erase a small gradient. `TorchLean.Loss.distill` accepts their logits,
 holds the teacher fixed, and computes the student gradient from logit differences. Its shared
 specification supports configurable scalar precision, while the native CUDA tape uses binary32 or
-binary64. For nonempty class vectors, `Tensor.hasFDerivAt_distillLoss` is the real
-derivative theorem. It doesn't assert a rounding-error bound for every format or verify ATen's
-execution.
+binary64. At every shape, class axis and reduction, `Op.distillLoss_backward_eq_adjoint` is the
+real derivative theorem: the stored student gradient is the adjoint of the loss's derivative. It
+doesn't assert a rounding-error bound for every format or verify ATen's execution.
 
 These numerical issues and the logit-difference formulation are discussed in
 [A Fix for Softmax and Cross-Entropy](https://arxiv.org/abs/2610.31642).
@@ -359,16 +358,17 @@ probability inputs.
 
 For probability-based binary cross-entropy, even a nonzero input can lose its loss before the
 logarithm. With target zero, the term is $`-\log(1-p)`: a sufficiently small positive $`p` leaves
-`1 - p` rounded to one. `BinaryCrossEntropy.term` uses `log1p (-p)` inside the clipping interval to
+`1 - p` rounded to one. `Loss.BinaryCrossEntropy.term` uses `log1p (-p)` inside the
+    clipping interval to
 retain that term. The upper clamp has the same problem in the other term. A certain prediction is
 clamped to `1 - epsilon`, whose loss $`-\log(1-\epsilon)` is about epsilon, and rounding
 `1 - epsilon` first loses it: in bfloat16 at the default epsilon, and in binary32 at
-`epsilon = 1e-8`, the loss comes out zero. Both `BinaryCrossEntropy.term` and
+`epsilon = 1e-8`, the loss comes out zero. Both `Loss.BinaryCrossEntropy.term` and
 `crossEntropy (.probabilities epsilon)` take that logarithm as `log1p (-epsilon)`, and the binary
 loss keeps epsilon as the complementary probability. The clipping thresholds, the real loss and the
 selected gradients are unchanged, but epsilon must still be positive and suitable for the chosen
-format. `TorchLean.Examples.Clamp` checks the standard and the stable losses
-in bfloat16, binary32 and binary64 with the kernel.
+format. `TorchLeanExamples.DeepDives.Floats.RoundingBugs.Clamp` checks the standard and the
+stable losses in bfloat16, binary32 and binary64 with the kernel.
 
 The logits below make two of the three probabilities underflow in binary64. Direct log-softmax
 retains finite log-probabilities:
@@ -422,11 +422,11 @@ loss while discarding a valid derivative with respect to that target weight. We 
 pullbacks:
 
 ```lean
-open CrossEntropy in
+open TorchLean.Loss.CrossEntropy in
 #check logits_eq_dot
-open CrossEntropy in
+open TorchLean.Loss.CrossEntropy in
 #check hasFDerivAt_logits
-open CrossEntropy in
+open TorchLean.Loss.CrossEntropy in
 #check hasFDerivAt_target
 ```
 
@@ -467,15 +467,16 @@ still clips the norm instead of adding to its square. When both norms are positi
 floors, for any epsilon including zero, the loss is then half the squared distance between the two
 unit vectors. That equals one minus their dot product, but for nearly aligned vectors subtracting
 the dot product from one cancels, and the loss can round to zero.
-`TorchLean.Examples.Cancellation` and `CosineGuard` check both formulas with
-the kernel (the second at `epsilon = 0`).
+`TorchLeanExamples.DeepDives.Floats.RoundingBugs.Cancellation` and `CosineGuard` check both
+formulas with the kernel (the second at `epsilon = 0`).
 
 ```lean (name := bzCosine)
 def bzLargeVector : Tensor Float32 [2] := [3e20, 4e20]
 
 #eval (Tensor.cosineLoss bzLargeVector
   (Tensor.from (#[1, 0] : Array Float32))
-  [⟨0, by decide⟩] false Context.defaultEpsilon ()).toFloat
+  [⟨0, by decide⟩] false
+  Algebraic.defaultEpsilon ()).toFloat
 ```
 ```leanOutput bzCosine (whitespace := lax)
 0.400000
@@ -489,7 +490,7 @@ identities cover any tensor shape and preserve the clipped branch, including at 
 ```lean
 open Tensor in
 #check cosineLoss_eq
-open CosineLoss in
+open TorchLean.Loss.Cosine in
 #check fiberLossDeriv_eq
 ```
 
@@ -518,8 +519,8 @@ of $`2^{68}` and set both decay coefficients to $`1-2^{-10}`:
   let g : Float32 := Rat.cast (2^68 : Rat)
   let gradients := Tensor.full [1] g
   let beta : Float32 := Rat.cast (1023/1024 : Rat)
-  let state := Adam.init 1 beta beta 1 parameters
-  let next := Adam.update state parameters gradients
+  let state := optim.Adam.init 1 beta beta 1 parameters
+  let next := optim.Adam.update state parameters gradients
   return (next.parameters.getScalar ⟨0, by decide⟩).toFloat
 ```
 ```leanOutput bzAdamRange (whitespace := lax)
@@ -669,7 +670,7 @@ empty active set:
 ```lean (name := bzMaskedMean)
 -- Evaluate the chosen denominator policy when both the
 -- total and count are zero.
-#eval IgnoredLabel.safeMaskedMean 0.0 0.0
+#eval IgnoredLabel.mean 0.0 0.0
 ```
 ```leanOutput bzMaskedMean (whitespace := lax)
 0.000000
@@ -678,7 +679,7 @@ empty active set:
 Returning zero for a fully ignored batch is a modeling choice. A training loop could instead skip
 the step, preserve a running average, or report an error. Adding epsilon also changes nonempty
 means: with one active label, the real-valued result is scaled by $`1/(1+\varepsilon)`.
-`Context.defaultEpsilon` at `Float` is $`10^{-6}`.
+`Algebraic.defaultEpsilon` at `Float` is $`10^{-6}`.
 
 The two contribution outputs distinguish exclusion from a small numerical weight. An ignored label
 follows a branch that returns zero, while an active label retains its loss. The later reduction
@@ -744,7 +745,7 @@ open AutogradDomain in
     (mask numerator denominator : Tensor α s),
   maskAfterSafeDiv mask numerator denominator =
     mask * Tensor.zipWith
-        (fun a b => a / (b + Context.defaultEpsilon)) numerator
+        (fun a b => a / (b + Algebraic.defaultEpsilon)) numerator
         denominator
 ```
 
@@ -797,8 +798,8 @@ weights:
 def bzScores : Tensor Float [3, 3] :=
   [[0.0, 1.0, 2.0], [0.0, 1.0, 2.0], [0.0, 1.0, 2.0]]
 
-#eval Softmax.hardMasked bzScores
-  (Attention.causalMask 3)
+#eval Softmax.innermost bzScores
+  (some (Attention.causalMask 3))
 ```
 ```leanOutput bzMaskedSoftmax (whitespace := lax)
 [[1.000000, 0.000000, 0.000000],
@@ -813,19 +814,19 @@ hard-mask contract assigns blocked positions a zero weight, including fully bloc
 composition over CUDA primitives preserves that choice in both forward evaluation and its local
 VJP.
 
-The checked claim quantifies over every strict-future position, at every sequence length:
+The checked claim quantifies over every key past the diagonal, at every number of queries and keys:
 
 ```lean (name := bzCausalThm)
 -- The theorem quantifies over all sequence lengths and
 -- strict-future coordinates.
 open Softmax in
-#check @hardMasked_causalMask_eq_zero
+#check @innermost_causalMask_eq_zero
 ```
 ```leanOutput bzCausalThm (whitespace := lax)
-@hardMasked_causalMask_eq_zero :
-  ∀ {n : ℕ} (scores : Tensor ℝ [n, n]) (i j : Fin n),
-  ↑i < ↑j →
-  (hardMasked scores (Attention.causalMask n)).get2 i j = 0
+@innermost_causalMask_eq_zero :
+  ∀ {nQ nK diagonal : ℕ} (scores : Tensor ℝ [nQ, nK]) (i : Fin nQ) (j : Fin nK),
+  ↑i + diagonal < ↑j →
+  (innermost scores (some (Attention.causalMask nQ nK diagonal))).get2 i j = 0
 ```
 
 This theorem rules out direct attention to a strict-future value. Causality of a complete model
@@ -886,23 +887,29 @@ Backward mode has the same boundary: the product $`dO\,V^\top` can overflow befo
 pullback cancels it. A fully blocked row should have zero gradient, and a singleton softmax should
 have zero score tangent. Our fused reference pullback retains the original contractions instead of
 trying to recover them from an already infinite intermediate tensor. That repair reuses the scalar
-coefficient interface, including configured binary precisions and nested duals. Biased and dropout
-attention apply `Op.attentionFromScores` with a multiplier to keep that boundary intact on the
-ordinary tape. Its multiplier can carry gradients too, while a sampled dropout mask follows the
-usual stop-gradient convention. Both the JVP and VJP retain the original contraction terms, so
+coefficient interface, including configured binary precisions and nested duals. Biased attention
+applies `Op.attentionFromScores` with a multiplier of ones to keep that boundary intact on the
+ordinary tape, and the multiplier can carry gradients too. Probability dropout at a nonzero rate in
+training (`nn.functional.attentionFromScores`) applies `Op.dropout` to the probabilities
+themselves, so a kept probability is divided by `1 - p` with one rounding and `p = 1` gives zero
+even for NaN probabilities; its value product is an ordinary `matmul`, whose pullback does not
+retain the original contraction, a fully blocked row passes it no cotangent (the row is selected
+against a detached copy), and the sampled mask follows the usual stop-gradient convention. Both
+the JVP and VJP of `Op.attentionFromScores` retain the original contraction terms, so
 recovery can also handle cancellation between large tangent terms or a tiny intermediate amplified
 later. The real-valued proofs in
-{src "TorchLean/NN/Attention/HardMask/FDeriv.lean"}[`HardMaskedAttention`]
-differentiate this forward function and show that its JVP and backward rule are adjoint for a fixed
-optional mask, including fully blocked rows.
-{src "TorchLean/NN/Attention/Adjoint.lean"}[`Attention`] proves the same pairing for
-`Tensor.attentionJVP` and `Tensor.attentionBackward` in the query, key, value and multiplier
-tangents together, over any leading batch axes. On the GPU, the native backward checks the
-contraction and centered pullback, and when recovery is needed it can bring the original finite
-coefficients to CPU and return the recovered gradient to GPU. This includes the native attention
-adapter, but it doesn't prove the ATen kernels or a numerical error bound for every native
-execution. Fully blocked rows discard their incoming cotangent, and the reference rule checks all
-scalar metadata before treating a weight row as zero.
+{src "TorchLean/NN/Attention/HardMask/FDeriv.lean"}[`HardMaskedAttention`] show that the JVP and
+backward rule of this forward function are adjoint for a fixed optional mask, including fully
+blocked rows, and {src "TorchLean/NN/Op/Attention.lean"}[the attention certificates] differentiate
+it. {src "TorchLean/NN/Attention/Adjoint.lean"}[`Attention`] proves the
+same pairing for `Tensor.scaledDotProductAttentionJVP` and
+`Tensor.scaledDotProductAttentionBackward` in the query, key, value and multiplier tangents
+together, over any leading batch axes. On the GPU, the native backward checks the contraction and
+centered pullback, and when recovery is needed it can bring the original finite coefficients to CPU
+and return the recovered gradient to GPU. This includes the native attention adapter, but it doesn't
+prove the ATen kernels or a numerical error bound for every native execution. Fully blocked rows
+discard their incoming cotangent, and the reference rule checks all scalar metadata before treating
+a weight row as zero.
 
 ## Compiler Boundary
 
@@ -1075,8 +1082,8 @@ overflows even though its normalized entries are ordinary numbers. RMSNorm and r
 normalization scale the input before squaring and divide epsilon by the same scale twice. Scaling
 only the input would change the model's epsilon. We detach the scale because it cancels from the
 real function, and the tape records the remaining operations as usual.
-`Tensor.normalizeL2_eq` checks that real identity, including the mean-square variant, for
-positive epsilon, but it isn't a floating-point error bound.
+`Tensor.normalizeL2_eq` checks that real identity, including the mean-square variant, at every
+epsilon, but it isn't a floating-point error bound.
 
 Safe norm scaling is established numerical analysis, not a new failure mechanism. See [Algorithm
 978](https://doi.org/10.1145/3061665) and [PyTorch's
@@ -1130,7 +1137,7 @@ rounding to argue about):
 ```lean (name := bzEpsThm)
 -- On constant inputs batch normalization is the scalar
 -- formula with epsilon inside the guarded square root.
-open Examples.BugZoo.BatchNorm in
+open TorchLeanExamples.BugZoo.BatchNorm in
 #check @normalize_scalar
 ```
 ```leanOutput bzEpsThm (whitespace := lax)
@@ -1149,23 +1156,24 @@ The formula takes the square root of the running variance plus epsilon as it sta
 does. Over the reals that root is zero below zero, and in IEEE formats it is NaN there.
 
 BatchNorm inference also depends on its running statistics, and passing them as arguments lets the
-reference theorem fix that state and show that inference is affine in the input:
+reference theorem fix that state and show that inference is affine in the input, along any channel
+axis:
 
 ```lean (name := bzAffine)
 -- The scale and bias are chosen before the input is
 -- quantified.
-open RunningStats in
+open TorchLeanExamples.BugZoo.BatchNorm RunningStats in
 #check @batchNorm_affine
 ```
 ```leanOutput bzAffine (whitespace := lax)
 @batchNorm_affine :
-  ∀ {channels : ℕ} {sSpatial : Shape}
-    (stats : RunningStats channels)
-    (gamma beta : Tensor ℝ [channels])
+  ∀ {s : Shape} (dim : Fin s.rank)
+    (stats : RunningStats (s.extent dim))
+    (gamma beta : Tensor ℝ [s.extent dim])
     (epsilon : optParam ℝ normalizationEpsilon),
   ∃ scale bias,
-    ∀ (x : Tensor ℝ (Shape.dim channels sSpatial)),
-      x.batchNorm ⟨0, ⋯⟩ gamma beta
+    ∀ (x : Tensor ℝ s),
+      x.batchNorm dim gamma beta
           (BatchNorm.Stats.running stats.mean stats.variance) epsilon =
         x * scale + bias
 ```
@@ -1207,7 +1215,7 @@ general: it's the upstream cotangent. The catalog evaluates that at a deliberate
 ```lean (name := bzLnDw)
 -- The scale gradient multiplies the zero centered
 -- activation.
-#eval LayerNormAxis.backward.scaleGradient[0]
+#eval LayerNormAxis.backward.scale[0]
 ```
 ```leanOutput bzLnDw (whitespace := lax)
 0.000000
@@ -1217,7 +1225,7 @@ general: it's the upstream cotangent. The catalog evaluates that at a deliberate
 -- The input gradient cancels when the normalization axis
 -- has one feature.
 #eval
-  let dx := LayerNormAxis.backward.inputGradient
+  let dx := LayerNormAxis.backward.input
   dx[((0 : Fin 1), (0 : Fin 1))]
 ```
 ```leanOutput bzLnDx (whitespace := lax)
@@ -1235,12 +1243,10 @@ open LayerNormAxis in
 ```
 ```leanOutput bzLnThm (whitespace := lax)
 @scaleGrad_eq_zero :
-  ∀ {seqLen : ℕ} (hseq : 0 < seqLen)
-    (x : Tensor ℝ [seqLen, 1]) (gamma : Tensor ℝ [1])
-    (dy : Tensor ℝ [seqLen, 1]) (epsilon : ℝ),
-  (LayerNorm.backward hseq Nat.one_pos x gamma dy
-        epsilon).scaleGradient =
-    0
+  ∀ {seqLen : ℕ} (x : Tensor ℝ [seqLen, 1])
+    (gamma : Tensor ℝ [1]) (dy : Tensor ℝ [seqLen, 1])
+    (epsilon : ℝ),
+  (LayerNorm.backward x gamma dy epsilon).scale = 0
 ```
 
 We keep the forward value, scale gradient, and input gradient in three separate Lean outputs so
@@ -1274,7 +1280,7 @@ open ConstantSlice in
     (gamma : Tensor ℝ [s.extent dim]) (dy : Tensor ℝ s),
   (BatchNorm.runningBackward (Tensor.full s x) dim gamma
         (Tensor.full [s.extent dim] x) (Tensor.full [s.extent dim] 0)
-        epsilon dy).scaleGradient =
+        epsilon dy).scale =
     0
 ```
 
@@ -1391,11 +1397,11 @@ open KVCache in
   (cache.append newKey newValue).keys[seqLen] = newKey
 ```
 
-This theorem covers the newly written slot. `appendToken_past` covers the earlier slots: below
-`seqLen`, the appended sequence reads as the cached one, and `append` appends both keys and values
-with `appendToken`. The final-slot theorem uses the right-part indexing lemma of the concatenation,
-`Tensor.unstack_concat_right`, and `appendToken_past` uses the left-part one,
-`Tensor.unstack_concat_left`.
+This theorem covers the newly written slot. `append_past` covers the earlier slots: below
+`seqLen`, the appended keys and values read as the cached ones. `append` appends both with the
+library's one-entry append `Tensor.snoc`, and the two theorems are instances of its lemmas
+`Tensor.unstack_snoc_last` and `Tensor.unstack_snoc_castSucc`. The RoPE schedule below appends
+with `Tensor.snoc` too.
 
 This example has two axes with separate roles: sequence length counts stored token positions and
 head dimension counts coordinates of each key or value. The general cache accepts any token shape,
@@ -1516,9 +1522,8 @@ meanings and special-token conventions.
 The camera divides by depth to get image coordinates. A point at zero depth gives
 us a quick example of why the check has to say when that division is valid.
 
-{src "TorchLeanExamples/Verification/Geometry3D/Box3D.lean"}[TorchLean.Examples.Geometry3D
-source] checks a camera projection. Vision and robotics pipelines use a camera matrix to project 3D
-points to image coordinates:
+{src "TorchLean/Verify/Camera.lean"}[TorchLean.Camera source] checks a camera projection. Vision and
+robotics pipelines use a camera matrix to project 3D points to image coordinates:
 
 $$`(u,v)=\left(\frac{x}{z},\frac{y}{z}\right)`
 
@@ -1530,9 +1535,9 @@ The camera certificate check is decidable. The example camera has focal length 1
 principal point at the image centre:
 
 ```lean (name := bzCam)
-open Examples.Geometry3D in
+open Camera in
 /-- A pinhole camera, focal length 100, centre at 50. -/
-def bzCamera : CameraP ℚ :=
+def bzCamera : CameraMatrix ℚ :=
   [[100, 0, 50, 0], [0, 100, 50, 0], [0, 0, 1, 0]]
 
 /-- Eight cube corners, four to six units away. -/
@@ -1551,14 +1556,14 @@ The far face has depth 6 and projects to $`50\pm 100/6`, inside that range. So t
 box is $`[25,25,75,75]`. Using rationals keeps these calculations exact:
 
 ```lean (name := bzCert)
-open Examples.Geometry3D in
+open Camera in
 /-- A detector box that does enclose the projection. -/
 def bzCert : BoxCameraCert ℚ :=
   { width := 100, height := 100, tol := 0
     camera := bzCamera, corners := bzCorners
     bbox := [25, 25, 75, 75] }
 
-#eval Examples.Geometry3D.checkCert bzCert
+#eval Camera.checkCert bzCert
 ```
 ```leanOutput bzCert (whitespace := lax)
 true
@@ -1568,28 +1573,28 @@ Shrinking the claimed box by five pixels on each side excludes the projected nea
 so the same checker rejects it:
 
 ```lean (name := bzCertTight)
-open Examples.Geometry3D in
+open Camera in
 /-- The same scene, with a box five pixels too tight. -/
 def bzCertTight : BoxCameraCert ℚ :=
   { bzCert with bbox := [30, 30, 70, 70] }
 
-#eval Examples.Geometry3D.checkCert bzCertTight
+#eval Camera.checkCert bzCertTight
 ```
 ```leanOutput bzCertTight (whitespace := lax)
 false
 ```
 
 Changing only the claimed box tests the enclosure condition while keeping the camera and corners
-fixed. The pair doesn't independently test every conjunct: `checkCert` also checks positive image
-size, box ordering, that the box lies in the image, positive depths, and that the projection lies
-in the image.
+fixed. The pair doesn't independently test every conjunct: `checkCert` decides all of
+`BoxCameraCert.Valid`, which also asks for positive image size, box ordering, that the box lies in
+the image, positive depths, and that the projection lies in the image.
 
 The soundness theorem connects acceptance to the geometric predicate:
 
 ```lean (name := bzGeoThm)
 -- Connect Boolean certificate acceptance to all fields of
 -- the geometric predicate.
-open Examples.Geometry3D in
+open Camera in
 #check @checkCert_sound
 ```
 ```leanOutput bzGeoThm (whitespace := lax)
@@ -1601,7 +1606,7 @@ open Examples.Geometry3D in
     [inst_9 : DecidableRel fun x1 x2 => x1 ≤ x2]
     [inst_10 : DecidableRel fun x1 x2 => x1 < x2]
     {cert : BoxCameraCert α},
-  checkCert cert = true → Verified cert
+  checkCert cert = true → cert.Valid
 ```
 
 The typeclasses provide the storage of tensor entries, arithmetic operations and decidable
@@ -1654,12 +1659,13 @@ guarantee requires connecting that runtime to the reference object and the theor
 
 Remaining obligations and scope distinctions:
 
-- The KV cache theorems cover one append: the final slot (`appendToken_last`) and every earlier slot
-  (`appendToken_past`). Agreement of cached decoding with full-sequence attention is not proved.
+- The KV cache theorems cover one append: the final slot (`append_last_key`, `append_last_value`)
+  and every earlier slot (`append_past`). Agreement of cached decoding with full-sequence attention
+  is not proved.
 - The attention entry also proves $`\exp(-\infty)=0` in `EReal`, using the pinned Mathlib
   extended-real exponential. The calculations here use the real-valued hard-mask theorem directly,
   while the maintained `TorchLeanExamples` build includes the extended-real entry.
-- The one-feature LayerNorm scale-gradient theorem concerns the `scaleGradient` of
+- The one-feature LayerNorm scale-gradient theorem concerns the `scale` field of
   `LayerNorm.backward`, and the constant-slice theorem concerns a scalar expression. They are
   separate propositions.
 - The masked-mean epsilon is a policy choice. With one active label it multiplies the real-valued
@@ -1669,6 +1675,6 @@ Remaining obligations and scope distinctions:
   covers all configured inputs through NaN canonicalization. Compiled CPU instructions, vectorized
   reductions, and CUDA kernels are separate boundaries with no theorem here.
 - The 3D projection check is exact at `ℚ`. At `Float` the same theorem still establishes
-  `Verified` for the float-valued predicate. Exact real containment needs the interval
+  `BoxCameraCert.Valid` for the float-valued predicate. Exact real containment needs the interval
   statement described above and an argument that the float executor's intervals enclose the
   projection.

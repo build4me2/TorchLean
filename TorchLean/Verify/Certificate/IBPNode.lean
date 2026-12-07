@@ -56,7 +56,7 @@ Trust boundary note:
   inward of Lean's by less than one binary32 ulp is read as Lean's value and accepted. The rounding
   is the decimal conversion of IEEE 754-2019 section 5.12, so an endpoint stands for a binary32
   value. Past the binary32 range, `1e39` is `+∞` as an upper endpoint and the largest finite value
-  as a lower one, as `TorchLean.Test.CertificatePreconditions.boundary` checks.
+  as a lower one, as `TorchLeanTest.Verification.CertificatePreconditions.boundary` checks.
 - Acceptance is not a safety verdict on the real graph. The trace is rounded outward in binary32,
   but `ExecFloat.Binary 8 23` holds infinities and NaN and has no `LawfulBoundOps` instance, so
   `TorchLean.CROWN.Op.Directed.encloses_of_run` does not apply to it, and no theorem connects an
@@ -114,7 +114,7 @@ def checkNode (G : IR.Graph)
             s!"  cert: {prettyFlatBox certBox}\n  lean: {prettyFlatBox leanBox}")
 
 /-- Whether every constant node of `G` has a payload constant readable at its port. -/
-def constsOk {α : Type} [Storage α] (G : IR.Graph) (P : IR.Payload α) : Bool :=
+def isConstantPayloadComplete {α : Type} [Storage α] (G : IR.Graph) (P : IR.Payload α) : Bool :=
   (List.range G.nodes.size).all fun id =>
     match G.nodes[id]? with
     | some (.const _) => (CROWN.Op.constValue? G P id).isSome
@@ -125,29 +125,27 @@ Check a per-node IBP certificate against Lean's interval rules on graph `G` with
 input box per graph input index in `inputs`.
 
 The report accepts the certificate iff `G` passes `Graph.check`, `inputs` passes
-`Op.validInputs`, every constant node has its payload constant, and every node's certificate entry
-passes `checkNode` against the trace recomputed from trusted inputs and constants. A rejected
-certificate's report has a line for each failing entry. Acceptance is containment of Lean's
-binary32 trace, with no theorem about the real graph.
+`BoundRun.isValidInputList`, every constant node has its payload constant, and every node's
+certificate entry passes `checkNode` against the trace recomputed from trusted inputs and constants.
+A rejected certificate's report has a line for each failing entry. Acceptance is containment of
+Lean's binary32 trace (`Claim.referenceReplay`), with no theorem about the real graph.
 -/
 def check (G : IR.Graph) (P : IR.Payload (ExecFloat.Binary 8 23))
     (inputs : List (FlatBox (ExecFloat.Binary 8 23))) (path : String) : IO Report := do
   if let .error e := G.check then
-    return { rejection := some s!"[IBPNode] graph rejected: {e}" }
-  unless CROWN.Op.validInputs G inputs do
+    return .rejected s!"[IBPNode] graph rejected: {e}" #[]
+  unless CROWN.BoundRun.isValidInputList G inputs do
     let reason := "[IBPNode] an input box is missing, has the wrong size or has unordered bounds"
-    return { rejection := some reason }
-  unless constsOk G P do
+    return .rejected reason #[]
+  unless isConstantPayloadComplete G P do
     let reason := "[IBPNode] a constant node has no payload constant at its port"
-    return { rejection := some reason }
+    return .rejected reason #[]
   let cert ← read G path
   let authoritative := CROWN.Op.runIBP G P (CROWN.Op.inputSeeds G inputs)
   let failures := (Array.range G.nodes.size).filterMap (checkNode G authoritative cert)
   if failures.isEmpty then
     let line := "[IBPNode] every artifact interval encloses the authoritative Lean trace."
-    return { lines := #[line] }
-  return {
-    lines := failures
-    rejection := some s!"[IBPNode] {failures.size} of {G.nodes.size} node entries fail" }
+    return .accepted .referenceReplay #[line]
+  return .rejected s!"[IBPNode] {failures.size} of {G.nodes.size} node entries fail" failures
 
 end TorchLean.Certificate.IBPNode

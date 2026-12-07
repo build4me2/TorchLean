@@ -2,12 +2,18 @@
 title: Text Models Walkthrough
 ---
 
-Start with a text file. We'll cut it into windows, turn each window into a next-token
-prediction problem, and train a small transformer in Lean. Then we'll save its weights
-and sample text from a prompt. A second run swaps the attention block for a Mamba block.
+In this walkthrough, we'll train a small GPT-style transformer and a Mamba model on text.
+We'll start with a text file, turn it into next-token prediction samples, and pass those samples
+to TorchLean's trainer. With the GPT example, we'll also save a checkpoint, reload it, and
+generate text from a prompt.
 
-Run the shell commands from the repository root. For the examples that use CUDA, follow
-the [installation guide]({{ '/installation/#nvidia-cuda' | relative_url }}) first.
+Run the shell commands from the repository root. Since the CUDA examples need a compatible LibTorch
+SDK and GPU, follow the [installation guide]({{ '/installation/#nvidia-cuda' | relative_url }})
+first. On an AMD GPU, swap `-Kcuda=true` for `-Krocm=true` and use a ROCm build of torch
+([AMD ROCm]({{ '/installation/#amd-rocm' | relative_url }})). We keep `--device cuda` there too,
+since ROCm's torch shows the GPU as a `cuda` device. One small catch: on AMD we use ROCm's
+cross-entropy kernel, and on an MI355X it returned zero for a loss that TorchLean computes as the
+least positive subnormal, so a training loss can differ in that tail.
 
 ## Load the text
 
@@ -32,7 +38,7 @@ Our runnable GPT example uses all 256 byte ids, so training and generation share
 vocabulary, and the byte tokenizer can decode generated ids without a lossy modulo mapping. The
 model width and context length keep the example small.
 
-The `text_gpt2` command can also use GPT-2 BPE files. Supply a matching `vocab.json` and
+The `text_gpt2` command uses GPT-2 BPE files instead. Supply a matching `vocab.json` and
 `merges.txt` under `data/real/gpt2/` (the dataset downloader doesn't install tokenizer files). Here
 we reuse the Tiny Shakespeare corpus downloaded above:
 
@@ -58,7 +64,7 @@ For GPT-2, the sample is a one-hot matrix for causal language modeling, and the 
 the same shape, one row of vocabulary logits per token position:
 
 ```lean
-abbrev input : Shape :=
+abbrev windowShape : Shape :=
   [batchSize, contextLength, vocabularySize]
 ```
 
@@ -70,7 +76,7 @@ We construct a sample with:
 
 ```lean
 def batchSampleFromTokenIds (idsByBatch : Tensor Nat [batchSize, contextLength + 1]) :
-    Sample.Supervised Float input input :=
+    Sample.Supervised Float windowShape windowShape :=
   Data.CausalLM.oneHotSample (α := Float) [batchSize] contextLength vocabularySize
     (idsByBatch.map byteIndex)
 ```
@@ -90,7 +96,7 @@ the GPT-style architecture, not pretrained GPT-2 weights.
 We can build the transformer with this Lean definition:
 
 ```lean
-def model : nn.Builder (nn.Sequential input input) :=
+def model : nn.Builder (nn.Sequential windowShape windowShape) :=
   nn.CausalTransformer.oneHot
     { sequenceLength := contextLength
       vocabularySize := vocabularySize
@@ -112,7 +118,7 @@ the constants and options declared in the linked example source):
 let trainer := Trainer.create model <|
   { runtime with
       optimizer := optim.adam { lr := options.training.lr }
-      objective := oneHotCrossEntropy 2 }
+      objective := .crossEntropy 2 }
 let trained ← trainer.train
   (Data.fromStream samples)
   { steps := options.training.steps
@@ -126,15 +132,15 @@ trained.printSummary
 Starting from the parsed `--device` and `--seed` flags, the record update adds the optimizer and
 the loss. `TrainOptions.steps` is required, `samplesPerStep` is the number of dataset items
 whose gradients are averaged before one update, and `cudaMemorySampleEvery` is the number of steps
-between samples of the CUDA allocator. In the surrounding code, we build a bank of token
-windows from the corpus, report before/after predictions, save checkpoints when requested, and
+between samples of the CUDA allocator. In the surrounding code, we build a bank of token windows
+from the corpus, report before/after predictions, save checkpoints when requested, and
 sample text from the trained prediction closure.
 
 For generation, we pass the model's score callback to `Text.generate`, which keeps the context
-window, applies the repetition penalty, and appends the sampled tokens to the prompt. `Text.next`
-selects a single token using the same options. For lower-level experiments, `Text.greedy?`,
-`Text.topK`, and `Text.sample?` work on a tensor of scores (the `?` means selection can fail, for
-example if every allowed score is NaN).
+window, applies the repetition penalty, and appends the sampled tokens to the prompt.
+`Text.nextToken` selects a single token using the same options. For lower-level experiments,
+`Text.greedy?`, `Text.topk`, and `Text.sample?` work on a tensor of scores (the `?` means selection
+can fail, for example if every allowed score is NaN).
 
 Try the short CUDA run:
 
@@ -154,9 +160,16 @@ scripts/lake.sh -Kcuda=true exe torchlean gpt2 --device cuda --tiny-shakespeare 
 
 ## Saving and Reloading A Model
 
-Pass `--save-checkpoint` to save the state as JSON with the exact IEEE bit patterns.
-`gpt2_saved` loads those tensors, checks the file format and shapes, and samples
-without opening an optimizer. Use a checkpoint from the same architecture.
+Once we've trained the model, we can save its state for another run. TorchLean's checkpoint
+format stores the shape-indexed state in a binary file and preserves the exact IEEE-754 bit
+patterns.
+
+`gpt2_saved` loads a state pack, checks its checkpoint format and tensor shapes,
+and samples without opening an optimizer. Those checks do not establish architecture identity.
+
+With `--save-checkpoint`, the GPT-2 command writes a checkpoint, and the inference example reloads
+the same shape-indexed state before sampling. If the shape list doesn't match the model, loading
+fails before the weights are used.
 
 <a id="mamba"></a>
 
@@ -177,10 +190,10 @@ abbrev modelConfig : nn.Mamba.Config :=
   { vocabularySize := vocabularySize
     modelWidths := [modelWidth] }
 
-abbrev input : Shape := modelConfig.inputShape contextLength
-abbrev output : Shape := modelConfig.outputShape contextLength
+abbrev inputShape : Shape := modelConfig.inputShape contextLength
+abbrev outputShape : Shape := modelConfig.outputShape contextLength
 
-def model : nn.Builder (nn.Sequential input output) :=
+def model : nn.Builder (nn.Sequential inputShape outputShape) :=
   nn.Mamba.languageModel modelConfig contextLength
 ```
 
@@ -190,10 +203,10 @@ Then we pass it to the trainer:
 let trainer := Trainer.create model <|
   { runtime with
       optimizer := optim.adam { lr := options.training.lr }
-      objective := oneHotCrossEntropy 1 }
+      objective := .crossEntropy 1 }
 let trained ← trainer.train
   (Data.fromStream samples)
-  (options.training.trainOptions
+  (options.training.toTrainOptions
     (enableLog := false)
     (logTitle := "Mamba text training")
     (logNotes := #[Training.deviceNote runtime, s!"windows={options.windows}",

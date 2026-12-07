@@ -188,17 +188,17 @@ def ieee : Tensor (ExecFloat.Binary 8 23) [4] :=
 def indices : Tensor Nat [5] := [0, 1, 2, 3, 4]
 
 def grid : Tensor Nat [2, 3, 4] :=
-  Tensor.generate [2, 3, 4] fun c =>
-    c.getD 0 0 * 100 + c.getD 1 0 * 10 + c.getD 2 0
+  Tensor.ofCoordFn fun (i, j, k, _) =>
+    i.val * 100 + j.val * 10 + k.val
 
 def matrix : Tensor Int [2, 4] :=
-  Tensor.generate [2, 4] fun c =>
-    Int.ofNat (c.getD 0 0 * 10 + c.getD 1 0)
+  Tensor.ofCoordFn fun (i, j, _) =>
+    Int.ofNat (i.val * 10 + j.val)
 ```
 
-`Tensor.generate` passes the coordinate list to its callback. For shape `[2, 3, 4]`, the three
-lookups give the indices that `grid` encodes, and `matrix` uses the first two coordinates of its
-rank-two shape.
+`Tensor.ofCoordFn` passes the coordinate to its callback, one index of type `Fin n` per axis of
+length `n`. For shape `[2, 3, 4]` the pattern names the three indices that `grid` encodes, and
+`matrix` names the two of its rank-two shape.
 
 Those definitions are the widget inputs. In an editor, each `#tensor_view` line renders the value
 beside the cursor:
@@ -284,7 +284,8 @@ For the next graph, we can inspect three things separately:
    values are.
 
 Since the trace command calls the graph evaluator directly, its inputs are values at ports
-(`TorchLean.Op.Value`), each carrying its port and shape. Model code keeps accepting and returning
+(`TorchLean.ErasedValue`),
+    each carrying its port and shape. Model code keeps accepting and returning
 `Tensor α shape`.
 
 ```lean
@@ -298,7 +299,7 @@ def graph (op : TorchLean.Op [.value [2], .value [2]]
 
 -- The `.const` node reads an external payload rather than
 -- storing its value in the graph.
-def input : List (TorchLean.Op.Value Float) :=
+def input : List (TorchLean.ErasedValue Float) :=
   [⟨.value [2], ([0.60, -0.20] : Tensor Float [2])⟩]
 
 def payload : Payload Float :=
@@ -346,7 +347,7 @@ the complete graph through the same node semantics and prints every node's outpu
   match g.run payload input with
   | .ok outs =>
     for (vs, i) in outs.zipIdx do
-      match (vs : List (TorchLean.Op.Value Float)) with
+      match (vs : List (TorchLean.ErasedValue Float)) with
       | [⟨⟨.value, _⟩, v⟩] => IO.println s!"node {i}: {v}"
       | _ => pure ()
   | .error e => IO.println s!"evaluation failed: {e}"
@@ -526,9 +527,9 @@ have bounds and whether shapes and flattened dimensions match the intended layou
 -- The input box seeds both engines. The other boxes and the
 -- affine bounds are computed from the graph.
 def inputBox : FlatBox Float :=
-  { dim := 2
-    lo := [-1.0, -1.0]
-    hi := [1.0, 1.0] }
+  ⟨2,
+    [-1.0, -1.0],
+    [1.0, 1.0]⟩
 
 def seeds (id : Nat) : Option (FlatBox Float) :=
   if id = 0 then some inputBox else none
@@ -537,7 +538,7 @@ def boxes : Array (Option (FlatBox Float)) :=
   Op.runIBP (graph (op := .add)) payload seeds
 
 def affine :
-    Array (Option (Graph.FlatAffineBounds Float)) :=
+    Array (Option (FlatAffineBounds Float)) :=
   Op.runCROWN (graph (op := .add)) payload
     { inputId := 0, inputDim := 2 } seeds boxes inputBox
 
@@ -557,7 +558,8 @@ the exact constant $`0.25` shifts $`[-1,1]` to $`[-0.75,1.25]` without changing 
 -- Compare componentwise widths before and after adding the
 -- point interval.
 def boxLine (tag : String) (b : FlatBox Float) : String :=
-  s!"{tag}: [{b.lo}, {b.hi}] width {b.hi - b.lo}"
+  let width := b.box.hi - b.box.lo
+  s!"{tag}: [{b.box.lo}, {b.box.hi}] width {width}"
 
 #eval do
   let rows : List (String × Nat) :=
@@ -600,9 +602,9 @@ Subtracting a value from itself exposes information that separate interval boxes
 #eval do
   IO.println (boxLine "x      " inputBox)
   IO.println (boxLine "x - x  "
-    (Graph.boxSub inputBox inputBox))
+    ⟨_, inputBox.box.sub inputBox.box⟩)
   IO.println (boxLine "relu x "
-    (Graph.boxReLU inputBox))
+    (FlatBox.relu inputBox))
 ```
 
 ```leanOutput wgDependency (whitespace := lax)
@@ -616,13 +618,11 @@ relu x : [[0.000000, 0.000000], [1.000000, 1.000000]]
 
 $`x - x` is zero for every $`x`, but interval subtraction returns a width-four box. That box still
 contains zero. It also contains values obtained by choosing different points from the two input
-intervals, because `boxSub` has no record that both occurrences denote the same variable. This
-dependency loss can make interval bound propagation {Informal.citep gowal2018}[] too imprecise for
-a network's verification property. CROWN can retain correlations through affine forms where its
-transfer rules support them
-{Informal.citep crown2018}[]: an affine expression for $`x
-- x` cancels its
-coefficients before any endpoint is ever computed.
+intervals, because `Box.sub` has no record that both occurrences denote the same variable.
+This dependency loss can make interval bound propagation {Informal.citep gowal2018}[] too imprecise
+for a network's verification property. CROWN can retain correlations through affine forms where
+its transfer rules support them {Informal.citep crown2018}[]: an affine expression for $`x - x`
+cancels its coefficients before any endpoint is ever computed.
 
 Read `#bounds_tightness_view` with that distinction in hand. Elementwise ReLU clamps interval
 endpoints and can't increase a scalar interval's width (the example above shrinks it), but a
@@ -693,7 +693,7 @@ def tapeLine
   s!"{name}: value {n.value.tensor} grad {grad}"
 
 #eval do
-  match Tape.backwardScalar (t := tape) 3 with
+  match Tape.backward (t := tape) 3 with
   | .ok grads =>
     for id in [0:tape.nodes.size] do
       match tape.nodes[id]? with
@@ -715,9 +715,9 @@ from multiplication and $`1` from addition. Dropping the addition's contribution
 plausible but incorrect gradient `2.0`. TorchLean's reverse traversal combines these contributions
 with `SomeTensor.add`, while PyTorch mutates a leaf's `.grad` field {Informal.citep pytorch2019}[].
 
-`Tape.backwardScalar` returns a map from node ids to gradients and an `Except` error if a local VJP
-fails, for example because of a shape mismatch. For inspecting this reverse trace, the derivatives
-of $`ab+b` give a reference: a missing or incorrect gradient can be traced to the step where a
+`Tape.backward` returns a map from node ids to gradients and an `Except` error if a local VJP fails,
+for example because of a shape mismatch. For inspecting this reverse trace, the derivatives of
+$`ab+b` give a reference: a missing or incorrect gradient can be traced to the step where a
 contribution was omitted or computed incorrectly.
 
 You can read the reverse traversal off the two internal gradients as well. As the selected scalar
@@ -745,7 +745,7 @@ def strayLeafTape : Tape (SomeTensor Float) :=
   t0
 
 #eval do
-  match Tape.backwardScalar (t := strayLeafTape) 3 with
+  match Tape.backward (t := strayLeafTape) 3 with
   | .ok grads =>
     for id in [0:strayLeafTape.nodes.size] do
       match strayLeafTape.nodes[id]? with
@@ -770,8 +770,8 @@ missing entries with zero would make the two cases look alike.
 
 # Training Dashboards
 
-Training logs and confusion matrices are also Lean values. `Training.TrainLog` records
-steps, metric series, and notes, while `Training.ConfusionMatrix` stores class counts.
+Training logs and confusion matrices are also Lean values. `Trainer.TrainLog` records
+steps, metric series, and notes, while `Trainer.ConfusionMatrix` stores class counts.
 Whether these records came from a Lean training loop or an external experiment, the widget layer
 renders them.
 
@@ -781,7 +781,7 @@ produced them:
 ```lean (name := wgLog)
 -- These independent records exercise the dashboard without
 -- claiming a training run.
-def log : Training.TrainLog :=
+def log : Trainer.TrainLog :=
   { title := "Classifier training run"
     steps := #[0, 1, 2, 3, 4]
     series := #[
@@ -800,7 +800,7 @@ def log : Training.TrainLog :=
 
 def labels : Array String := #["cat", "dog", "owl"]
 
-def confusion : Training.ConfusionMatrix :=
+def confusion : Trainer.ConfusionMatrix :=
   { counts := #[
       #[8, 1, 0]
     , #[2, 6, 1]

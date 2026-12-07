@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -57,7 +56,9 @@ its learned weights in Lean. Four tensors must cross over: two weight matrices a
 Each one travels under the name that `state_dict()` gives it, such as `fc1.weight`, together with
 its dtype, its shape and the binary words of its elements.
 
-`PyTorch.state` reads such a state dict into the `TensorPack` of any TorchLean model. We give
+`PyTorch.loadStateDict` reads such a state dict into the `TensorPack` of any
+    TorchLean model, and `PyTorch.readState` reads one whose tensors have different dtypes, such as
+the int64 counter of a batch norm, against a list of names, shapes and scalar types. We give
 it the state shapes of the model and one PyTorch name per tensor, and it either returns the state
 with every tensor in place or fails with an error. It does not rebuild the PyTorch module itself,
 so the architecture is defined on the Lean side.
@@ -67,7 +68,7 @@ The checked-in
 {src "TorchLeanExamples/Interop/PyTorch/Roundtrip.lean"}[round-trip program]
 reads three models this way: an MLP, a convolutional network and a transformer encoder block.
 Python writes their state dicts with {src "python/torchlean/state.py"}[`torchlean.state`], and the
-importer is {src "TorchLean/NN/PyTorch/Import/State.lean"}[`PyTorch.state`].
+importer is {src "TorchLean/NN/PyTorch/Import/State.lean"}[`PyTorch.loadStateDict`].
 
 The round-trip checks cover both names and values. A model that loads without an error can still
 predict the wrong value if one weight matrix was transposed.
@@ -81,10 +82,10 @@ operation coverage, whether or not there's a model class.
 
 From Python, the entry point is `torchlean.verify(model, *inputs)`. It captures a PyTorch function
 or module, translates its supported operations to TorchLean IR and asks Lean to check its structure
-and element types, so you don't export a graph by hand. Add
-`checks=("structure", "types", "compare")` to compare CPU reference execution with the frontend on
-that input. Casts, tensor promotions, broadcasts and binary constants are all written out in the
-artifact, and linear parameters are loaded at their declared precision from complete binary words.
+and element types, so you don't export a graph by hand. Add `checks=("types", "compare")` to
+compare CPU reference execution with the frontend on that input. Casts, tensor promotions,
+broadcasts and binary constants are all written out in the artifact, and linear parameters are
+loaded at their declared precision from complete binary words.
 
 Both frontends share the ordered tensor interface. PyTorch capture reads the user's argument order
 from the export graph signature, separately from lifted parameters and constants, and unused
@@ -193,7 +194,7 @@ JAX division imports as IEEE division. XLA's CPU code multiplies by the reciproc
 divisor, and of a constant divisor under `jax.jit`, which changes rounding and exceptional values.
 When that rewrite reproduces every differing element, the failed `compare` entry lists it in
 `consistent_with`. JAX's mean, LayerNorm and softmax expansions import. Square root imports as
-IEEE's root at every operand, `Op.sqrt` at `.raw`.
+IEEE's root at every operand, `Op.sqrt` at `.unclamped`.
 
 # Round-Trip Contract
 
@@ -203,10 +204,10 @@ A round trip has five steps:
 2. Python defines the same architecture as an `nn.Module`.
 3. Python trains or modifies the weights.
 4. `torchlean.state.write` writes the module's `state_dict()` as a state document.
-5. `PyTorch.state` reads the document into the model's `TensorPack`. It checks every name,
+5. `PyTorch.loadStateDict` reads the document into the model's `TensorPack`. It checks every name,
    dtype and shape and decodes every word.
 
-If any check fails, `PyTorch.state` returns an error and no state.
+If any check fails, `PyTorch.loadStateDict` returns an error and no state.
 
 The boundary is PyTorch's own `state_dict` contract. A module with the attributes `fc1` and `fc2`
 names its four tensors:
@@ -228,16 +229,17 @@ subnormals and every NaN payload that the element type keeps come back unchanged
 converted on the way. The {ref "fp32-soundness"}[float chapter] covers what the arithmetic then
 does with these values.
 
-`PyTorch.stateDict` writes the same document from a Lean state. The theorem
-`PyTorch.state_stateDict` proves that reading it back gives the original state when the
-names have no repeats, there is one name per tensor and every word decodes to the scalar it
-encodes. `PyTorch.state_stateDict_scalar` discharges the last condition for every element
+`PyTorch.stateDict` writes the same document from a Lean state, and refuses names that repeat or
+a list of names of another length than the state. The theorem `PyTorch.loadStateDict_stateDict`
+proves that reading it back gives the original state when the names have no repeats, there is one
+name per tensor and every word decodes to the scalar it encodes.
+`PyTorch.loadStateDict_stateDict_scalar` discharges the last condition for every element
 type with an `Kernel.Scalar` instance, which covers `Float`, `Float32` and FloatLib's configured
 binary formats such as `Binary64`. Both theorems are about the Lean side. The Python side is
 checked by running it. The
 {src "TorchLeanTest/Interop/PyTorchRoundtrip.lean"}[parity test] reads the three
 checked-in state dicts with `torchlean.state.read` into the PyTorch modules and with
-`PyTorch.state` into the Lean models, and compares the outputs of the two sides.
+`PyTorch.loadStateDict` into the Lean models, and compares the outputs of the two sides.
 
 The Lean model gives each name a job. For the `2 → 3 → 1` MLP, the state shapes are `[3, 2]`,
 `[3]`, `[1, 3]` and `[1]`: three output rows of two input coefficients, three biases, one row of
@@ -337,7 +339,7 @@ toward `1`.
 
 # Import Validation
 
-`PyTorch.state shapes names document` returns either the state or the first error it
+`PyTorch.loadStateDict shapes names document` returns either the state or the first error it
 meets. It checks, in this order:
 
 - There is one name for each tensor of the state.
@@ -363,11 +365,11 @@ The type of the importer says what a successful read returns:
 ```lean (name := ptrTypes)
 -- The state shapes in the arguments appear in the result
 -- type.
-#check @PyTorch.state
+#check @PyTorch.loadStateDict
 ```
 
 ```leanOutput ptrTypes (whitespace := lax)
-@PyTorch.state : {α : Type} →
+@PyTorch.loadStateDict : {α : Type} →
   [inst : Storage α] →
     [Checkpoint.Encoding α] →
       (shapes : List Shape) → List String → Lean.Json → Except String (TensorPack α shapes)
@@ -375,7 +377,7 @@ The type of the importer says what a successful read returns:
 
 The shape list `shapes` appears in the result type `TensorPack α shapes`, so a successful read has
 these shapes in this order. The type alone would also allow a reordered or fabricated state.
-`PyTorch.state_stateDict` is the theorem about values: reading the document of a state
+`PyTorch.loadStateDict_stateDict` is the theorem about values: reading the document of a state
 gives back that state.
 
 Take the state of a `2 → 2 → 1` MLP with identity first weights, zero first biases, the second
@@ -404,7 +406,8 @@ def ptrNames : List String :=
 
 def ptrRead (names : List String) (s : String) :
     Except String (TensorPack Float ptrShapes) := do
-  PyTorch.state ptrShapes names (← Lean.Json.parse s)
+  PyTorch.loadStateDict ptrShapes names
+    (← Lean.Json.parse s)
 
 #eval ptrRead ptrNames ptrPayload
 ```
@@ -429,9 +432,9 @@ def ptrRun (names : List String) (s : String) :
     Except String (Tensor Float [1]) := do
   let p ← ptrRead names s
   return MLP.forward (α := Float)
-    { weights := p.get ⟨0, by decide⟩,
+    { weight := p.get ⟨0, by decide⟩,
       bias := p.get ⟨1, by decide⟩ }
-    { weights := p.get ⟨2, by decide⟩,
+    { weight := p.get ⟨2, by decide⟩,
       bias := p.get ⟨3, by decide⟩ }
     [2.0, 3.0]
 
@@ -556,7 +559,7 @@ Side by side, the two checks produce different kinds of results:
 *
   * Property
   * PyTorch `load_state_dict`
-  * `PyTorch.state`
+  * `PyTorch.loadStateDict`
 *
   * Input format
   * mapping, often obtained with `torch.load`
@@ -716,14 +719,15 @@ The companion
 writes `TorchLeanExamples/Interop/PyTorch/Transformer/transformer_encoder.json` from seeded
 initialization and does not train the encoder. Its twelve entries run from
 `layers.0.mha.q_weight` to `layers.0.norm2.bias`. The four attention projections are bias-free
-`(input, output)` matrices applied as `x @ weight`, the layout of TorchLean's executable attention
-layer, so both sides store the same numbers in the same order. The module in float64 computes
-0.9999983489980666 and -0.9999983489980665. Lean's first output has the same word, and its second
-output is the exact negation of its first, one unit in the last place from PyTorch's.
+`(output, input)` matrices applied by `F.linear`, the layout of `nn.Linear` and of TorchLean's
+executable attention layer, so both sides store the same numbers in the same order. The module in
+float64 computes 0.9999983489980666 and -0.9999983489980665. Lean's first output has the same word,
+and its second output is the exact negation of its first, one unit in the last place from
+PyTorch's.
 
 The shape check catches a projection matrix stored in the wrong orientation when its two dimensions
-differ, and misses it when they are equal. A module that computed its projections with `nn.Linear`
-would store `(output, input)` matrices of the same square shape, and reading them would transpose
+differ, and misses it when they are equal. A module that computed its projections as `x @ weight`
+would store `(input, output)` matrices of the same square shape, and reading them would transpose
 every projection without an error. This two-dimensional example shows the effect:
 
 ```lean (name := ptrSquare)
@@ -744,7 +748,7 @@ def ptrColMajor : String :=
 
 def ptrReadW (s : String) :
     Except String (TensorPack Float [[2, 2]]) := do
-  PyTorch.state [[2, 2]] ["w"] (← Lean.Json.parse s)
+  PyTorch.loadStateDict [[2, 2]] ["w"] (← Lean.Json.parse s)
 
 -- Both read. The shape check cannot tell them apart.
 #eval (ptrReadW ptrRowMajor).isOk
@@ -755,7 +759,8 @@ def ptrProbe : Tensor Float [2] := [1.0, 0.0]
 def ptrApply (s : String) :
     Except String (Tensor Float [2]) := do
   let p ← ptrReadW s
-  return Tensor.matvec (p.get ⟨0, by decide⟩) ptrProbe
+  let w : Tensor Float [2, 2] := p.get ⟨0, by decide⟩
+  return Tensor.matmul w ptrProbe
 
 #eval ptrApply ptrRowMajor
 #eval ptrApply ptrColMajor
@@ -815,7 +820,7 @@ class TorchLeanMLP(nn.Module):
   def __init__(self):
     super().__init__()
     dtype = torch.float64
-    self.const_2 = nn.Parameter(torch.tensor([
+    self.state_0 = nn.Parameter(torch.tensor([
       float.fromhex('0x182a07c19a71ecp-54'),
       float.fromhex('0x1597e07783b3c0p-53'),
       float.fromhex('0x1f66b498260754p-53'),
@@ -823,56 +828,51 @@ class TorchLeanMLP(nn.Module):
       float.fromhex('0x18795e185062c8p-53'),
       float.fromhex('-0x1ec171132474b8p-53')],
       dtype=dtype).reshape((3, 2)))
-    self.register_buffer("const_5", torch.tensor(
+    self.state_1 = nn.Parameter(torch.tensor(
       [0.0, 0.0, 0.0], dtype=dtype).reshape((3,)))
-    self.const_11 = nn.Parameter(torch.tensor([
+    self.state_2 = nn.Parameter(torch.tensor([
       float.fromhex('-0x100e8202b6cceap-52'),
       float.fromhex('-0x116eede4c8f307p-53'),
       float.fromhex('-0x18d0ae05a0e7a0p-56')],
       dtype=dtype).reshape((1, 3)))
-    self.register_buffer("const_14", torch.tensor(
+    self.state_3 = nn.Parameter(torch.tensor(
       [0.0], dtype=dtype).reshape((1,)))
 
-  def forward(self, x):
-    v0 = x
-    v1 = torch.reshape(v0, shape=(1, 2))
-    v2 = self.const_2
-    v3 = torch.permute(v2, dims=(1, 0))
-    v4 = torch.matmul(v1, v3)
-    v5 = self.const_5
-    v6 = v5.reshape((1, 3,)).expand((1, 3))
-    v7 = torch.add(v4, v6)
-    v8 = torch.reshape(v7, shape=(3,))
-    v9 = torch.relu(v8) + 0.0
-    v10 = torch.reshape(v9, shape=(1, 3))
-    v11 = self.const_11
-    v12 = torch.permute(v11, dims=(1, 0))
-    v13 = torch.matmul(v10, v12)
-    ...
+  def forward(self, x0):
+    v0 = x0
+    v1 = self.state_0
+    v2 = self.state_1
+    v3 = F.linear(v0, v1, v2)
+    v4 = torch.relu(v3) + 0.0
+    v5 = self.state_2
+    v6 = self.state_3
+    v7 = F.linear(v4, v5, v6)
+    return v7
 ```
 
-Those `torch.permute(..., dims=(1, 0))` calls make the orientation convention visible: TorchLean
-stores a linear layer's matrix as `[out, in]`, and the emitter writes the transpose that `x @ W.T`
-needs (it doesn't silently reorder the numbers on the way out). When run, the emitted file also
-trains itself, which exercises forward, backward and an optimizer step. In the excerpt, weight
-constants become `nn.Parameter`s while the zero biases become registered buffers, so a matching
-forward value doesn't establish that subsequent training updates the same set of parameters. A CPU
-run (`CUDA_VISIBLE_DEVICES="" python3 exported_model.py`, PyTorch 2.8.0 on an Intel Xeon) reports:
+Each layer is one `linear` node of the IR and one `F.linear(x, W, b)` call. TorchLean stores a
+linear layer's matrix as `[out, in]`, the layout `F.linear` expects, so the emitter passes the
+stored weight as it is (it doesn't reorder the numbers on the way out). When run, the emitted file
+also trains itself, which exercises forward, backward and an optimizer step. Each tensor of the
+model's state is the attribute `state_k` of its position `k`, an `nn.Parameter` where TorchLean
+trains it and a registered buffer where it does not, so the four weights and biases here are the
+parameters Adam updates. Any other constant of the graph is a buffer `const_i`. A CPU run
+(`CUDA_VISIBLE_DEVICES="" python3 exported_model.py`, PyTorch 2.8.0 on an Intel Xeon) reports:
 
 ```
 loss 0.8064298643505659
 ```
 
-The module computes in binary64, the emitter's default dtype, and its training example draws `x` and
-`y` with `torch.randn` after `torch.manual_seed(0)`. The printed value is the mean squared error of
-the first forward pass, taken before the optimizer step. Its low bits can depend on the order in
-which the CPU's matrix kernel rounds the products and sums.
+The module computes in binary64, the emitter's default dtype, and its training example draws the
+input and `y` with `torch.randn` after `torch.manual_seed(0)`. The printed value is the mean squared
+error of the first forward pass, taken before the optimizer step. Its low bits can depend on the
+order in which the CPU's matrix kernel rounds the products and sums.
 
 With the generated bindings we can follow one linear layer without guessing how Python interprets a
-matrix. First the input becomes a single row, then the stored `[3, 2]` weight is transposed to
-`[2, 3]`, and matrix multiplication produces three hidden features. Broadcasting the `[3]` bias adds
-one value per feature before the row is reshaped back to a vector. Those transformations preserve
-the intended feature order while adapting it to PyTorch's matrix interface.
+matrix. `F.linear(v0, v1, v2)` computes `v1 @ v0 + v2` for the vector input: the stored `[3, 2]`
+weight turns the two input coordinates into three hidden features, and the `[3]` bias adds one
+value per feature. For a batch of rows `[B, 2]` the same call computes `x @ W.T + b`, as
+TorchLean's `linear` serves any leading shape.
 
 That printed loss comes from the emitted file's training example. To compare its initial forward
 pass with Lean, we use the same input and seeded parameters on both sides.
@@ -898,8 +898,8 @@ def ptrLeanOut : Tensor Float [1] :=
       (m := nn.build 0 ptrArch) with
   | .cons w1 (.cons b1 (.cons w2 (.cons b2 .nil))) =>
       MLP.forward (α := Float)
-        { weights := w1, bias := b1 }
-        { weights := w2, bias := b2 } ptrInput
+        { weight := w1, bias := b1 }
+        { weight := w2, bias := b2 } ptrInput
 
 #eval nn.Sequential.initState
   (m := nn.build 0 ptrArch)
@@ -1036,13 +1036,13 @@ def ptrTrained : String :=
 
 def ptrImported : Except String (Tensor Float [1]) := do
   let json ← Lean.Json.parse ptrTrained
-  let p ← PyTorch.state (α := Float)
+  let p ← PyTorch.loadStateDict (α := Float)
     [[3, 2], [3], [1, 3], [1]]
     ["0.weight", "0.bias", "2.weight", "2.bias"] json
   return MLP.forward (α := Float)
-    { weights := p.get ⟨0, by decide⟩,
+    { weight := p.get ⟨0, by decide⟩,
       bias := p.get ⟨1, by decide⟩ }
-    { weights := p.get ⟨2, by decide⟩,
+    { weight := p.get ⟨2, by decide⟩,
       bias := p.get ⟨3, by decide⟩ }
     ptrInput
 

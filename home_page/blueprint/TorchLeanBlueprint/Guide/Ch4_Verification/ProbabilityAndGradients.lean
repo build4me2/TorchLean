@@ -461,14 +461,14 @@ equations using tensors. The weight rule is:
 ```lean (name := wRule)
 -- Weight cotangents have the same output-by-input
 -- orientation as the weights.
-#check @weightsDeriv_apply
+#check @batchBackwardWeight_scalar_apply
 ```
 
 ```leanOutput wRule (whitespace := lax)
-@weightsDeriv_apply :
+@batchBackwardWeight_scalar_apply :
   ∀ {inDim outDim : ℕ} (x : Tensor ℝ [inDim])
     (δ : Tensor ℝ [outDim]) (i : Fin outDim) (j : Fin inDim),
-  (weightsDeriv x δ).get2 i j = δ.getScalar i * x.getScalar j
+  (batchBackwardWeight [] x δ).get2 i j = δ.getScalar i * x.getScalar j
 ```
 
 The input rule:
@@ -476,15 +476,15 @@ The input rule:
 ```lean (name := xRule)
 -- Input cotangents sum contributions across the output rows
 -- of the weights.
-#check @inputDeriv_eq_contract
+#check @backwardInput_eq_contract
 ```
 
 ```leanOutput xRule (whitespace := lax)
-@inputDeriv_eq_contract :
+@backwardInput_eq_contract :
   ∀ {inDim outDim : ℕ} (layer : Linear ℝ inDim outDim)
     (δ : Tensor ℝ [outDim]),
-  inputDeriv layer.weights δ =
-    δ.contract layer.weights (Shape.vecMatDims outDim inDim)
+  backwardInput layer.weight δ =
+    δ.contract layer.weight (Shape.vecmatDims outDim inDim)
       (Shape.noBatch [outDim] [outDim, inDim]) [inDim] ⋯ ⋯
 ```
 
@@ -492,17 +492,18 @@ And the bias rule:
 
 ```lean (name := bRule)
 -- Read the bias cotangent from the backward result.
-#check @backward_biasGradient
+#check @backward_parameters_bias
 ```
 
 ```leanOutput bRule (whitespace := lax)
-@backward_biasGradient : ∀ {inDim outDim : ℕ}
+@backward_parameters_bias : ∀ {inDim outDim : ℕ}
   (layer : Linear ℝ inDim outDim) (x : Tensor ℝ [inDim]) (δ : Tensor ℝ [outDim]),
-  (layer.backward x δ).parameters.bias = δ
+  (Linear.backward [] layer x δ).parameters.bias = δ
 ```
 
-The bias gradient is already the incoming cotangent. `Linear.backward` stores it in the `parameters`
-of its result, beside the weight gradient (there's no separate calculation to run).
+The bias gradient of one sample, at the empty leading shape `[]`, is already the incoming
+cotangent. `Linear.backward` stores it in the `parameters` of its result, beside the weight gradient
+(there's no separate calculation to run).
 
 TorchLean's tensor types also prevent transposing the outer product accidentally:
 $`\delta\otimes x` has shape `[outDim, inDim]`, while $`x\otimes\delta` has shape
@@ -538,7 +539,7 @@ First the forward pass, so there's something for the cotangent to come back thro
 -- incoming cotangent.
 #eval Tensor.to
   (Linear.forward
-    { weights := layerW, bias := layerB } layerX)
+    { weight := layerW, bias := layerB } layerX)
   (Array Float)
 ```
 
@@ -551,9 +552,9 @@ By hand, $`1\cdot4+2\cdot5+2=16` and $`-1\cdot4+3\cdot5-1=10`. Then the three re
 ```lean (name := revRun)
 -- Display weight, input, and bias cotangents as flat arrays
 -- for comparison.
-#eval Tensor.to (weightsDeriv layerX cotangent)
+#eval Tensor.to (batchBackwardWeight [] layerX cotangent)
   (Array Float)
-#eval Tensor.to (inputDeriv layerW cotangent)
+#eval Tensor.to (backwardInput layerW cotangent)
   (Array Float)
 #eval Tensor.to cotangent (Array Float)
 ```
@@ -613,14 +614,15 @@ theorem would need to relate their definitions across all inputs, including thei
 
 # Batched Linear-Layer Gradients
 
-Each unbatched rule takes one vector. Real training passes a batch, and the important distinction
-is that the three gradients don't batch the same way: the input gradient gets one row per sample,
-while the weight and bias gradients *accumulate* across samples. `weightsDerivLeading` and
-`biasDerivLeading` do this over any leading shape by flattening the leading axes: each entry
-is one sum from zero over the samples in row-major order, so an empty leading axis gives zero
-gradients. `inputDerivLeading` gives each sample its input gradient. `Op.linear` at a leading
-shape of positive rank uses exactly these three. At the empty leading shape (one vector), it keeps
-the vector rule instead, whose bias gradient is the cotangent itself, not a sum from zero:
+The rules above take one vector, the empty leading shape. Real training passes a batch, and the
+important distinction is that the three gradients don't batch the same way: the input gradient gets
+one row per sample, while the weight and bias gradients *accumulate* across samples.
+`batchBackwardWeight` and `batchBackwardBias` do this over a leading shape of positive rank by
+flattening the leading axes: each entry is one sum from zero over the samples in row-major order,
+so an empty leading axis gives zero gradients. `batchBackwardInput` gives each sample its input
+gradient. `Op.linear` uses exactly these three at every leading shape. At the empty leading shape
+(one vector) they are the rules of one sample, whose bias gradient is the cotangent itself, not a
+sum from zero:
 
 ```lean (name := batchRun)
 -- Accumulate shared parameter gradients while keeping one
@@ -632,11 +634,11 @@ def batchD : Tensor Float [3, 2] :=
   [[2, -1], [1, 1], [0, 2]]
 
 #eval
-  (Tensor.to (weightsDerivLeading [3] batchX batchD)
+  (Tensor.to (batchBackwardWeight [3] batchX batchD)
      (Array Float),
-   Tensor.to (biasDerivLeading [3] batchD)
+   Tensor.to (batchBackwardBias [3] batchD)
      (Array Float),
-   Tensor.to (inputDerivLeading [3] layerW batchD)
+   Tensor.to (batchBackwardInput [3] layerW batchD)
      (Array Float))
 ```
 
@@ -680,26 +682,30 @@ inside the layer would divide twice. In the Python block we reset `W.grad` and `
 batched call, because those shared parameters were used in the preceding experiment (otherwise
 PyTorch's accumulation would mix the two demonstrations).
 
-These batched gradients have no correctness theorem. The unbatched identities don't establish
-that their flattening, accumulation, and output layout implement the batched derivative. In
-TorchLean the proved batched path goes through the tape-node layer instead, where matmul and
-reduction nodes carry their own adjointness theorems and a batch is a shape, not a special case.
-See {srcDir "TorchLean/NN/Tape"}[`TorchLean/NN/Tape`] for what that layer
-covers.
+The unbatched identities don't establish that this flattening, accumulation, and output layout
+implement the batched derivative, so the batched rules have theorems of their own in
+{src "TorchLean/NN/Op/Matmul.lean"}[`TorchLean/NN/Op/Matmul.lean`]. Over the reals,
+`Linear.inner_mapLeading_batchBackwardInput`, `Linear.inner_mapLeading_batchBackwardWeight` and
+`Linear.inner_mapLeading_const_batchBackwardBias` show that each rule is the transpose of the
+batched forward map in its operand, and `HasPullbackAt.linearBatchForward` combines the three into
+the derivative and pullback of `Linear.batchForward`. `Op.linear_prod_backward_eq_adjoint`, the
+derivative certificate of `Op.linear`, rests on it at every leading shape, the empty one
+included.
 
 # Definitional Linear-Layer Identities
 
-`weightsDeriv` is the product of the cotangent broadcast along the rows and the input
-broadcast along the columns, so each entry of the weight gradient is one product:
+At the empty leading shape `batchBackwardWeight` is the product of the cotangent broadcast along
+the rows and the input broadcast along the columns, so each entry of the weight gradient is one
+product:
 
 ```lean
 -- Reduce one weight-gradient entry to the corresponding
 -- cotangent-input product.
 example (x : Tensor ℝ [2]) (δ : Tensor ℝ [2])
     (i j : Fin 2) :
-    get2 (weightsDeriv x δ) i j =
+    get2 (batchBackwardWeight [] x δ) i j =
       δ.getScalar i * x.getScalar j :=
-  weightsDeriv_apply x δ i j
+  batchBackwardWeight_scalar_apply x δ i j
 ```
 
 Entry $`(i,j)` of the weight gradient is the product of two scalars.
@@ -774,7 +780,7 @@ hasDerivAt_relu : ∀ (x : ℝ), x ≠ 0 →
 The same nonzero hypothesis, and no other, appears for leaky ReLU with any slope
 (`hasDerivAt_leakyReLU`) and for general-parameter ELU (`hasDerivAt_elu`). Smooth activations (such
 as sigmoid, tanh, softplus, SiLU, and the chosen GELU formula) have global derivative theorems,
-while guarded functions such as `safe_log` expose their domain parameter instead.
+while guarded functions such as `safeLogSoftplus` expose their domain parameter instead.
 
 Two proofs, elaborated here. Away from the kink the ReLU theorem is usable and the derivative
 computes to `1`:
@@ -873,10 +879,10 @@ theorem can't distinguish those signs, since $`\mathbb R` has one zero.
 
 Other primitives have domain conditions too. A theorem using the usual positive domain of `log`
 needs positivity, one for reciprocal or division needs a nonzero denominator, and square-root
-differentiation needs a strictly positive point. Epsilon-protected `safe_log` and safe-division
-operations are different functions, not licenses to drop those hypotheses from the raw functions.
-When composing a graph, the local domain facts must be established at the actual saved forward
-values used by the reverse rule.
+differentiation needs a strictly positive point. Epsilon-protected `safeLogSoftplus` and
+safe-division operations are different functions, not licenses to drop those hypotheses from the raw
+functions. When composing a graph, the local domain facts must be established at the actual saved
+forward values used by the reverse rule.
 
 # MLP Derivative Composition
 
@@ -910,21 +916,21 @@ Composing the affine and activation derivatives gives a theorem about the full M
 ```lean (name := mlpThm)
 -- The MLP theorem tests the hidden pre-activations and
 -- handles any cotangent.
-#check @mlp_backward_eq_fderiv
+#check @Tape.AdjointOp.mlp_backward_eq_fderiv
 ```
 
 ```leanOutput mlpThm (whitespace := lax)
-@mlp_backward_eq_fderiv : ∀ {inDim hidDim outDim : ℕ}
+@Tape.AdjointOp.mlp_backward_eq_fderiv : ∀ {inDim hidDim outDim : ℕ}
   (l1 : Linear ℝ inDim hidDim)
   (l2 : Linear ℝ hidDim outDim) (x : Tensor ℝ [inDim]),
   (∀ (i : Fin hidDim),
-      have W1 := (Rep.matrixEquiv ℝ hidDim inDim) l1.weights;
-      have b1 := l1.bias.getScalarE;
-      (affine W1 b1 x.getScalarE).ofLp i ≠ 0) →
+      have W1 := (matrixEquiv ℝ hidDim inDim) l1.weight;
+      have b1 := l1.bias.vectorToVec;
+      (affine W1 b1 x.vectorToVec).ofLp i ≠ 0) →
     ∀ (δ : Tensor ℝ [outDim]),
-      ((AdjointOp.mlp l1 l2).op.backward x δ).getScalarE =
-        (ContinuousLinearMap.adjoint (fderiv ℝ (mlp l1 l2) x.getScalarE))
-          δ.getScalarE
+      ((Tape.AdjointOp.mlp l1 l2).op.backward x δ).vectorToVec =
+        (ContinuousLinearMap.adjoint (fderiv ℝ (mlp l1 l2) x.vectorToVec))
+          δ.vectorToVec
 ```
 
 Read the conclusion against the definition in *Vector-Jacobian Products*. On the left is what the
@@ -938,7 +944,7 @@ a composed model {Informal.citep pytorch2019}[].
 Inside the printed hypothesis, the `have W1 := ...; have b1 := ...;` expressions are local
 abbreviations. They give names to the vectorized weights and bias before stating that every
 pre-activation is nonzero, and they don't ask the caller to prove new propositions named `W1` or
-`b1`. Similarly, `getScalarE` translates the tensor result and cotangent into the Euclidean
+`b1`. Similarly, `vectorToVec` translates the tensor result and cotangent into the Euclidean
 representation used by `fderiv`. Once the hypothesis holds, the final `∀ δ` covers every incoming
 cotangent for this same forward input. Choosing different cotangents therefore needs no new
 differentiability proof, while changing the input may require checking the pre-activations again.
@@ -965,9 +971,8 @@ To extend these local results to the corresponding model and runtime proofs, we 
 
 * the reverse-time transition and any statement about a denoising objective, which is not covered
   here
-* a correctness theorem for the batched gradients executed by `batchRun`
 * Fréchet-derivative statements for the tensor-typed linear map itself, as opposed to its
-  vectorization through `getScalarE`
+  vectorization through `vectorToVec`
 * the runtime-layout lowering theorems that connect proved SSA graphs to the executable model
   wrappers
 * a numerical bridge for the particular executed `Float` or CUDA path. Existing rounded-model

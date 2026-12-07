@@ -7,15 +7,16 @@ Authors: TorchLean Team
 module
 
 public import TorchLean.NN.Arithmetic
-public import TorchLean.Verify.CROWN.Op.Imported
+public import TorchLean.NN.IR.Lowering
+public import TorchLean.Verify.CROWN.Op.ExecCROWN
 
 /-!
 # Arithmetic selection for bound propagation
 
 `withArithmetic` runs a bound-propagation computation under native `Float32` or the bit-level
 `ExecFloat.Binary 8 23` and rejects complex arithmetic. This module publicly imports the bound
-passes on imported graphs of `TorchLean.Verify.CROWN.Op.Imported`, and through it
-`TorchLean.NN.IR.Lowering`.
+passes of `TorchLean.CROWN.Op` and the lowering `TorchLean.NN.IR.Lowering`, whose lowered graph
+(`IR.LoweredGraph`) holds the operator graph and payload the passes take.
 -/
 
 @[expose] public section

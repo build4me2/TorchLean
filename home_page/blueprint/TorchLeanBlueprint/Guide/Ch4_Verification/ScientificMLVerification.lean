@@ -14,14 +14,15 @@ import TorchLeanBlueprint.Roles
 open Verso.Genre Manual
 open Verso.Genre.Manual.InlineLean
 
--- The three scientific checkers live in three sibling namespaces under `TorchLean.Examples`, and
--- two of them define their own `Expr`, `Expr.eval`, and interval helpers. Opening all of them at
--- once would make `Expr` ambiguous, so we open the shared prefix and let the section names
--- disambiguate: `ODE.Expr` is the right-hand-side language, `PINN.Expr` is the residual language.
-open TorchLean.Examples TorchLean
-open PINN (referenceArch finiteDifferenceResidual)
-open PINN (Prims)
-open Splines Splines.Certificate
+-- The three scientific checkers live in three sibling namespaces under
+-- `TorchLeanExamples.Verification`. The ODE and PINN languages share one interval syntax,
+-- `AST.Arith`, and each names its instance `Expr`, so we open the ODE and PINN namespaces and let
+-- the module names disambiguate: `AST.Expr` is the right-hand-side language, `PDEAST.Expr` is the
+-- residual language. `Certificate` is the spline certificate.
+open TorchLeanExamples.Verification TorchLean
+open ODE
+open PINN hiding Certificate
+open Splines.PiecewisePolyCert Splines.PiecewisePolyCert.Certificate
 
 -- A few signatures below print wider than this file's 100-column limit, so their `leanOutput`
 -- blocks ask for `whitespace := lax` and are wrapped in the source. The rendered page still shows
@@ -206,26 +207,33 @@ evaluator live in the {src "TorchLeanExamples/Verification/ODE/AST.lean"}[ODE AS
 ```lean (name := odeAst)
 -- Inspect the expression type, scalar-generic evaluator,
 -- and command entrypoint.
-#check ODE.Expr
-#check @ODE.Expr.eval
-#check @ODE.main
+#check AST.Expr
+#check @AST.Arith.eval
+#check @Verify.main
 ```
 
 ```leanOutput odeAst
-TorchLean.Examples.ODE.Expr : Type
+TorchLeanExamples.Verification.ODE.AST.Expr : Type
 ```
 
 ```leanOutput odeAst (whitespace := lax)
-@ODE.Expr.eval : {α : Type} → [inst : Storage α] →
+@AST.Arith.eval : {α ι : Type} → [inst : Storage α] →
   [inst_1 : Context α] → [CROWN.BoundOps α] →
   [CROWN.NonlinearBoundOps α] →
   [FromFloat α] →
-  ODE.Env α → ODE.Expr → Option (α × α)
+  (AST.Op → Bool) → (ι → Option (α × α)) →
+  AST.Arith ι → optParam ℕ AST.maxDepth → Option (α × α)
 ```
 
 ```leanOutput odeAst
-ODE.main : List String → IO Unit
+Verify.main : List String → IO Unit
 ```
+
+`AST.Expr` is `AST.Arith AST.Var`: arithmetic whose leaves are the time `t` and the state `u`. The
+PINN residuals below are the same `Arith` over other leaves, so one evaluator serves both. It takes
+the operations of the language (`AST.isRhsOp` accepts them all, and an operation outside them
+evaluates to `none`) and a bound for each leaf, and it refuses expressions deeper than
+`AST.maxDepth`, the depth the parsers accept.
 
 `eval` is generic in the scalar `α`, so the same expression can be evaluated in host `Float` or in
 FloatLib binary32, which is what makes `--arithmetic=native|ieee` a change of semantics rather than
@@ -234,16 +242,16 @@ product outward, `NonlinearBoundOps` bounds division, `sin`, `cos`, `exp` and `l
 converts constants. The decimal `0.1` has no binary64 value, so the parser keeps its binary64
 roundings down and up as the constant, and `eval` converts them to `α` downward and upward. The
 result is `Option (α × α)` because a rule can refuse: host `Float` has no `exp` or `log` bound, and
-an infinite or NaN endpoint stops the evaluation. The caller must handle that failure before it can
-compare interval endpoints.
+an infinite or NaN endpoint, or a lower endpoint above the upper one, stops the evaluation. The
+caller must handle that failure before it can compare interval endpoints.
 
-So the printed type describes both the arithmetic and the possible failure. `ODE.Env α` supplies
-intervals for time and state, while `ODE.Expr` describes which operations combine them. A result
-`some (lo, hi)` means this evaluator produced two endpoints, and `none` means it didn't produce an
-interval. There's no proof field in that pair. An enclosure theorem would need to connect the
-endpoints to every real input represented by the environment. The directed constant conversion is
-part of that connection: each constant's interval contains the real number it stands for, so the
-right-hand side being bounded is the one the certificate names.
+So the printed type describes both the arithmetic and the possible failure. `AST.Env α` supplies
+intervals for time and state (its `get?` is the leaf bound), while `AST.Expr` describes which
+operations combine them. A result `some (lo, hi)` means this evaluator produced two endpoints, and
+`none` means it didn't produce an interval. There's no proof field in that pair. An enclosure
+theorem would need to connect the endpoints to every real input represented by the environment. The
+directed constant conversion is part of that connection: each constant's interval contains the real
+number it stands for, so the right-hand side being bounded is the one the certificate names.
 
 For multiplication, pairing lower endpoints and pairing upper endpoints isn't enough, because the
 extreme values can come from any of four corner combinations:
@@ -251,17 +259,18 @@ extreme values can come from any of four corner combinations:
 ```lean (name := cornerMul)
 -- The minimum product uses endpoints from opposite sides of
 -- the two intervals.
-#eval CROWN.Graph.intervalMul
-  (-1.0 : Float) 2.0 (-3.0) 1.0
+#eval CROWN.Interval.mul
+  (⟨-1.0, 2.0⟩ : FloatLib.Numerics.Interval Float)
+  ⟨-3.0, 1.0⟩
 ```
 
 ```leanOutput cornerMul
-(-6.000000, 3.000000)
+{ lo := -6.000000, hi := 3.000000 }
 ```
 
 In the output, the lower endpoint `-6` is $`2\cdot(-3)` (from the upper end of the first interval
 and the lower end of the second). Neither $`(-1)\cdot(-3)=3` nor $`2\cdot 1=2` is the answer, which
-is why {src "TorchLean/Verify/CROWN/FlatBox/Transfer.lean"}[`Graph.intervalMul`], the product rule
+is why {src "TorchLean/Verify/CROWN/FlatBox/Transfer.lean"}[`Interval.mul`], the product rule
 of both the ODE and the PINN evaluators, computes all four products, rounds each one outward and
 takes their minimum and maximum. In host `Float` the printed endpoints are the binary64 neighbours
 just outside $`-6` and $`3`.
@@ -272,17 +281,17 @@ the logistic right-hand side $`f(t,u)=u(1-u)`, written in the checker's own AST:
 ```lean
 -- Keep both occurrences of the state variable visible in
 -- the logistic expression.
-def logistic : ODE.Expr :=
-  .mul .u (.sub (.const 1.0 1.0) .u)
+def logistic : AST.Expr :=
+  .mul (.leaf .u) (.sub (.const 1.0 1.0) (.leaf .u))
 
-def unitBox : ODE.Env Float :=
+def unitBox : AST.Env Float :=
   { t := (0.0, 1.0), u := (0.0, 0.5) }
 ```
 
 ```lean (name := logisticEval)
 -- Evaluate the logistic expression on the selected state
 -- interval.
-#eval ODE.Expr.eval unitBox logistic
+#eval logistic.eval AST.isRhsOp unitBox.get?
 ```
 
 ```leanOutput logisticEval
@@ -313,16 +322,16 @@ $$`u(1-u)=\tfrac14-\left(u-\tfrac12\right)^2.`
 ```lean
 -- Shift the state before multiplication to reduce
 -- dependency on this one-sided box.
-def logisticShifted : ODE.Expr :=
+def logisticShifted : AST.Expr :=
   .sub (.const 0.25 0.25)
-    (.mul (.sub .u (.const 0.5 0.5))
-      (.sub .u (.const 0.5 0.5)))
+    (.mul (.sub (.leaf .u) (.const 0.5 0.5))
+      (.sub (.leaf .u) (.const 0.5 0.5)))
 ```
 
 ```lean (name := shiftedEval)
 -- Evaluate the equivalent real polynomial through a
 -- different interval expression.
-#eval ODE.Expr.eval unitBox logisticShifted
+#eval logisticShifted.eval AST.isRhsOp unitBox.get?
 ```
 
 ```leanOutput shiftedEval
@@ -346,9 +355,9 @@ declines:
 ```lean (name := divEval)
 -- A denominator interval crossing zero cannot produce a
 -- finite reciprocal enclosure.
-#eval ODE.Expr.eval
-  ({ t := (0.0, 1.0), u := ((-1.0), 1.0) } : ODE.Env Float)
-  (.div (.const 1.0 1.0) .u)
+#eval AST.Arith.eval AST.isRhsOp
+  (AST.Env.get? { t := (0.0, 1.0), u := ((-1.0), 1.0) })
+  (.div (.const 1.0 1.0) (.leaf .u))
 ```
 
 ```leanOutput divEval
@@ -366,24 +375,25 @@ $`[-1,1]` even on a narrow interval:
 ```lean (name := sinNarrow)
 -- Host Float bounds sine by its global range, even on a
 -- narrow interval.
-#eval ODE.Expr.eval
-  ({ t := (0.0, 0.0), u := (0.0, 0.1) } : ODE.Env Float)
-  (.sin .u)
+#eval AST.Arith.eval AST.isRhsOp
+  (AST.Env.get? { t := (0.0, 0.0), u := (0.0, 0.1) })
+  (.sin (.leaf .u))
 ```
 
 ```leanOutput sinNarrow
 some (-1.000000, 1.000000)
 ```
 
-FloatLib binary32 has an enclosure theorem for its sine bound,
-{src "TorchLean/Verify/CROWN/BoundOps/Binary32.lean"}[`sinBounds_sound`], so the same
-interval keeps its information:
+FloatLib binary32 bounds sine with rational kernels, which
+{src "TorchLean/Verify/CROWN/BoundOps/Binary32.lean"}[`NonlinearBoundOps.rational_encloses`]
+proves enclose it, so the same interval keeps its information:
 
 ```lean (name := sinBinary)
 -- FloatLib binary32 bounds sine on the same interval.
-#eval ODE.Expr.eval
-  (α := FloatLib.Floats.ExecFloat.Binary 8 23)
-  { t := (0, 0), u := (0, 0.1) } (.sin .u)
+#eval AST.Arith.eval AST.isRhsOp
+  (AST.Env.get? (α := FloatLib.Floats.ExecFloat.Binary 8 23)
+    { t := (0, 0), u := (0, 0.1) })
+  (.sin (.leaf .u))
 ```
 
 ```leanOutput sinBinary
@@ -397,9 +407,10 @@ a wide interval the same bound degenerates to the global range:
 ```lean (name := sinWide)
 -- A wide state interval reduces the sine result to its
 -- global range.
-#eval ODE.Expr.eval
-  (α := FloatLib.Floats.ExecFloat.Binary 8 23)
-  { t := (0, 0), u := (0, 6.3) } (.sin .u)
+#eval AST.Arith.eval AST.isRhsOp
+  (AST.Env.get? (α := FloatLib.Floats.ExecFloat.Binary 8 23)
+    { t := (0, 0), u := (0, 6.3) })
+  (.sin (.leaf .u))
 ```
 
 ```leanOutput sinWide
@@ -505,21 +516,20 @@ midpoint remains (rejection diagnostics distinguish this limit from the configur
 and minimum width). Partitioning doesn't change the configured inequalities, and an initial-time
 failure is a point check that later subdivision can't repair.
 
-The `slack` setting does change the segment inequalities: `checkSub`, `checkSuper`, and
-`checkOrder` each add it to the right-hand side of a comparison, with the sum rounded down. But the
-real enclosure theorem has no such tolerance, so a positive-slack success needs an additional
+The `slack` setting does change the segment inequalities: `checkSubsolution`, `checkSupersolution`,
+and `checkOrder` each add it to the right-hand side of a comparison, with the sum rounded down. But
+the real enclosure theorem has no such tolerance, so a positive-slack success needs an additional
 argument recovering the exact inequalities required by the theorem. Of the initial checks, the two
 containment checks use no slack, while the ordering test between the walls does.
 
 The theorem side is the real mathematical statement. In the
-{src "TorchLeanExamples/Verification/ODE/Enclosure.lean"}[ODE enclosure API], a corridor theorem
+{src "TorchLean/Verify/ODE.lean"}[ODE enclosure API], a corridor theorem
 says, in plain language:
 
 > A continuous solution of the clamped dynamics stays between continuous subsolution and
 > supersolution walls under the stated right-derivative, initial-value, and ordering hypotheses.
 
-The companion module
-{src "TorchLeanExamples/Verification/ODE/EnclosureBackends.lean"}[ODE enclosure backends] proves
+The same module proves, in `decoded_eq_of_continuousOn`,
 that a directly decoded trajectory of any configured binary format that is continuous on an
 interval is constant there. Sampled values reach the real statement only through a real-valued
 interpolant, whose hypotheses must be proved separately.
@@ -567,30 +577,30 @@ For the bundled network, the architecture record and graph builder expose its sh
 -- Inspect the architecture, the graph builder, the
 -- reference layers, and dataset options.
 #check PINN.Architecture
-#check @PINN.referenceModel
-#check @PINN.referenceLayers
-#check @PINN.DatasetOptions
+#check @referenceGraph
+#check @referenceLayers
+#check @DatasetCheck.DatasetOptions
 ```
 
 ```leanOutput pinnArch
-TorchLean.Examples.PINN.Architecture : Type
+TorchLeanExamples.Verification.PINN.Architecture : Type
 ```
 
 ```leanOutput pinnArch (whitespace := lax)
-@PINN.referenceModel : {α : Type} → [inst : Storage α] →
+@referenceGraph : {α : Type} → [inst : Storage α] →
   [Context α] → ℕ → Except String (IR.Graph × IR.Payload α)
 ```
 
 ```leanOutput pinnArch (whitespace := lax)
-@PINN.referenceLayers : {α : Type} → [inst : Storage α] →
+@referenceLayers : {α : Type} → [inst : Storage α] →
   [Context α] → ℕ → Array (SomeLinear α)
 ```
 
 ```leanOutput pinnArch
-PINN.DatasetOptions : Type
+DatasetCheck.DatasetOptions : Type
 ```
 
-`referenceLayers` is generic in the scalar type for the same reason `ODE.Expr.eval` is: the
+`referenceLayers` is generic in the scalar type for the same reason `AST.Arith.eval` is: the
 identical demonstration weights have to be available as `Float` for the bundled replay and as
 FloatLib binary32
 when a check wants bit-level semantics. Asking the architecture for its layer dimensions gives the
@@ -600,7 +610,7 @@ when a check wants bit-level semantics. Asking the architecture for its layer di
 -- Compare affine layer dimensions with the number of
 -- nodes of the graph.
 #eval (referenceArch 1).linearDims
-#eval (PINN.referenceModel (α := Float) 1).map
+#eval (referenceGraph (α := Float) 1).map
   (·.1.nodes.size)
 ```
 
@@ -615,7 +625,7 @@ Except.ok 12
 The graph has `12` nodes: after the input, each linear layer is three nodes (its weight and bias
 constants and `Op.linear`), with a tanh node between consecutive layers, and its output is the last
 `Op.linear` (node `11`). By design, the bundled `pinn-cert` path is narrower than the
-checkpoint-driven PINN workflow just listed. Its graph is the fixed tanh network `referenceModel
+checkpoint-driven PINN workflow just listed. Its graph is the fixed tanh network `referenceGraph
 1`, with deterministic parameters `referenceLayers 1` (both defined in Lean). The JSON supplies
 sample points, box radii, a PDE expression, value intervals, and two kinds of residual interval.
 `Certificate.verify` recomputes values and derivatives with the Float bound implementation on the
@@ -655,18 +665,23 @@ $`4\times2.8=11.2`, and then the division by $`h^2=10^{-4}` multiplies the width
 ```lean (name := fdResidual)
 -- Independent value boxes lose the cancellation in the
 -- second-difference numerator.
-#eval finiteDifferenceResidual
+#eval finiteDifferenceResidual?
   { lo := -2.8, hi := 2.8 }
   { lo := -2.8, hi := 2.8 }
   { lo := -2.8, hi := 2.8 } 0.01
 ```
 
 ```leanOutput fdResidual
-{ lo := -112000.000000, hi := 112000.000000 }
+some { lo := -112000.000000, hi := 112000.000000 }
 ```
 
-To the printed digits and within `certTol`, the computed interval agrees with the bundled JSON's
-`residual_bounds` (±112000.00000000017). Behind it is one line of arithmetic over the reals:
+The helper evaluates the quotient with the interval evaluator of the ODE side, `AST.Arith.eval`,
+so the numerator, $`h^2` and the quotient are all rounded outward and the result contains the
+second difference at every choice of the three values. It returns `none` when the enclosure of
+$`h^2` doesn't avoid zero. To the printed digits and within `certTol`, the computed interval agrees
+with the bundled JSON's `residual_bounds` (±112000.00000000017). That agreement is a numerical
+replay: the checker doesn't require the stored interval to contain the enclosure. Behind it is one
+line of arithmetic over the reals:
 
 ```lean
 -- Check the half-width amplification using exact real
@@ -697,12 +712,12 @@ differ:
 ```lean (name := fdSig)
 -- The finite-difference helper receives three value
 -- intervals and a spacing.
-#check @finiteDifferenceResidual
+#check @finiteDifferenceResidual?
 ```
 
 ```leanOutput fdSig (whitespace := lax)
-finiteDifferenceResidual : FloatLib.Numerics.Interval Float → FloatLib.Numerics.Interval Float →
-  FloatLib.Numerics.Interval Float → Float → FloatLib.Numerics.Interval Float
+finiteDifferenceResidual? : FloatLib.Numerics.Interval Float → FloatLib.Numerics.Interval Float →
+  FloatLib.Numerics.Interval Float → Float → Option (FloatLib.Numerics.Interval Float)
 ```
 
 That helper consumes three *value* enclosures and a spacing. It receives no information about how
@@ -712,40 +727,42 @@ difference quotient to the derivative would also require a truncation-error boun
 
 ## PINN Residual Expression Language
 
-Residuals are written in a small expression language and evaluated on the primitive enclosures that
-the graph propagation produced:
+Residuals are written in the interval syntax of the ODE side, `AST.Arith`, over the primitives of
+the solution: its value `u` and its first and second partial derivatives. They are evaluated by the
+same `AST.Arith.eval` on the primitive enclosures that the graph propagation produced, with
+no operation of `AST.Op` (`PDEAST.isResidualOp`): sums, differences, products, negations and
+constants, no division or scalar functions:
 
 ```lean (name := pdeSig)
 -- Distinguish residual expression evaluation from the
 -- graph’s value-bound helper.
-#check PINN.Expr
-#check @PINN.Expr.eval
-#check @PINN.crownUBoundsNodewise
+#check PDEAST.Expr
+#check @PDEAST.PrimitiveBounds.get?
+#check @ResidualAffine.crownOutputBoundsNodewise
 ```
 
 ```leanOutput pdeSig
-TorchLean.Examples.PINN.Expr : Type
+TorchLeanExamples.Verification.PINN.PDEAST.Expr : Type
 ```
 
 ```leanOutput pdeSig
-PINN.Expr.eval : Prims → PINN.Expr → Option (Float × Float)
+PDEAST.PrimitiveBounds.get? : PDEAST.PrimitiveBounds → PDEAST.Primitive → Option (Float × Float)
 ```
 
 ```leanOutput pdeSig (whitespace := lax)
-PINN.crownUBoundsNodewise : IR.Graph →
-  IR.Payload Float →
-    CROWN.FlatBox Float → Array (Option (CROWN.FlatBox Float)) →
-      Option (Float × Float)
+@ResidualAffine.crownOutputBoundsNodewise : {G : IR.Graph} →
+  {P : IR.Payload Float} → {xB : CROWN.FlatBox Float} →
+    CROWN.Op.IntervalTable G P xB → Option (Float × Float)
 ```
 
-`Prims` is a record of five optional intervals: the value, the two first partials, and the two
-second partials. In the bundled one-dimensional checker, three of them are filled and the two
-$`y`-axis entries stay empty, as written here:
+`PrimitiveBounds` is a record of five optional intervals: the value, the two first partials, and
+the two second partials. In the bundled one-dimensional checker, three of them are filled and the
+two $`y`-axis entries stay empty, as written here:
 
 ```lean
 -- Supply the one-dimensional artifact’s values and
 -- derivatives, and leave Y absent.
-def artifactPrims : Prims where
+def artifactPrims : PDEAST.PrimitiveBounds where
   u := some ((-2.8), 2.8)
   duX := some ((-0.0), 4.488)
   duY := none
@@ -760,7 +777,8 @@ interval:
 ```lean (name := pdeX)
 -- The uxx residual directly selects the available second X
 -- derivative.
-#eval PINN.Expr.eval artifactPrims (.d2u .x)
+#eval AST.Arith.eval PDEAST.isResidualOp artifactPrims.get?
+  (.leaf (.d2u .x))
 ```
 
 ```leanOutput pdeX
@@ -772,7 +790,8 @@ Ask the same primitives for a $`y`-derivative (a two-dimensional PDE string woul
 ```lean (name := pdeY)
 -- Asking for a second Y derivative fails because no such
 -- interval was supplied.
-#eval PINN.Expr.eval artifactPrims (.d2u .y)
+#eval AST.Arith.eval PDEAST.isResidualOp artifactPrims.get?
+  (.leaf (.d2u .y))
 ```
 
 ```leanOutput pdeY
@@ -780,7 +799,8 @@ none
 ```
 
 Here `eval` returns `none` because the requested primitive is absent. In that case the checker
-reports `PINN PDE '...' evaluation failed because required primitives are missing`. Supplying zero
+reports `PINN PDE '...' evaluation failed: a primitive is missing, or a bound is not a finite
+interval`. Supplying zero
 instead would change the equation being checked.
 
 Addition is endpointwise and rounded outward, so a Poisson-style residual $`u_{xx}+u` adds the
@@ -789,7 +809,8 @@ two enclosures:
 ```lean (name := pdeSum)
 -- Add the value and second-derivative intervals to bound
 -- the selected residual.
-#eval PINN.Expr.eval artifactPrims (.add (.d2u .x) .u)
+#eval AST.Arith.eval PDEAST.isResidualOp artifactPrims.get?
+  (.add (.leaf (.d2u .x)) (.leaf .u))
 ```
 
 ```leanOutput pdeSum
@@ -800,12 +821,13 @@ Optional fields let one-dimensional and two-dimensional callers share the residu
 An absent derivative is not a zero derivative: supplying zero would assert that the field has
 no curvature in that direction.
 
-Products use the four-corner rule of the ODE side, `Graph.intervalMul`, so the two factors of
+Products use the four-corner rule of the ODE side, `Interval.mul`, so the two factors of
 `u * u` are independent intervals:
 
 ```lean (name := pdeSquare)
 -- The two factors of u * u are independent intervals.
-#eval PINN.Expr.eval artifactPrims (.mul .u .u)
+#eval AST.Arith.eval PDEAST.isResidualOp artifactPrims.get?
+  (.mul (.leaf .u) (.leaf .u))
 ```
 
 ```leanOutput pdeSquare
@@ -1004,7 +1026,7 @@ accepted. Calling the checker directly confirms the endpoint equalities without 
 -- its endpoint equations.
 def bumpCert : Certificate where
   degree := 2
-  n := 2
+  knotCount := 2
   xs := TorchLean.Tensor.from #[(0 : ℚ), 1]
   ys := TorchLean.Tensor.from #[(0 : ℚ), 0]
   pieces := #[{ lo := 0, hi := 1, coeffs := bumpCoeffs }]

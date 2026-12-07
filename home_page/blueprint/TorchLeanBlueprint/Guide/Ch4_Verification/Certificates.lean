@@ -22,12 +22,12 @@ open Verso.Genre.Manual.InlineLean
 -- here lets each `#check` fit on one line, and the printed signatures use those open namespaces.
 open TorchLean
 open Certificate
-open Numeric (approxEq)
+open Numeric (isCloseAbs)
 open Tensor
 open TorchLean (Tensor)
--- Only the box and decimal readers are opened from `TorchLean.Json`.
-open Json.BoxRegion (parseEndpoints)
-open Json (parseDecimalRatArray)
+open CROWN.FlatBox (parseEndpoints)
+-- The box and threshold predicates the leaf checker uses.
+open Verification
 -- The leaf checker compares exact rationals, whose `Context` instance is scoped here.
 open scoped RationalAlgebraic
 -- The soundness theorem of the interval pass below prints its operator-graph names relative to
@@ -181,27 +181,27 @@ def leafLb : Tensor ℚ [1] := [1.0]
 def leafThr : Tensor ℚ [1] := [0.0]
 ```
 
-Nesting is `boxWithin`, which compares equally shaped tensors coordinatewise. The JSON decoder
+Nesting is `Box.isSubbox`, which compares equally shaped tensors coordinatewise. The JSON decoder
 rejects length mismatches before constructing these tensors:
 
 ```lean (name := within)
 -- Equal root and leaf endpoints satisfy coordinatewise
 -- containment.
-#eval boxWithin rootLo rootHi leafLo leafHi
+#eval CROWN.Box.isSubbox rootLo rootHi leafLo leafHi
 ```
 
 ```leanOutput within
 true
 ```
 
-The prune test is `refutesThresholdAt`. It uses the witness index recorded in the artifact and
-doesn't search for a coordinate that happens to work, so coordinate `3` can't rescue a leaf
-claiming coordinate `0`:
+The prune test is `isThresholdRefuted` at the witness index recorded in the artifact. With a
+witness it checks that one coordinate and doesn't search for a coordinate that happens to work,
+so coordinate `3` can't rescue a leaf claiming coordinate `0`:
 
 ```lean (name := prune)
 -- The named witness is coordinate zero, where 1.0 is
 -- strictly greater than 0.0.
-#eval refutesThresholdAt leafLb leafThr 0
+#eval isThresholdRefuted leafLb leafThr (some 0)
 ```
 
 ```leanOutput prune
@@ -214,7 +214,7 @@ checker recomputes it and compares:
 ```lean (name := margin)
 -- Recompute the producer's recorded difference at the
 -- witness coordinate.
-#eval approxEq
+#eval isCloseAbs
   (leafLb.getScalar 0 - leafThr.getScalar 0) 1.0
 ```
 
@@ -224,7 +224,7 @@ true
 
 The prune comparison uses the plain order of the rationals, without a tolerance, so it establishes
 a strict inequality between the decimals in the file. For the redundant `witness_margin` field,
-`approxEq` checks at absolute tolerance `1 / 1000000`, allowing a small discrepancy between the
+`isCloseAbs` checks at absolute tolerance `1 / 1000000`, allowing a small discrepancy between the
 producer's printed subtraction and the checker's recomputation. Passing that margin check can't
 compensate for a failed prune inequality.
 
@@ -238,15 +238,15 @@ represent a linear combination of logits, such as a chosen class margin.
 The tolerance accepts the first pair and rejects the slightly wider second pair:
 
 ```lean (name := marginTol)
-#eval (approxEq (1.0 : ℚ) 1.000001,
-  approxEq (1.0 : ℚ) 1.0000011)
+#eval (isCloseAbs (1.0 : ℚ) 1.000001,
+  isCloseAbs (1.0 : ℚ) 1.0000011)
 ```
 
 ```leanOutput marginTol
 (true, false)
 ```
 
-The first difference is exactly the absolute tolerance, which `approxEq` accepts, and the second
+The first difference is exactly the absolute tolerance, which `isCloseAbs` accepts, and the second
 exceeds it. This is not a relative parts-per-million comparison. The checker reads a margin as the
 exact rational of its decimal, so a margin such as the string `"Infinity"` is rejected before any
 comparison.
@@ -258,7 +258,7 @@ Run the tampered copy made above, whose threshold was raised to `2.0`:
 -- to 2.0.
 def tamperedThr : Tensor ℚ [1] := [2.0]
 
-#eval refutesThresholdAt leafLb tamperedThr 0
+#eval isThresholdRefuted leafLb tamperedThr (some 0)
 ```
 
 ```leanOutput tampered
@@ -271,7 +271,7 @@ with the tampered threshold:
 ```lean (name := tamperedMargin)
 -- A correct subtraction can coexist with a failed strict
 -- prune inequality.
-#eval approxEq
+#eval isCloseAbs
   (leafLb.getScalar 0 - tamperedThr.getScalar 0) (-1.0)
 ```
 
@@ -298,11 +298,11 @@ three checks:
 def leafVerdict (lo hi : Tensor ℚ [2])
     (lb thr : Tensor ℚ [1])
     (idx : Nat) (margin : ℚ) : String :=
-  let within := boxWithin rootLo rootHi lo hi
-  let pruned := refutesThresholdAt lb thr idx
+  let within := CROWN.Box.isSubbox rootLo rootHi lo hi
+  let pruned := isThresholdRefuted lb thr (some idx)
   let bookkeeping :=
     if h : idx < 1 then
-      approxEq (lb.getScalar ⟨idx, h⟩ -
+      isCloseAbs (lb.getScalar ⟨idx, h⟩ -
         thr.getScalar ⟨idx, h⟩) margin
     else false
   let ok := within && pruned && bookkeeping
@@ -341,7 +341,7 @@ the artifact to the network's outputs.
 ## Artifact Parsing And Validation
 
 The checker reads the box endpoints with `parseEndpoints`, checking their lengths and order,
-and the bounds with `parseDecimalRatArray`, all as the exact rationals their decimals denote. A
+and the bounds with `DecimalJson.Value.rats`, all as the exact rationals their decimals denote. A
 parse failure reports which field could not be accepted:
 
 ```lean (name := parseLayer)
@@ -362,7 +362,7 @@ def tryLeaf (label text : String) : IO Unit := do
         IO.ofExcept (parseEndpoints "leaf" value)
       let lb ← IO.ofExcept do
         let lbValue ← value.field "lb" "leaf"
-        parseDecimalRatArray "leaf.lb" lbValue
+        DecimalJson.Value.rats "leaf.lb" lbValue
       IO.println s!"{label}: dim={box.dim}, lb={lb}"
     catch e =>
       IO.println s!"{label}: rejected -- {e}"
@@ -390,7 +390,7 @@ center/eps box: rejected -- leaf: expected endpoint fields
 
 These failures concern the representation. The reader accepts only JSON numbers, or strings holding
 one, as bounds, so $`+\infty` cannot enter the prune comparison as a claimed lower bound. It also
-rejects a box with reversed endpoints, and `boxWithin` checks endpoint order as well.
+rejects a box with reversed endpoints, and `Box.isSubbox` checks endpoint order as well.
 
 The region parser accepts endpoint boxes. A center-and-radius description using $`\epsilon`
 must first be converted by the exporter. Keeping that conversion explicit makes it possible to
@@ -404,12 +404,12 @@ bound `0.0` at coordinate `0` and bound `1.0` at coordinate `1`, both compared w
 ```lean (name := searchVsWitness)
 -- Searching may use coordinate one, whose lower bound
 -- clears its threshold.
-#eval refutesThreshold
+#eval isThresholdRefuted
   ([0.0, 1.0] : Tensor ℚ [2]) [0.0, 0.0]
 -- A recorded witness at coordinate zero must pass at that
 -- exact coordinate.
-#eval refutesThresholdAt
-  ([0.0, 1.0] : Tensor ℚ [2]) [0.0, 0.0] 0
+#eval isThresholdRefuted
+  ([0.0, 1.0] : Tensor ℚ [2]) [0.0, 0.0] (some 0)
 ```
 
 ```leanOutput searchVsWitness
@@ -563,7 +563,7 @@ def ctPayload : IR.Payload Float :=
 
 -- Both hidden coordinates depend on the same input square.
 def ctBox : CROWN.FlatBox Float :=
-  { dim := 2, lo := [-1.0, -1.0], hi := [1.0, 1.0] }
+  ⟨2, [-1.0, -1.0], [1.0, 1.0]⟩
 
 -- Propagate the square and read the boxes by node id.
 def ctBoxes :
@@ -577,7 +577,7 @@ def ctShow
     String :=
   match b with
   | none => "no box"
-  | some B => s!"{repr B.lo} .. {repr B.hi}"
+  | some B => s!"{repr B.box.lo} .. {repr B.box.hi}"
 
 -- Inspect the hidden-node box first, then the output-node
 -- box.
@@ -647,23 +647,23 @@ hypotheses are satisfied. At `ℝ` the interval pass has the following theorem:
 ```
 ```leanOutput ctThm (whitespace := lax)
 @runIBP_encloses_of_run : ∀ {G : IR.Graph} {P : IR.Payload ℝ}
-  (seeds : ℕ → Option (CROWN.FlatBox ℝ)) (inputs : List (Op.Value ℝ))
-  (values : Array (List (Op.Value ℝ))),
+  (seeds : ℕ → Option (CROWN.FlatBox ℝ)) (inputs : List (ErasedValue ℝ))
+  (values : Array (List (ErasedValue ℝ))),
   NoBackendEnclosure G →
     (∀ (id k : ℕ) (p : Port),
-        G.nodes[id]? = some (IR.Node.input k p) →
+        (G.nodes IR.Node)[id]? = some (IR.Node.input k p) →
           ∀ (B : CROWN.FlatBox ℝ),
             seeds id = some B →
-              ∀ (x : Op.Value ℝ) (y : Port.Carrier ℝ p)
-                  (v : CROWN.Graph.FlatTensor ℝ),
+              ∀ (x : ErasedValue ℝ) (y : Port.Carrier ℝ p)
+                  (v : CROWN.FlatTensor ℝ),
                 inputs[k]? = some x → p.read x = Except.ok y → flatOf ⟨p, y⟩ = some v →
                     Directed.Encloses B v) →
       G.run P inputs = Except.ok values →
-        ∀ id < G.nodes.size,
+        ∀ id < (G.nodes IR.Node).size,
           ∀ (B : CROWN.FlatBox ℝ),
             (certify G P seeds)[id]! = some B →
               (runIBP G P seeds)[id]! = some B ∧
-                ∀ (v : CROWN.Graph.FlatTensor ℝ), runVal values id = some v →
+                ∀ (v : CROWN.FlatTensor ℝ), runValue? values id = some v →
                     Directed.Encloses B v
 ```
 
@@ -681,8 +681,8 @@ certificate box gets no claim, so the theorem is no promise that every node is b
 statement is over $`ℝ`. The `ctGraph` demonstration used `Float`, and applying the real theorem to a
 rounded pass requires an arithmetic bridge. Backends with `LawfulBoundOps` and
 `LawfulNonlinearBoundOps` have the full forward theorem `Op.Directed.encloses_of_run` (the
-rounded-real `FP32` model satisfies these scalar requirements). That theorem covers every operator
-the pass boxes, given a real payload that holds the real value of each rounded constant and
+rounded reals `Rounded format` satisfy these scalar requirements). That theorem covers every
+operator the pass boxes, given a real payload that holds the real value of each rounded constant and
 enclosed inputs, and establishes enclosure for every returned box without assuming intermediate
 enclosures. For an objective of the output's width and an input box enclosing graph input `0`,
 `Op.backwardObjectiveBox?_of_run` carries these enclosures through the backward sweep and
@@ -694,12 +694,12 @@ Host `Float` has no such lawful arithmetic instance. Using FloatLib binary32 in 
 fixes the reference binary32 operations for replay, but doesn't by itself provide that bridge. The
 {ref "fp32-soundness"}[floating-point soundness chapter] develops the relevant distinction.
 
-The leaf artifact above carries no graph or transfer evidence, so
-this theorem can't be applied to it directly. The CROWN replay diagnostic has a theorem,
-`CROWNNode.replayAgrees_spec`, establishing local consistency of its binary32 replay, but no real
-enclosure follows from it. The CROWN node verdict `CROWNNode.check` decides with
-`FiniteArtifact.accepts` instead, and `FiniteArtifact.accepts_graph_sound` proves its requested
-output inequalities for every real input in the box, on linear/ReLU chains.
+The leaf artifact above carries no graph or transfer evidence, so this theorem can't be applied to
+it directly. The CROWN replay diagnostic has a theorem, `CROWNNode.replayAgrees_spec`, establishing
+that the certificate's affine table is its binary32 replay table, but no real enclosure follows from
+it. The CROWN node verdict `CROWNNode.check` decides with `FiniteArtifact.isAccepted` instead, and
+`FiniteArtifact.isAccepted_graph_sound` proves its requested output inequalities for every real
+input in the box, on linear/ReLU chains.
 
 The last lines of the output are worth reading literally. Choose a valid node `id` and a box `B`.
 If the certificate contains `some B` at that node, the theorem concludes that the interval pass
@@ -725,11 +725,14 @@ leaf entry point takes a file path:
 AbCROWNLeaf.check : String → IO Report
 ```
 
-Each checker returns a `Report`. Its lines describe the checks and the reason for a rejection; the
-reason is `none` when the artifact was accepted (`Report.ok`). The checkers print nothing, so
-another Lean workflow can inspect the report. The `verify` CLI prints the lines and raises
-`IO.userError` with the reason, so a leaf that fails gives an unsuccessful shell exit. Reading and
-parsing the file may still raise an error before any report exists.
+Each checker returns a `Report`, `accepted claim lines` or `rejected reason lines`
+(`Report.isAccepted` tells them apart). The lines describe the checks. The claim says what an
+acceptance establishes: the producer's consistency (`AbCROWNLeaf.check`), a reference replay at the
+checker's scalar (`IBP.check`, `IBPNode.check`) or exact-real safety (`CROWNNode.check`), the only
+one about the real graph. The checkers print nothing, so another Lean workflow can inspect the
+report. The `verify` CLI prints the lines and raises `IO.userError` with the reason, so a leaf that
+fails gives an unsuccessful shell exit. Reading and parsing the file may still raise an error before
+any report exists.
 
 ```lean (name := nodeEntries)
 -- Check one host-Float output box, with an optional
@@ -772,12 +775,12 @@ IBPNode.check : IR.Graph →
 CROWNNode.check : IR.Graph →
   IR.Payload
       (ExecFloat.Binary 8 23 FloatFormat.Encoding.ieee (FloatFormat.Encoding.ieee.defaultBias 8)
-        CROWNNode.nodeMismatch._proof_1 CROWNNode.nodeMismatch._proof_2
-        CROWNNode.nodeMismatch._proof_3 CROWNNode.nodeMismatch._proof_4) →
+        CROWNNode.nodeShapeMismatch._proof_1 CROWNNode.nodeShapeMismatch._proof_2
+        CROWNNode.nodeShapeMismatch._proof_3 CROWNNode.nodeShapeMismatch._proof_4) →
     CROWN.FlatBox
         (ExecFloat.Binary 8 23 FloatFormat.Encoding.ieee (FloatFormat.Encoding.ieee.defaultBias 8)
-          CROWNNode.nodeMismatch._proof_1 CROWNNode.nodeMismatch._proof_2
-          CROWNNode.nodeMismatch._proof_3 CROWNNode.nodeMismatch._proof_4) →
+          CROWNNode.nodeShapeMismatch._proof_1 CROWNNode.nodeShapeMismatch._proof_2
+          CROWNNode.nodeShapeMismatch._proof_3 CROWNNode.nodeShapeMismatch._proof_4) →
       FiniteArtifact.Query → String → IO Report
 ```
 
@@ -785,14 +788,14 @@ CROWNNode.check : IR.Graph →
 CROWNNode.replayDiagnostic : IR.Graph →
   IR.Payload
       (ExecFloat.Binary 8 23 FloatFormat.Encoding.ieee (FloatFormat.Encoding.ieee.defaultBias 8)
-        CROWNNode.nodeMismatch._proof_1 CROWNNode.nodeMismatch._proof_2
-        CROWNNode.nodeMismatch._proof_3 CROWNNode.nodeMismatch._proof_4) →
+        CROWNNode.nodeShapeMismatch._proof_1 CROWNNode.nodeShapeMismatch._proof_2
+        CROWNNode.nodeShapeMismatch._proof_3 CROWNNode.nodeShapeMismatch._proof_4) →
     List
         (CROWN.FlatBox
           (ExecFloat.Binary 8 23 FloatFormat.Encoding.ieee
             (FloatFormat.Encoding.ieee.defaultBias 8)
-            CROWNNode.nodeMismatch._proof_1 CROWNNode.nodeMismatch._proof_2
-            CROWNNode.nodeMismatch._proof_3 CROWNNode.nodeMismatch._proof_4)) →
+            CROWNNode.nodeShapeMismatch._proof_1 CROWNNode.nodeShapeMismatch._proof_2
+            CROWNNode.nodeShapeMismatch._proof_3 CROWNNode.nodeShapeMismatch._proof_4)) →
       String → IO (Array String)
 ```
 
@@ -822,8 +825,8 @@ endpoint and to nearest for a coefficient), and it overflows as section 7.4 says
 direction. To nearest, a magnitude of at least `2 ^ 128 - 2 ^ 103` (halfway between the largest
 finite value and `2 ^ 128`) is the infinity of its sign, and a smaller one is finite. So `1e39` is
 `+∞` as an upper endpoint or a coefficient and the largest finite value as a lower endpoint (and
-`-1e39` symmetrically). For the infinities, the writers `NodeReplay.flatBoxValue` and
-`NodeReplay.affineBoundsValue?` emit `±1e39`. The replay diagnostic reports a `crown` entry that
+`-1e39` symmetrically). For the infinities, the writers `NodeReplay.flatBoxToJson` and
+`NodeReplay.affineBoundsToJson?` emit `±1e39`. The replay diagnostic reports a `crown` entry that
 differs from Lean's replay in any bit. Matrix entries must be finite, and an offset may be the
 infinity that bounds nothing on its side (`-∞` in `loC` and `+∞` in `hiC`), but the other infinity
 is refused. `CROWNNode.check` refuses an infinite coefficient in every entry it decodes: those of
@@ -859,9 +862,10 @@ When reporting an accepted artifact, name the checker and the condition it estab
 - `abcrown-leaf` checks a structural leaf artifact.
 - `IBPNode.check` recomputes the authoritative binary32 interval trace and requires the imported
   node boxes to contain it.
-- `CROWNNode.check` accepts exactly when `FiniteArtifact.accepts` does (`CROWNNode.verdict_ok`).
+- `CROWNNode.check` accepts exactly when `FiniteArtifact.isAccepted` does
+  (`CROWNNode.verdict_isAccepted_iff`).
   That decision checks the affine bounds of a CROWN certificate on a linear/ReLU chain against
-  exact rational transfers, and `FiniteArtifact.accepts_graph_sound` proves the requested output
+  exact rational transfers, and `FiniteArtifact.isAccepted_graph_sound` proves the requested output
   inequalities for every real input in the box.
 - `CROWNNode.replayDiagnostic` is not a verdict. It recomputes α-CROWN transfers for the supported
   CROWN fragment, validates any IBP-stable phase tags, and lists where the affine transcript
@@ -966,8 +970,11 @@ leaves out the optional `witness_margin`, so the checker recomputes each margin 
 recomputation at the schema tolerance, so a wrong one is caught as a disagreement rather than
 believed.
 
-A dump with one leaf and no list is accepted too, as is JSON Lines with one domain per line, since
-producers stream terminal domains as they are closed.
+A dump with one leaf and no list is accepted too, with its root and `default_threshold` read as a
+list's are, and so is JSON Lines with one domain per line, since producers stream terminal domains
+as they are closed. Every number is copied exactly: the exporter reads each JSON number as the
+decimal it spells and writes that decimal back, so the checker compares the producer's rationals
+and not their binary64 roundings.
 
 Run `scripts/lake.sh exe verify -- list` to see the other registered certificate and workflow
 checkers, including the IBP certificate (`ibp-cert`), PINN, spline, ODE and TorchLean-to-IR

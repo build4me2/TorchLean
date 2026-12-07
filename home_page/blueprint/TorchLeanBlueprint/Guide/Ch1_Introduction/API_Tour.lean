@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -29,7 +28,8 @@ import TorchLean.NN.Text.Generation
 import TorchLean.NN.Trainer.Constructor
 import TorchLean.NN.Trainer.Train
 import TorchLean.NN.Data.Image
-import TorchLean.Verify.Lowering
+import TorchLean.NN.Sequential.Execution
+import TorchLean.Verify.CROWN.Arithmetic
 import TorchLeanBlueprint.Bib
 import TorchLeanBlueprint.Roles
 import TorchLean.NN.Loss
@@ -38,7 +38,7 @@ import TorchLean.Verify.Trainer
 
 open Verso.Genre Manual
 open Verso.Genre.Manual.InlineLean
-open TorchLean Trainer.Objective
+open TorchLean
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 
 open FloatLib.Floats (ExecFloat)
@@ -177,7 +177,7 @@ With fifteen exponent bits and 112 fraction bits, the same constructor selects b
 custom widths use that API too (subject to its width and bias constraints).
 {ref "tensors-shapes"}[Tensors And Shapes] carries a binary128 value through a typed model's
 parameters, output, and derivatives, and that CPU path also supports `nn.sgdStep` in the selected
-type. On CPU, `trainer.openTyped` preserves the selected scalar through supervised samples,
+type. On CPU, `trainer.open (.cpu α)` preserves the selected scalar through supervised samples,
 reports, and model-state checkpoints (supply typed initial state to retain the extra digits from
 the start). But the ordinary trainer's `ieee` arithmetic setting selects binary32, and it isn't a
 width parameter.
@@ -307,15 +307,15 @@ while `Tensor.dot` provides the specification operation and the `einsum` example
 contraction notation. This tensor fold doesn't record the autograd graph used by the training
 runtime.
 
-Matrix products are named after the ranks they combine:
+`Tensor.matmul` multiplies matrices and vectors, reading the ranks off the shapes:
 
 ```lean (name := atMat)
 -- Compare matrix multiplication, row sums, column sums, and
 -- the identity matrix.
 #eval Tensor.matmul atM atR
-#eval Tensor.matvec atM (Tensor.ones [3])
-#eval Tensor.vecmat (Tensor.ones [2]) atM
-#eval Tensor.identity (α := Float) 3
+#eval Tensor.matmul atM (Tensor.ones [3])
+#eval Tensor.matmul (Tensor.ones [2]) atM
+#eval Tensor.eye (α := Float) 3
 ```
 
 ```leanOutput atMat (whitespace := lax)
@@ -336,8 +336,9 @@ Matrix products are named after the ranks they combine:
 
 For the matrix product, each row of `atM` meets the two columns of `atR`: the first row gives
 $`1+3=4` and $`2+3=5`, and the second gives $`10` and $`11`. Then two all-ones vectors expose the
-direction of multiplication: `matvec` adds across each row, whereas `vecmat` adds down each column.
-Last comes the three-by-three identity matrix.
+direction of multiplication: a vector on the right is a column, so the product adds across each
+row, whereas a vector on the left is a row, so the product adds down each column. Last comes the
+three-by-three identity matrix.
 
 `matmul` contracts the left matrix's columns with the right matrix's rows, requiring those
 dimensions to agree. Since `atM` has shape `[2, 3]`, `Tensor.matmul atM atM` fails that check.
@@ -346,11 +347,12 @@ dimensions to agree. Since `atM` has shape `[2, 3]`, `Tensor.matmul atM atM` fai
 
 These contractions differ in which axes they sum over and which they keep, and `einsum` expresses
 that choice with names for the axes: input indices absent from the output are summed, while output
-indices describe the result shape. This notation is scoped syntax, so it needs one extra `open`:
+indices describe the result shape. This notation is scoped syntax, so it needs
+`open scoped TorchLean.Einops`:
 
 ```lean (name := atEin)
 section
-open TorchLean.Tensor
+open scoped TorchLean.Einops
 
 -- The dot product from a moment ago, as one contraction.
 #eval einsum atU, atV "i, i ->"
@@ -423,7 +425,7 @@ checks the corresponding dimensions while elaborating the expression:
 -- Reusing M makes the shared axis length three on the left
 -- but two on the right.
 section
-open TorchLean.Tensor
+open scoped TorchLean.Einops
 
 example :=
   einsum atM, atM
@@ -451,7 +453,7 @@ We can also reduce these entries to a scalar loss, apply ReLU, or select a row:
 -- Read these results in order: mean, mean squared error,
 -- ReLU, entry, row, entry.
 #eval Tensor.mean atU [⟨0, by decide⟩] false
-#eval Tensor.meanSquaredError atU atV
+#eval Tensor.mseLoss atU atV
 #eval Tensor.relu ([-1.0, 0.0, 2.0] : Tensor Float [3])
 #eval atU[0]
 #eval atM[1]
@@ -542,8 +544,8 @@ def atBatch : Tensor Float [2, 2, 3] :=
   [[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
    [[7.0, 8.0, 9.0], [10.0, 11.0, 12.0]]]
 
-#eval Tensor.flattenAfter [2] atBatch
-#eval Tensor.take atBatch 1 1
+#eval Tensor.flatten [2] atBatch
+#eval Tensor.narrow atBatch ⟨1, by decide⟩ 0 1
 ```
 ```leanOutput atPlumb (whitespace := lax)
 [[1.000000, 2.000000, 3.000000, 4.000000, 5.000000, 6.000000],
@@ -553,11 +555,14 @@ def atBatch : Tensor Float [2, 2, 3] :=
 [[[1.000000, 2.000000, 3.000000]], [[7.000000, 8.000000, 9.000000]]]
 ```
 
-`flattenAfter [2]` says which leading shape to hold fixed and flattens everything past it, so the
-result type is `Tensor Float [2, 6]` (Lean computes the `6` as $`2\times3`). `take` keeps a prefix
-of one axis: `take atBatch 1 1` keeps the first row of each block and leaves the batch axis alone,
-giving `Tensor Float [2, 1, 3]`. `flattenAfter` names the preserved leading shape, while `take`
-receives its axis and count as arguments. Their shape contracts are discussed in
+`flatten [2]` says which leading shape to hold fixed and flattens everything past it, so the
+result type is `Tensor Float [2, 6]` (Lean computes the `6` as $`2\times3`); with
+`(middle := [3, 4]) (trailing := [5])` it flattens only the two middle axes of a `[2, 3, 4, 5]`
+tensor, giving `[2, 12, 5]`. `narrow` keeps
+`length` entries of one axis from `start`: `narrow atBatch ⟨1, by decide⟩ 0 1` keeps the first row
+of each block and leaves the batch axis alone, giving `Tensor Float [2, 1, 3]`. `flatten`
+names the preserved leading shape, while `narrow` receives its dim, start and length. Their shape
+contracts are discussed in
 {ref "torchlean_vs_pytorch"}[the comparison chapter].
 
 Going the other way, build an axis instead of removing one:
@@ -565,7 +570,7 @@ Going the other way, build an axis instead of removing one:
 ```lean (name := atPlumbBuild)
 -- Build rows from coordinates, join existing rows, then
 -- repeat a whole vector.
-#eval Tensor.dim fun (i : Fin 3) =>
+#eval Tensor.stackLeading fun (i : Fin 3) =>
   Tensor.ofFn fun (j : Fin 2) => (i.val * 2 + j.val).toFloat
 #eval Tensor.concat ([[1.0, 2.0]] : Tensor Float [1, 2])
   ([[3.0, 4.0], [5.0, 6.0]] : Tensor Float [2, 2])
@@ -587,7 +592,8 @@ repetition gives two copies of the same vector. Each construction fixes which en
 each leading slice, whereas a reshape can't recover the intended grouping from a differently
 ordered payload.
 
-`Tensor.dim` takes a function from an index to a tensor. Its return type fixes the shape of each
+`Tensor.stackLeading` takes a function from
+    an index to a tensor. Its return type fixes the shape of each
 selected tensor, so every entry in the stack must have that shape. `concat` joins on the leading
 axis and adds the counts (`1 + 2 = 3`) in the result type, and it can also join cache tensors when
 their token axis is leading and their remaining shapes agree. `repeatLeading` is broadcasting made
@@ -596,25 +602,25 @@ producing a stride-zero view.
 
 ## Slice Bounds As Proof Obligations
 
-`take` asks for a proof that the requested count fits. Its default tactic handles concrete
+`narrow` asks for a proof that `start + length` fits. Its default tactic handles concrete
 dimensions, but cannot prove that five rows fit in an axis of length two:
 
-```lean +error (name := atTakeTooMany)
+```lean +error (name := atNarrowTooMany)
 -- Axis 1 has length two, so a request to retain five
--- entries cannot supply hCount.
+-- entries cannot supply h.
 def atTooMany : Tensor Float [2, 5, 3] :=
-  Tensor.take atBatch 1 5
+  Tensor.narrow atBatch ⟨1, by decide⟩ 0 5
 ```
-```leanOutput atTakeTooMany
-could not synthesize default value for parameter 'hCount' using tactics
+```leanOutput atNarrowTooMany
+could not synthesize default value for parameter 'h' using tactics
 ```
-```leanOutput atTakeTooMany
+```leanOutput atNarrowTooMany
 unsolved goals
 ⊢ False
 ```
 
 That goal reduces to `False` because the requested count exceeds the dimension. PyTorch slicing
-clips this request to the available two rows, but TorchLean's `take` requires the specified count
+clips this request to the available two rows, but TorchLean's `narrow` requires `start + length`
 to fit. With a symbolic shape, the caller may need to supply a proof of the bound, as discussed in
 {ref "why_functional"}[the functional programming chapter] and used by the CIFAR crop in
 {src "TorchLeanExamples/Models/RealData.lean"}[`RealData.lean`].
@@ -629,9 +635,9 @@ variants return an `Option`:
 ```lean (name := atScalarAccess)
 -- Dynamic coordinates return an Option, including when an
 -- update is out of bounds.
-#eval atBatch.at? #[1, 0, 2]
-#eval atBatch.at? #[1, 0, 3]
-#eval (atBatch.set? #[0, 0, 0] 99.0).map (fun t => t[0])
+#eval atBatch.get? [1, 0, 2]
+#eval atBatch.get? [1, 0, 3]
+#eval (atBatch.set? [0, 0, 0] 99.0).map (fun t => t[0])
 ```
 ```leanOutput atScalarAccess
 some 9.000000
@@ -643,7 +649,7 @@ none
 some [[99.000000, 2.000000, 3.000000], [4.000000, 5.000000, 6.000000]]
 ```
 
-A coordinate array holds one index per axis. In `[1, 0, 2]`, the last index fits the final axis of
+A coordinate list holds one index per axis. In `[1, 0, 2]`, the last index fits the final axis of
 length three, and replacing it by three produces `none`. `set?` checks coordinates the same way and
 returns the updated tensor inside `some` (mapping over that result displays its first slice). And
 `atBatch` itself keeps its original first entry.
@@ -667,13 +673,13 @@ type already fixes:
 [[0.000000, 0.000000, 0.000000], [0.000000, 0.000000, 0.000000]]
 ```
 
-Seeded initializers infer both matrix dimensions from the type and take the seed as an argument,
-and repeating one with the same arguments reproduces its result:
+A seeded scheme takes its fans as data and the seed as an argument, and repeating it with the same
+arguments reproduces its result:
 
 ```lean (name := atInitSeeded)
--- The matrix shape supplies fan-out four and fan-in
--- three, and the seed fixes the draw.
-#eval (Init.xavierUniform (seed := 2026) :
+-- Fan-in three and fan-out four for a 4 × 3 weight;
+-- the seed fixes the draw.
+#eval (Init.tensor (.xavierUniform 3 4) (seed := 2026) :
   Tensor Float [4, 3])
 ```
 
@@ -684,7 +690,7 @@ and repeating one with the same arguments reproduces its result:
  [-0.674830, -0.151913, -0.376110]]
 ```
 
-`Init.kaimingUniform` infers its matrix dimensions the same way (it uses fan-in scaling for ReLU).
+`.kaimingUniform fanIn` scales by the fan-in alone, for a layer before a ReLU.
 Both work for executable scalars with a `FromFloat` instance. For constant tensors,
 `Tensor.full`, `Tensor.zeros`, and `Tensor.ones` are the canonical constructors.
 
@@ -811,14 +817,14 @@ def atXs : Tensor Float [4, 2] :=
 def atYs : Tensor Float [4, 1] :=
   [[0.2], [1.0], [1.0], [1.8]]
 
-def atDataset : Trainer.Dataset [2] [1] :=
+def atDataset : Data.Dataset [2] [1] :=
   Data.fromTensors atXs atYs
 
 #check atDataset
 ```
 
 ```leanOutput atData (whitespace := lax)
-atDataset : Trainer.Dataset [2] [1]
+atDataset : Data.Dataset [2] [1]
 ```
 
 A dataset's type records the shape of *one* input and *one* target. `Data.fromTensors` checks that
@@ -833,7 +839,7 @@ where this dataset requires shape `[1]`:
 -- [1] to scalar shape [].
 def atFlat : Tensor Float [4] := [0.2, 1.0, 1.0, 1.8]
 
-example : Trainer.Dataset [2] [1] :=
+example : Data.Dataset [2] [1] :=
   Data.fromTensors atXs atFlat
 ```
 
@@ -866,7 +872,7 @@ validated once, before values enter a statically shaped dataset.
 -- observes it before any optimizer step.
 def atTrainer : Trainer [2] [1] :=
   Trainer.create atSmall
-    { objective := mse
+    { objective := .mse
       optimizer := optim.adam { lr := 0.03 }
       seed := 2026 }
 
@@ -932,7 +938,8 @@ steps=200 arithmetic=native scalar=Float32 loss=1.813294 -> 0.000142
 prediction after training  = [0.132935]
 ```
 
-`trainer.train` returns a `Trainer.Result` and doesn't mutate the `atTrainer` definition (TorchLean
+`trainer.train` returns a `Trainer.TrainedModel` and doesn't mutate the `atTrainer`
+    definition (TorchLean
 values are immutable), so the trained parameters live in the result. From there, `trained.state`
 reads the parameters back as `Float` tensors, `trained.save path` writes a checkpoint, and
 `Trainer.load atTrainer path atDataset` rebuilds a result from that file. And the summary line
@@ -983,8 +990,9 @@ claim about the trained result would need its trained payload instead:
 -- Lower the initial state explicitly. This payload has
 -- not been replaced by trained weights.
 def atLowered :
-    Except String (IR.LoweredModel Float) :=
-  Verification.lowerForwardToIR atBuilt
+    Except String (IR.LoweredGraph Float) :=
+  IR.lowerForward
+    (nn.Sequential.forward atBuilt (α := Float))
     (nn.initialState atBuilt)
 
 #eval match atLowered with
@@ -999,7 +1007,7 @@ def atLowered :
 `atBuilt` supplies the architecture and `nn.initialState atBuilt` supplies fresh initialized
 weights (distinct from the trained state above). For this particular payload, the verifier also
 needs a region and an output condition. Lowering returns an error for an unsupported operation or
-malformed input, and on success the artifact identifies the node where the input region belongs:
+malformed input, and on success the graph's first node is its input, where the region belongs:
 
 ```lean (name := atLowerInput)
 -- A successful lowering still carries an input node whose
@@ -1009,7 +1017,7 @@ malformed input, and on success the artifact identifies the node where the input
   | .error message => IO.println s!"error: {message}"
   | .ok lowered =>
     let shape : Except String Shape :=
-      match lowered.graph.nodes[lowered.input.node]? with
+      match lowered.graph.nodes.toList.head? with
       | some (.input _ p) => .ok p.shape
       | _ => .error "no graph input"
     IO.println s!"verifier input shape = {shape}"
@@ -1039,7 +1047,7 @@ Verification lowering requires one extra import:
 ```
 -- Lowering is an additional interface on top of the
 -- application API.
-import TorchLean.Verify.Lowering
+import TorchLean.Verify.CROWN.Arithmetic
 ```
 
 The application imports at the start of the chapter come from `TorchLean.NN`, which never imports
@@ -1054,7 +1062,7 @@ output tensors have shape `[]`:
 ```lean (name := atGrad)
 -- Seed the scalar output cotangent with one to obtain the
 -- derivative of square at three.
-def atSquare : autograd.Function [] [] :=
+def atSquare : autograd.TensorFunction [] [] :=
   fun x => nn.functional.square x
 
 #eval do

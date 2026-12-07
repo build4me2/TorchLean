@@ -786,25 +786,6 @@ def ijepa2023 : Citable := .arXiv
     year := 2023
     id := "2301.08243" }
 
-/-- VICReg, whose variance and covariance terms the self-supervised proofs bound. -/
-@[bib "vicreg2022"]
-def vicreg2022 : Citable := .arXiv
-  { title :=
-      inlines!"VICReg: Variance-Invariance-Covariance Regularization for \
-        Self-Supervised Learning"
-    authors := #[inlines!"Adrien Bardes", inlines!"Jean Ponce", inlines!"Yann LeCun"]
-    year := 2022
-    id := "2105.04906" }
-
-/-- Barlow Twins, the redundancy-reduction objective compared against VICReg. -/
-@[bib "barlowtwins2021"]
-def barlowtwins2021 : Citable := .arXiv
-  { title := inlines!"Barlow Twins: Self-Supervised Learning via Redundancy Reduction"
-    authors := #[inlines!"Jure Zbontar", inlines!"Li Jing", inlines!"Ishan Misra",
-      inlines!"Yann LeCun", inlines!"Stéphane Deny"]
-    year := 2021
-    id := "2103.03230" }
-
 /-! ## Reinforcement learning -/
 
 /-- Deep Q-networks, the value-based baseline in the reinforcement-learning chapter. -/
@@ -844,5 +825,19 @@ def ppo2017 : Citable := .arXiv
       inlines!"Prafulla Dhariwal", inlines!"Alec Radford", inlines!"Oleg Klimov"]
     year := 2017
     id := "1707.06347" }
+
+/-- Blackwell's monotonicity and discounting conditions, which `RL.MDP.LawfulTransition` states for
+the transition law. -/
+@[bib "blackwell1965"]
+def blackwell1965 : Citable := .article
+  { title := inlines!"Discounted Dynamic Programming"
+    authors := #[inlines!"David Blackwell"]
+    journal := inlines!"The Annals of Mathematical Statistics"
+    year := 1965
+    month := none
+    volume := inlines!"36"
+    number := inlines!"1"
+    pages := some (226, 235)
+    url := some "https://doi.org/10.1214/aoms/1177700285" }
 
 end TorchLeanBlueprint.Bib

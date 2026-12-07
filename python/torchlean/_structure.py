@@ -3,7 +3,8 @@
 `_structure_kind` plans one call, and the components of tuple-valued operators are read through
 `_projection`. Beside `_fx._TENSOR_VALUES`, the capture's state lives here: the folded index
 constants (`_FOLDED`), the exported signature's buffers (`_BUFFERS`, `_OUTPUT_TARGETS`,
-`_BUFFER_UPDATES`) and the dropout masks (`_DROPOUT_MASKS`), all emptied by `_graph._reset`.
+`_BUFFER_UPDATES`), the dropout masks (`_DROPOUT_MASKS`) and the nodes of tuple-valued registered
+operators (`_RESULTS`), all emptied by `_graph._reset`.
 """
 
 from __future__ import annotations
@@ -21,12 +22,13 @@ from ._fx import (_FLOATING, _INDEX_DTYPES, _INT64, _TENSOR_VALUES, _broadcast_k
                   _reshape_kind, _shape_from_arg, _spatial_tuple, _target_name, _top_k_mask,
                   _torch_dtype, _zeros_like)
 from ._artifact import _LEFT_FOLD, _element, _integer
+from ._table import op_record
 from ._pointwise import (_append_node, _argument, _broadcast_to, _cast_to, _round_once,
                          _scalar_constant)
 
 
 _COMPONENTS = {
-    'aten.native_layer_norm.default': (0,),
+    'aten.native_layer_norm.default': (0, 1, 2),
     'aten._native_batch_norm_legit_no_training.default': (0,),
     'aten.max_pool2d_with_indices.default': (0, 1),
     'aten.max_pool3d_with_indices.default': (0, 1),
@@ -56,7 +58,6 @@ _FX_COMPONENTS = {
     'aten.frexp.Tensor': ((torch.frexp,), ('frexp',), ('mantissa', 'exponent')),
 }
 _COMPONENT_OWNERS = {
-    'aten.native_layer_norm.default': 'the mean and reciprocal standard deviation outputs',
     'aten._native_batch_norm_legit_no_training.default': 'the saved statistics outputs',
     'aten._embedding_bag.default': 'the offset2bag, bag size and max index outputs',
     'aten.embedding_bag.padding_idx': 'the offset2bag, bag size and max index outputs',
@@ -179,18 +180,13 @@ def _index_operand(value, name):
     return value
 
 
-def _op_record(tag, fields):
-    # The codec record of the registered operator `tag` of TorchLean.Op, fields in binder order.
-    return {'version': _op_table()['version'], 'tag': tag, 'fields': fields}
-
-
 def _registered_node(nodes, tag, fields, parents, shape, dtype, scalar=None, output=0):
     # The one constructor of an IR node holding a registered operator of TorchLean.Op: output
     # `output` of the operator whose codec record is (tag, fields), its value ports at `scalar`
     # (the node's dtype unless given).
     scalar = dtype if scalar is None else scalar
     return _append_node(nodes, {'kind': "custom", 'primitive': 'op',
-                                'op': _op_record(tag, fields), 'scalar': scalar,
+                                'op': op_record(tag, fields, _op_table()), 'scalar': scalar,
                                 'output': output, 'parents': parents, 'shape': shape,
                                 'dtype': dtype})
 
@@ -270,7 +266,8 @@ def _check_moved(name, dtype, accumulate=False):
 
 def _advanced_axes(node, source, indices, accumulate=False):
     # The indexed axes and the broadcast index shape of index.Tensor and index_put. A Boolean or
-    # uint8 mask index has a data-dependent result shape and is refused.
+    # uint8 mask index, whose result shape depends on the data, is refused: `_dynamic.rewrite`
+    # has replaced an index.Tensor by one mask already.
     name = _target_name(node.target)
     extents = _shape_from_arg(source)
     _check_moved(name, _node_dtype(source), accumulate)
@@ -295,6 +292,20 @@ def _slice_positions(extent, start, end, step):
     if step is None: step = 1
     if int(step) <= 0: raise NotImplementedError('a slice step must be positive')
     return list(range(*slice(start, end, int(step)).indices(extent)))
+
+
+def _scattered_at(node):
+    # Whether a scatter's index is computed from the inputs or repeats a target. Either is a step
+    # of Op.scatter at complete coordinates built in the IR, which folds the updates of a repeated
+    # target in row-major order of the index; PyTorch leaves that order, and the winner of a
+    # replacement, unspecified. Any other is one scatter node holding every coordinate.
+    index = _index_constant(_argument(node, 2, 'index'))
+    if index is None:
+        return True
+    extents = _shape_from_arg(_argument(node, 0, 'input', 'self'))
+    coords = _coordinates(index, _normalize_axis(_argument(node, 1, 'dim'), len(extents)),
+                          extents)
+    return len({tuple(c) for c in coords.reshape(-1, len(extents)).tolist()}) != index.numel()
 
 
 def _coordinates(index, dim, extents):
@@ -589,21 +600,26 @@ def _running_kind(producer, source, eps):
 
 
 def _moments_kind(source, mode, weight, bias, eps, output, groups=1, running=None,
-                  record=False):
+                  record=False, normalized=0):
     # A group norm (statistics over each group of channels and the spatial axes) or a training
     # batch norm (over every axis but channel axis 1), output 0 the normalized values, 1 the
-    # means and 2 the reciprocal standard deviations. With running = (running_mean,
+    # means and 2 the reciprocal standard deviations; or the statistics of a layer norm (outputs
+    # 1 and 2 only) over its `normalized` trailing axes. With running = (running_mean,
     # running_var, momentum) outputs 3 and 4 are the updated running statistics, and `record`
     # keeps them as the updates of those buffers (_BUFFER_UPDATES) when output 0 is emitted.
     # The root of var + eps is taken as it stands, as in PyTorch: NaN where the sum is negative.
     extents = _shape_from_arg(source)
-    if len(extents) < 2 or _node_dtype(source) not in _FLOATING:
+    if mode == 'layer':
+        if _node_dtype(source) not in _FLOATING or not 0 < normalized <= len(extents):
+            raise NotImplementedError('layer norm statistics need a floating operand of the '
+                                      'normalized rank')
+    elif len(extents) < 2 or _node_dtype(source) not in _FLOATING:
         raise NotImplementedError(f'{mode} norm needs a floating operand with a channel axis 1')
-    if extents[1] % groups:
+    elif extents[1] % groups:
         raise NotImplementedError('group norm needs the groups to divide the channels')
     eps = float(eps)
     plan = {'op': 'moments', 'operands': [source, weight, bias], 'mode': mode,
-            'groups': groups, 'eps': eps, 'output': output}
+            'groups': groups, 'eps': eps, 'output': output, 'normalized': normalized}
     if running is not None:
         mean, var, momentum = running
         dtype, channels = _node_dtype(source), int(extents[1])
@@ -718,7 +734,7 @@ def _program_outputs(refs, convert, example_tensors):
 _DROPOUT_MASKS = {}
 # The ATen operators whose rules draw from TorchLean's generator under their node's key: rand,
 # randn and randperm (`_artifact._random_key`), and dropout and native_dropout where their train
-# flag (argument 2) is set, by Op.bernoulliMask.
+# flag (argument 2) is set, by Op.bernoulli.
 _SAMPLERS = ('aten.rand.default', 'aten.randn.default', 'aten.randperm.default')
 _DROPOUTS = ('aten.dropout.default', 'aten.native_dropout.default')
 
@@ -809,11 +825,16 @@ def _component_kind(node, producer, index):
         shape, dtype = _shape_from_arg(source), _node_dtype(source)
         if dtype not in _FLOATING:
             raise NotImplementedError(f'frexp of a {dtype} tensor is not imported')
-        return _registered_kind('frexp', [{'shape': shape}], [source], shape, shape, index)
+        return _registered_kind('frexp', [{'shape': shape}], [source], shape, shape, index,
+                                producer=producer)
     if name == 'aten.native_layer_norm.default':
         normalized = [int(size) for size in producer.args[1]]
         weight, bias = _argument(producer, 2, 'weight'), _argument(producer, 3, 'bias')
         rank = len(_shape_from_arg(source))
+        if index:
+            # The means and reciprocal standard deviations over the normalized axes, kept.
+            return _moments_kind(source, 'layer', None, None, _argument(producer, 4, 'eps'),
+                                 index, normalized=len(normalized))
         return _normalization("layer_norm", source, _argument(producer, 4, 'eps'),
                               {'dims': list(range(rank - len(normalized), rank))}, normalized,
                               gamma=weight, beta=bias)
@@ -899,15 +920,36 @@ def _component_kind(node, producer, index):
 
 
 def _registered_kind(tag, fields, operands, input_shape, result_shape, output=0,
-                     broadcast=False):
+                     broadcast=False, producer=None):
     # Output `output` of the registered operator `tag` of TorchLean.Op, its codec record's fields
     # in binder order and its value ports at the first operand's dtype. Each operand is reshaped
     # to `input_shape` first when that differs from its shape, or broadcast to it with
-    # `broadcast`.
+    # `broadcast`. With `producer`, the FX node of a tuple-valued operator whose results have
+    # `result_shape` and whose result 0 is a value, every component reads one node (`_result`).
     return {'kind': tag, '_plan': {'op': 'registered', 'operands': operands, 'tag': tag,
                                    'fields': fields, 'scalar': _node_dtype(operands[0]),
                                    'output': output, 'input_shape': input_shape,
-                                   'result_shape': result_shape, 'broadcast': broadcast}}
+                                   'result_shape': result_shape, 'broadcast': broadcast,
+                                   'producer': producer}}
+
+
+# The IR node of each tuple-valued registered operator, keyed by its FX node: the operator's one
+# step, read at its result 0.
+_RESULTS = {}
+
+
+def _result(nodes, producer, output, shape, dtype, make):
+    # Result `output`, of `shape` and `dtype`, of the tuple-valued registered operator of the FX
+    # node `producer`: its one node, which `make()` appends where the first component is read and
+    # which holds result 0, or a `result` node of that node, which reads the operator's step at
+    # `output` rather than computing it again.
+    node = _RESULTS.get(producer)
+    if node is None:
+        node = _RESULTS[producer] = make()
+    if output == 0:
+        return node
+    return _append_node(nodes, {'kind': 'result', 'parents': [node], 'output': output,
+                                'shape': shape, 'dtype': dtype})
 
 
 def _topk_kind(producer, source, index):
@@ -927,7 +969,8 @@ def _topk_kind(producer, source, index):
         raise NotImplementedError('topk with sorted=False: ATen leaves the order of the k '
                                   'entries unspecified')
     return {'kind': "topk", '_plan': {'op': 'topk', 'operands': [source], 'dim': dim, 'k': k,
-                                      'largest': largest is not False, 'output': index}}
+                                      'largest': largest is not False, 'output': index,
+                                      'producer': producer}}
 
 
 def _mutates(node):
@@ -992,8 +1035,8 @@ def _fresh_destination(node):
 
 
 def _order_kind(name, producer, source, index=0):
-    # The values of a running extremum, of a stable sort, or of max.dim and min.dim, or their
-    # indices (component 1), the registered operator's index output.
+    # The values (component 0) or the indices (component 1) of a running extremum or a stable
+    # sort, both read from the registered operator's one node, or of max.dim and min.dim.
     shape, dtype = _shape_from_arg(source), _node_dtype(source)
     if not shape:
         raise NotImplementedError(f'{name} of a rank-0 tensor is not imported')
@@ -1007,20 +1050,15 @@ def _order_kind(name, producer, source, index=0):
                                       'and +0 among them, either way; the IR sort is stable')
         dim = _normalize_axis(producer.kwargs.get('dim', -1), len(shape))
         descending = bool(producer.kwargs.get('descending', False))
-        if index == 1:
-            return _registered_kind('sort', [{'shape': shape}, {'nat': dim}, {'bool': descending},
-                                             {'element': _element(dtype, _op_table())}],
-                                    [source], shape, shape, 1)
-        return {'kind': "sort", 'dim': dim, 'descending': descending, '_operands': [source]}
+        return _registered_kind('sort', [{'shape': shape}, {'nat': dim}, {'bool': descending},
+                                         {'element': _element(dtype, _op_table())}],
+                                [source], shape, shape, index, producer=producer)
     dim = _normalize_axis(_argument(producer, 1, 'dim'), len(shape))
     if name in ('aten.cummax.default', 'aten.cummin.default'):
         # cummax_cummin_helper takes a later equal entry and a later NaN, as the IR does.
         tag = 'cummax' if name == 'aten.cummax.default' else 'cummin'
-        if index == 1:
-            return _registered_kind(tag, [{'shape': shape}, {'nat': dim}, _LEFT_FOLD], [source],
-                                    shape, shape, 1)
-        return {'kind': "cummax" if name == 'aten.cummax.default' else "cummin", 'dim': dim,
-                '_operands': [source]}
+        return _registered_kind(tag, [{'shape': shape}, {'nat': dim}, _LEFT_FOLD], [source],
+                                shape, shape, index, producer=producer)
     if shape[dim] == 0:
         raise NotImplementedError(f'{name} of an empty axis has no value')
     if index == 1:
@@ -1562,7 +1600,7 @@ def _structure_kind(node, model=None):
         return {'kind': "gather", '_plan': {'op': 'grid_sample', 'operands': [source, grid],
                                             'mode': mode, 'padding': padding, 'align': align}}
     if _is_op(node, _SAMPLERS):
-        # TorchLean's generator under a key fixed at capture (Op.randUniform, Op.randn, Op.sort
+        # TorchLean's generator under a key fixed at capture (Op.rand, Op.randn, Op.sort
         # of a uniform draw for a permutation), not PyTorch's stream. The overloads that take a
         # generator are other targets, refused.
         dtype = _node_dtype(node)
@@ -1716,8 +1754,9 @@ def _structure_kind(node, model=None):
     if _is_op(node, _SCATTER_WRITES):
         _fresh_destination(node)
     if _is_op(node, scatters, (torch.scatter, torch.scatter_add), ('scatter', 'scatter_add')) and \
-            _top_k_mask(node) is None and _index_constant(_argument(node, 2, 'index')) is None:
-        # Op.scatter on a runtime index, at complete coordinates built in the IR.
+            _top_k_mask(node) is None and _scattered_at(node):
+        # Op.scatter on a runtime index or one that repeats a target, at complete coordinates
+        # built in the IR.
         base = _argument(node, 0, 'input', 'self')
         extents = _shape_from_arg(base)
         dim = _normalize_axis(_argument(node, 1, 'dim'), len(extents))
@@ -1751,12 +1790,12 @@ def _structure_kind(node, model=None):
         update = _argument(node, 3, 'src', 'value')
         if node.kwargs.get('reduce') is not None:
             raise NotImplementedError('scatter with a reduce argument is not imported')
-        if isinstance(update, torch.fx.Node) and _shape_from_arg(update) != list(index.shape):
-            raise NotImplementedError('scatter reads only part of a larger source')
+        if isinstance(update, torch.fx.Node) and (
+                len(_shape_from_arg(update)) != index.dim() or
+                any(size < extent for size, extent in zip(_shape_from_arg(update), index.shape))):
+            raise NotImplementedError('scatter needs a source of the index rank, no shorter than '
+                                      'the index')
         coords = _coordinates(index, dim, extents)
-        if len({tuple(c) for c in coords.reshape(-1, len(extents)).tolist()}) != index.numel():
-            # PyTorch leaves the winner of a replacement, and the order of a sum, unspecified.
-            raise NotImplementedError('scatter with a repeated target is not imported')
         reduce = 'sum' if _is_op(node, sums, (torch.scatter_add,), ('scatter_add',)) else \
             'replace'
         return {'kind': "scatter", '_plan': {

@@ -66,7 +66,7 @@ $$`y=W_2\operatorname{ReLU}(W_1x+b_1)+b_2`
 
 twice, first with Lean's native `Float32` and then with the independent bit-level FloatLib binary32
 reference (`ExecFloat.Binary 8 23`). Both runs evaluate the typed graph and then compute the
-parameter and input VJPs through `autograd.model.vjp`.
+parameter and input VJPs through `autograd.Model.vjp`.
 
 Read the six named tensors in each report: the output, both weight gradients, both bias gradients,
 and the input gradient. The final line reports their maximum absolute difference after converting
@@ -83,8 +83,8 @@ A scalar output seeded with one asks how that output changes with each parameter
 weight and bias entries must follow the model's parameter order. Matching only the final output
 would miss, for example, a reverse rule that sends the right numbers to the wrong parameter tensor.
 Inspecting every gradient tensor checks that correspondence on this example.
-`NF.eval_approx_graphData` and `NF.backprop_approx_graphData` turn the same comparison into
-statements with explicit input and arithmetic hypotheses.
+`RuntimeApprox.GraphRuns.eval_approx` and `NF.backprop_approx_graphData` turn the same comparison
+into statements with explicit input and arithmetic hypotheses.
 
 # The Approximation Relation
 
@@ -110,13 +110,16 @@ Lean's signature says the same thing more tersely:
 ```
 ```leanOutput approxTensorSig (whitespace := lax)
 @ApproxTensor : {α : Type} → [inst : Storage α] →
-  {s : Shape} → (α → ℝ) → Tensor ℝ s → Tensor α s → ℝ → Prop
+  {s : Shape} → (α → ℝ) → Tensor ℝ s → Tensor α s → ℝ →
+  optParam (Tensor ℝ s → ℝ) maxAbs → Prop
 ```
 
-The last argument is the error bound. Because it's a separate argument, graph propagation can
-update the bound without rebuilding the tensor, and we can relate the same runtime value to several
-ideal values, each with its own error. The `toSpec` argument selects how to interpret the runtime
-scalar.
+The real number after the two tensors is the error bound, and the optional last argument is the
+norm that measures their difference, by default `Tensor.maxAbs`, the largest absolute entry, which
+gives the coordinatewise relation above. Because the bound is a separate argument, graph
+propagation can update it without rebuilding the tensor, and we can relate the same runtime value
+to several ideal values, each with its own error. The `toSpec` argument selects how to interpret
+the runtime scalar.
 
 A shared shape fixes which coordinates are compared. A budget of $`\varepsilon` permits that much
 error at each coordinate, so summing many coordinates can require a larger output budget even when
@@ -184,11 +187,11 @@ rounding bounds must cover the operands reached by this execution, which is why 
 both a reduction order and magnitude information.
 
 TorchLean's `NF` backend implements this style of propagation, with bounds computed from runtime
-operands. In `NF.dotStep`, the magnitude terms use the decoded rounded operands plus their
-error budgets, and the local rounding terms are half-ULP bounds at the runtime product and sum
-before rounding. (`dotBound` also conservatively charges half an ULP for its initial zero
-accumulator.) The implementation therefore follows the displayed product-error decomposition, but
-its bound expression isn't identical. Matrix multiplication, convolution, reductions, and scalar
+operands. In `NF.productError`, the magnitude terms are those of the decoded rounded operands
+where the recurrence has the ideal $`W_{jk}` and $`x_k`, and the local rounding terms are half-ULP
+bounds at the runtime product and sum before rounding. The implementation therefore follows the
+displayed product-error decomposition, from the same exact zero accumulator, but its bound
+expression isn't identical. Matrix multiplication, convolution, reductions, and scalar
 arithmetic each provide an error transformer and a theorem proving that transformer valid.
 
 A dot product has two sources of uncertainty. Its represented weights and inputs may already differ
@@ -341,9 +344,10 @@ difference is retained as `drift` and subtracted from the next term. This explai
 correction without turning these measurements into a general error bound.
 
 TorchLean's reduction theory represents schedules (such as the pairwise one) as FloatLib
-`ReductionTree`s. `SumResult xs r` says that some schedule over some permutation of the inputs
-produces `r` with finite leaves and finite intermediate results, and the enclosure theorem bounds
-the error of whichever schedule that was:
+`ReductionTree`s. `SumResult leaf xs r` says that some schedule over some permutation of the inputs
+`xs`, with `leaf` computing each input's value (`id` for a sum), produces `r` with finite leaf
+values and finite intermediate results, and the enclosure theorem bounds the error of whichever
+schedule that was:
 
 ```lean (name := sumTreeEnc)
 -- Binary32 uses the tree's own representable operands.
@@ -357,16 +361,18 @@ for arbitrary real operands, which the usual unit roundoff can't supply near zer
 
 The factor `(1 + u) ^ t.nodeCount` is $`(1+u)^{n-1}` for $`n` leaves, since a tree with $`n` leaves
 performs $`n-1` additions. It doesn't depend on tree depth, so it charges the same factor to a
-balanced schedule and a sequential one. A sharper logarithmic-depth bound requires another theorem.
+balanced schedule and a sequential one. `evalSum_enclosure_depth` bounds one tree in its depth
+instead, which is logarithmic for a balanced schedule.
 The library also doesn't provide a complete compensated-summation error contract. Its proved
 Sterbenz subtraction lemma is a useful ingredient, but it doesn't by itself prove `harmKahan32`.
 
 The witness tree records an allowed order. Its permutation condition preserves every supplied
 summand with multiplicity, so it doesn't permit dropping a term.
 
-`DotResult.enclosure` gives the same accumulation bound for a dot
-product's already-rounded products. Comparing with the original real dot product also needs the
-multiplication errors. Neither corollary identifies the schedule used by an external GPU kernel.
+With the leaf map `mulLeaf`, the executable product of an operand pair, the same theorem gives the
+accumulation bound for a dot product's already-rounded products. Comparing with the original real
+dot product also needs the multiplication errors, which `SumResult.enclosure_of_leaf` takes as
+hypotheses on the leaves. Neither theorem identifies the schedule used by an external GPU kernel.
 
 # Cancellation And Relative Error
 
@@ -471,10 +477,10 @@ For tensors, TorchLean states the same fact in the $`\ell_2` metric, for every s
 ```lean (name := reluTensorSig)
 -- The tensor theorem lifts the scalar estimate to the
 -- stated tensor norm.
-#check @l2Dist_relu_le
+#check @dist_relu_le
 ```
 ```leanOutput reluTensorSig (whitespace := lax)
-@l2Dist_relu_le : ∀ {s : Shape} (x y : Tensor ℝ s), dist x.relu y.relu ≤ dist x y
+@dist_relu_le : ∀ {s : Shape} (x y : Tensor ℝ s), dist x.relu y.relu ≤ dist x y
 ```
 
 This difference between forward and backward sensitivity matters. A small perturbation can leave
@@ -530,45 +536,51 @@ executable checker.
 
 # Composition Over A Graph
 
-A proof-bearing `RevGraph` stores, for every node:
+A proof-bearing approximation graph stores, for every node:
 
-- the exact forward operation
-- the rounded forward operation
-- an error transformer for the forward result
-- the exact and rounded VJPs
-- an error transformer for the VJP
-- proofs for both transformers
+- the executable node of its operation at `ℝ`, with the exact forward, JVP and VJP
+- the executable node at the rounded scalar, with the rounded forward, JVP and VJP
+- an error transformer for the forward result, with the premise under which it holds
+- for a reverse graph, an error transformer for the VJP
+- for a tangent graph, an error transformer for the JVP
+- proofs for the transformers
 
-`RevGraph.eval_approx` follows the graph in topological order. If the input context satisfies its
-declared bounds, the runtime output context satisfies the bounds computed by
-`RevGraph.evalBounds`.
+`RuntimeApprox.eval_approx` follows the graph in topological order. If the input context
+satisfies its declared bounds and the premises of the nodes hold (`RuntimeApprox.evalPremises`),
+the runtime output context satisfies the bounds computed by `RuntimeApprox.evalBounds`.
 
-Our executable graph interpreter uses `GraphData`, and one theorem connects it to the same forward
-result:
+Our executable graph interpreter uses `GraphData`. A program recorded once at `ℝ` and once at the
+rounded scalar gives two of them, `gR` and `gA`. `RuntimeApprox.GraphRuns` says that the
+executable nodes of the approximation graph `G` are, node by node, those of `gR` and `gA`, so that
+`gR` and `gA` are the executable graphs of `G` (`GraphRuns.eq`), and one theorem reads the forward
+result on them:
 
 ```lean (name := evalApproxSig)
--- Erase the local certificates and check which executable
--- forward graph they cover.
-#check @NF.eval_approx_graphData
+-- Read the composed forward bound on two executable graphs
+-- that the approximation graph runs as.
+#check @RuntimeApprox.GraphRuns.eval_approx
 ```
 ```leanOutput evalApproxSig (whitespace := lax)
-@NF.eval_approx_graphData :
-  ∀ {β : Radix} {fexp : ℤ → ℤ} {rnd : ℝ → ℤ}
-    {Γ ss : List Shape} (g : RevGraph NF.toReal Γ ss)
-    (xS : TensorPack ℝ Γ)
-    (xR : TensorPack (NF β fexp rnd) Γ) (epsIn : EList Γ),
-  ApproxCtx NF.toReal xS xR epsIn →
-    ApproxCtx NF.toReal (g.evalReal xS)
-      (g.toGraphData.eval xR ())
-      (g.evalBounds epsIn xR)
+@RuntimeApprox.GraphRuns.eval_approx :
+  ∀ {α : Type} [inst : Storage α] {toSpec : α → ℝ} {ΔR ΔA : Type} {dR : ΔR} {dA : ΔA}
+    {Γ ss : List Shape} {gR : Tape.GraphData ℝ ΔR Γ ss} {gA : Tape.GraphData α ΔA Γ ss}
+    {G : SnocGraph (RuntimeApprox.FwdNode toSpec dR dA) Γ ss},
+  RuntimeApprox.GraphRuns (fun {Δ} {τ} => RuntimeApprox.FwdNode.Runs dR dA) gR gA G →
+    ∀ (xS : TensorPack ℝ Γ) (xR : TensorPack α Γ) (epsIn : RuntimeApprox.ErrorBounds Γ),
+      RuntimeApprox.ApproxCtx toSpec xS xR epsIn →
+        RuntimeApprox.evalPremises G epsIn xR →
+          RuntimeApprox.ApproxCtx toSpec (gR.eval xS dR) (gA.eval xR dA)
+            (RuntimeApprox.evalBounds G epsIn xR)
 ```
 
-`Γ` lists the input shapes and `ss` lists the shapes appended by the graph. In the hypothesis,
-`ApproxCtx` relates the exact input pack `xS` to the rounded pack `xR` using `epsIn`. And the
-conclusion relates the exact evaluation `g.evalReal xS` to the lowered `GraphData` evaluation, with
-one bound per context entry supplied by `g.evalBounds epsIn xR`. Because the proof composes the
-local contracts stored in the nodes of `g`, it holds for every `g`. No TorchLean model or
-`TorchLean.IR.Graph` is lowered to a `RevGraph`, so the caller builds `g`.
+`Γ` lists the input shapes and `ss` lists the shapes appended by the graph; `dR` and `dA` are the
+environments the two executable graphs read. In the hypothesis, `ApproxCtx` relates the exact input
+pack `xS` to the rounded pack `xR` using `epsIn`. The conclusion relates the exact evaluation of
+`gR` at `xS` to the rounded evaluation of `gA` at `xR`, with one bound per context entry supplied
+by `RuntimeApprox.evalBounds`. Because the proof composes the local contracts stored in the nodes
+of `G`, it holds for every graph and every scalar `α`. The caller builds `G` and proves that it
+runs as `gR` and `gA`; `GraphRuns.backpropCtx_approx` and `GraphRuns.jvpCtx_approx` do the same
+for the reverse and tangent passes, over reverse and tangent graphs.
 
 This forward theorem concludes an approximation for the entire accumulated context: earlier inputs
 and intermediate node values remain available alongside the final output. That's useful when the
@@ -593,8 +605,8 @@ $$`
 Read the product from right to left: the VJP of $`g` maps the seed to a cotangent at the
 intermediate value $`f(x)`, and then the VJP of $`f` maps that cotangent back to the input. The
 rounded pass perturbs the saved forward values, the seed, each local VJP, and every gradient
-accumulation. `RevGraph.backpropBounds` mirrors the runtime traversal and computes the resulting
-error context. Our backward theorem adds a second `ApproxCtx` hypothesis for the seed:
+accumulation. `RuntimeApprox.backpropBounds` mirrors the runtime traversal and computes the
+resulting error context. Our backward theorem adds a second `ApproxCtx` hypothesis for the seed:
 
 ```lean (name := backpropApproxSig)
 -- The reverse theorem also carries seed errors and rounded
@@ -603,25 +615,31 @@ error context. Our backward theorem adds a second `ApproxCtx` hypothesis for the
 ```
 ```leanOutput backpropApproxSig (whitespace := lax)
 @NF.backprop_approx_graphData :
-  ∀ {β : Radix} {fexp : ℤ → ℤ}
-    [inst : ValidExp fexp] {rnd : ℝ → ℤ}
-    [ValidRndToNearest rnd] {Γ ss : List Shape}
-    (g : RevGraph NF.toReal Γ ss)
-    (xS : TensorPack ℝ Γ)
-    (xR : TensorPack (NF β fexp rnd) Γ) (epsIn : EList Γ)
-    (seedS : TensorPack ℝ (Γ ++ ss))
-    (seedR : TensorPack (NF β fexp rnd) (Γ ++ ss))
-    (epsSeed : EList (Γ ++ ss)),
-  ApproxCtx NF.toReal xS xR epsIn →
-    ApproxCtx NF.toReal seedS seedR epsSeed →
-      ApproxCtx NF.toReal (g.backpropReal xS seedS)
-        (g.toGraphData.backpropCtx xR () seedR)
-        (g.backpropBounds epsIn xR epsSeed seedR fun {Δ} =>
-          NF.ctxAddBound)
+  ∀ {β : Radix} {fexp : ℤ → ℤ} [inst : ValidExp fexp] {rnd : ℝ → ℤ}
+    [ValidRndToNearest rnd] {ΔR ΔA : Type} {dR : ΔR} {dA : ΔA} {Γ ss : List Shape}
+    {gR : Tape.GraphData ℝ ΔR Γ ss} {gA : Tape.GraphData (NF β fexp rnd) ΔA Γ ss}
+    {g : SnocGraph (RuntimeApprox.RevNode NF.toReal dR dA) Γ ss},
+  RuntimeApprox.GraphRuns (fun {Δ} {τ} => RuntimeApprox.RevNode.Runs dR dA) gR gA g →
+    ∀ (xS : TensorPack ℝ Γ) (xR : TensorPack (NF β fexp rnd) Γ)
+      (epsIn : RuntimeApprox.ErrorBounds Γ) (seedS : TensorPack ℝ (Γ ++ ss))
+      (seedR : TensorPack (NF β fexp rnd) (Γ ++ ss))
+      (epsSeed : RuntimeApprox.ErrorBounds (Γ ++ ss)),
+      RuntimeApprox.ApproxCtx NF.toReal xS xR epsIn →
+        RuntimeApprox.ApproxCtx NF.toReal seedS seedR epsSeed →
+          RuntimeApprox.evalPremises
+              (SnocGraph.map (fun {Δ} {τ} => RuntimeApprox.RevNode.toFwdNode) g) epsIn xR →
+            RuntimeApprox.backpropPremises epsIn xR (fun {Δ} => NF.ctxAddBound) g epsSeed
+                seedR →
+              RuntimeApprox.ApproxCtx NF.toReal (gR.backpropCtx xS dR seedS)
+                (gA.backpropCtx xR dA seedR)
+                (RuntimeApprox.backpropBounds g epsIn xR epsSeed seedR fun {Δ} =>
+                  NF.ctxAddBound)
 ```
 
 So `GraphData.backpropCtx` stays inside the computed context whenever the inputs and seed satisfy
-their initial approximation relations. The two instance arguments state the nearest-rounding
+their initial approximation relations and the premises of the forward and reverse node bounds
+hold. The forward premises are those of the forward graph `g.map RevNode.toFwdNode`, the same
+nodes without their VJP data. The two instance arguments state the nearest-rounding
 hypotheses: the exponent policy has to be valid, and the integer rounder has to round to nearest.
 
 A cotangent seed is numerical input to the reverse computation. Scaling the seed scales the ideal
@@ -673,12 +691,12 @@ step size, while a multi-step numerical argument must also relate the states and
 at every later step.
 
 TorchLean's executable training layer covers more than those three numerical contracts.
-`TorchLean.Optimizer` implements SGD, momentum SGD, AdaGrad, RMSProp, Adam, AdamW,
-Adadelta, projected SGD, and Muon over shape-indexed parameter lists, and `Trainer.Scheduler` adds
+`TorchLean.optim.Config` implements SGD, momentum SGD, AdaGrad, RMSProp, Adam, AdamW,
+Adadelta, projected SGD, and Muon over shape-indexed parameter lists, and `Trainer.Schedule` adds
 the learning-rate schedules. Trainer checkpoints save model state and reject a checkpoint whose
-parameter layout doesn't match the model it's loaded into, while CUDA Adam and AdamW moments and
-step counters use the separate `Checkpoint.Optimizer.save` and `Checkpoint.Optimizer.load`
-interfaces.
+parameter layout doesn't match the model it's loaded into, while run checkpoints
+(`Session.saveRun`, `Session.loadRun`) also hold the optimizer state of every optimizer, and
+`Checkpoint.Optimizer.save` and `Checkpoint.Optimizer.load` the part of it a GPU holds.
 
 We've proved NF numerical contracts for plain SGD, momentum SGD, and AdamW, and AdamW also carries
 the positivity data needed for its square-root denominator. Runtime support for the other

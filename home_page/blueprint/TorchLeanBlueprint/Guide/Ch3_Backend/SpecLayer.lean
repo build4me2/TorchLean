@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -36,7 +35,7 @@ import TorchLean.Tensor.Layers.Conv
 import TorchLean.Tensor.Layers.Dropout
 import TorchLean.NN.Models.MLP
 import TorchLean.Tensor.Context.Rational
-import TorchLeanExamples.DeepDives.Sequential.MLP
+import TorchLean.NN.Models.MLP.Sequential
 import TorchLeanBlueprint.Bib
 import TorchLeanBlueprint.Roles
 import TorchLean.NN.Session.Random
@@ -225,7 +224,7 @@ def Linear.forward {α : Type} [Storage α] [Add α] [Mul α] [Zero α]
     (m : Linear α inDim outDim)
     (input : Tensor α [inDim]) :
     Tensor α [outDim] :=
-  Tensor.contract m.weights input _ _ [outDim] .matVec + m.bias
+  Tensor.contract m.weight input _ _ [outDim] .matvec + m.bias
 ```
 
 At coordinate $`i`, this means
@@ -243,7 +242,7 @@ Over `ℚ` the definition returns that fraction, exactly:
 -- Evaluate an affine layer exactly, so the fraction reveals
 -- the full result.
 #eval Linear.forward
-  { weights := ([[4/5, -2/5]] : Tensor ℚ [1, 2]),
+  { weight := ([[4/5, -2/5]] : Tensor ℚ [1, 2]),
     bias := ([1/5] : Tensor ℚ [1]) }
   ([1/10, -1] : Tensor ℚ [2])
 ```
@@ -265,25 +264,25 @@ transposed weight gradient has the wrong type when the input and output dimensio
 a square weight matrix the shape alone can't detect the transpose.
 
 `Linear.backward` returns all three in a `Linear.Gradients` record: the weight and bias gradients as
-a `Linear` in its `parameters` field, beside the input gradient. The gradient of a parameter has the
+a `Linear` in its `parameters` field, beside the input gradient. Its first argument is the leading
+shape of the input, and the empty shape `[]` is one sample. The gradient of a parameter has the
 parameter's shape, so the layer's own record holds it, and the named fields keep the bias and input
-gradients apart even in a square layer, where their shapes agree. Convolution uses `Conv.Gradients`
-for the same reason. For the second layer of our MLP, take a hidden activation of $`(\tfrac1{10},0)`
-and a cotangent of $`1`:
+gradients apart even in a square layer, where their shapes agree. For the second layer of our MLP,
+take a hidden activation of $`(\tfrac1{10},0)` and a cotangent of $`1`:
 
 ```lean (name := slBackward)
 -- Seed the scalar output with one and inspect parameter and
 -- input cotangents separately.
 def slSecond : Linear ℚ 2 1 :=
-  { weights := [[4/5, -2/5]], bias := [1/5] }
+  { weight := [[4/5, -2/5]], bias := [1/5] }
 
-#eval Linear.backward slSecond
+#eval Linear.backward [] slSecond
   ([1/10, 0] : Tensor ℚ [2]) ([1] : Tensor ℚ [1])
 ```
 
 ```leanOutput slBackward (whitespace := lax)
-{ parameters := { weights := [[(1 : Rat)/10, 0]], bias := [1] },
-  inputGradient := [(4 : Rat)/5, (-2 : Rat)/5] }
+{ parameters := { weight := [[(1 : Rat)/10, 0]], bias := [1] },
+  input := [(4 : Rat)/5, (-2 : Rat)/5] }
 ```
 
 Check each gradient against the displayed backward formula. The weight gradient
@@ -292,8 +291,8 @@ activation written as a row. Since $`\partial y/\partial b` is the identity, the
 $`g` unchanged. And the input gradient $`W^\mathsf{T}g` is the weight row transposed. All three are
 exact rationals that can be compared directly with the three expressions.
 
-You'll find the definitions `Linear.forward`, `Linear.weightsDeriv`, `Linear.inputDeriv`, and
-`Linear.backward` in
+You'll find the definitions `Linear.forward`, `Linear.backwardInput`, the gradients at a leading
+shape `Linear.batchBackwardWeight` and `Linear.batchBackwardBias`, and `Linear.backward` in
 {src "TorchLean/Tensor/Layers/Linear.lean"}[`TorchLean/Tensor/Layers/Linear.lean`].
 Later, the autograd proofs compare executable VJP rules with these definitions, and
 {ref "autograd-proofs"}[the autograd proofs chapter] states the agreement theorems and their
@@ -334,7 +333,7 @@ and evaluate it at $`x=(0.25,-0.75)`:
 -- Choose rational parameters whose hidden preactivations
 -- can be inspected exactly.
 def slFirst : Linear ℚ 2 2 :=
-  { weights := [[1, 1], [-1, 1]], bias := [0, 0] }
+  { weight := [[1, 1], [-1, 1]], bias := [0, 0] }
 
 def slPoint : Tensor ℚ [2] := [1/4, -3/4]
 
@@ -371,8 +370,8 @@ Evaluating the three stages separately exposes the two negative preactivations b
 
 So $`W_1x=(-\tfrac12,-1)`, both preactivations are negative, ReLU sends the whole hidden layer to
 zero, and the output is the second bias alone: exactly $`\tfrac15`. As an `nn.Sequential`, the same
-model is `Examples.Sequential.MLP.model`, and `Examples.Sequential.MLP.eval_model` proves that it
-evaluates to `MLP.forward` at every scalar.
+model is `MLP.sequential` at its default activation ReLU, and `MLP.forwardState_sequential` at
+ReLU proves that its meaning is `MLP.forward` at every scalar.
 
 These rational evaluations also predict which parameter changes can affect the output. As long as
 both hidden preactivations remain negative, changing the first layer or the second weight matrix
@@ -468,25 +467,27 @@ disagreement persists as the step approaches zero, so ReLU has no derivative the
 backward rule selects the subgradient `0` from $`[0,1]`. Exact arithmetic makes the source of the
 disagreement visible: it comes from the two branches of ReLU.
 
-# Runtime And Specification Comparison
+# The Linear Operation Over Its Row Specification
 
-At `Float`, `Tensor.linear` is the runtime operation and `Linear.forward` is its pure
-specification. `slRuntime` computes both on the same parameters and input, then compares their
-stored outputs:
+`Linear.forward` is the affine map of one row, and `Tensor.linear`, the operation programs call, is
+that map along the last axis: it casts its input to a leading shape and the input width and maps
+`Linear.forward` over the leading shape (`Linear.batchForward`). On an input of rank one the
+leading shape is empty and the two are one computation, so `slRuntime` checks the wrapper, its
+casts and its result shape, and not an independent kernel; no native backend runs here.
 
 ```lean (name := slRuntime)
--- Compare the runtime linear route with the same formula at
--- scalar type Float.
+-- Tensor.linear on one row against Linear.forward of that
+-- row, at scalar type Float.
 def slWeight : Tensor Float [1, 2] := [[0.8, -0.4]]
 def slBias : Tensor Float [1] := [0.2]
 def slInput : Tensor Float [2] := [0.1, -1.0]
 
-#eval Tensor.linear slInput slWeight slBias
+#eval Tensor.linear slInput slWeight (some slBias)
 #eval Linear.forward
-  { weights := slWeight, bias := slBias } slInput
-#eval (Tensor.linear slInput slWeight slBias)[0] ==
+  { weight := slWeight, bias := slBias } slInput
+#eval (Tensor.linear slInput slWeight (some slBias))[0] ==
   (Linear.forward
-    { weights := slWeight, bias := slBias } slInput)[0]
+    { weight := slWeight, bias := slBias } slInput)[0]
 ```
 
 ```leanOutput slRuntime (whitespace := lax)
@@ -501,7 +502,7 @@ def slInput : Tensor Float [2] := [0.1, -1.0]
 true
 ```
 
-Both routes agree here, and PyTorch agrees with both:
+The wrapper gives the row's value, and PyTorch's `F.linear` gives it too:
 
 ```
 >>> # Match dtype and parameters before comparing the affine
@@ -524,7 +525,8 @@ of rows comes back as a batch of rows:
 def slRows : Tensor Float [3, 2] :=
   [[0.1, -1.0], [0.0, 0.0], [1.0, 1.0]]
 
-def slProjected := Tensor.linear slRows slWeight slBias
+def slProjected :=
+  Tensor.linear slRows slWeight (some slBias)
 
 #eval slProjected
 ```
@@ -575,7 +577,8 @@ runtime approximation chapter] states what TorchLean actually proves about the g
 The `slRuntime`, `slBatch`, and `slNotSix` examples evaluate forward operations and don't construct
 an autograd tape. In
 model execution, the `nn.linear` builder fixes the parameter shapes and emits the runtime linear
-operation, while the graph interpreter assigns `.linear` its `Linear.forward` denotation. And the
+operation, while the graph interpreter assigns `.linear` its `Linear.batchForward` denotation,
+which is `Linear.forward` on one sample. And the
 VJP proof relates the selected backward rule to `Linear.backward`. These connections use the same
 parameter layout and backward convention.
 
@@ -641,7 +644,7 @@ TorchLean reuses the tensor structure at several scalar interpretations:
   * `ℚ`
   * exact rational arithmetic, executable, algebraic fragments only
 *
-  * `FP32`
+  * `Rounded .binary32`
   * binary32-precision, gradual-underflow rounded-real values with no upper exponent cutoff
 *
   * FloatLib binary32
@@ -791,10 +794,10 @@ libraries can differ: loss reduction, attention masks, dropout, and invalid conv
 
 ## Loss reductions
 
-`Tensor.meanSquaredError` takes a global mean over all entries. `Tensor.crossEntropy .logits`
-applies log-softmax
-along the selected class axis and, with `mean := true`, divides by the number of remaining slices.
-Summing instead changes both the loss and every gradient by a scale factor.
+With `reduction := .mean`, the default, `Tensor.mseLoss` takes a global mean over all entries, and
+`Tensor.crossEntropy .logits` applies log-softmax along the selected class axis and divides by the
+number of remaining slices. Summing (`reduction := .sum`) changes both the loss and every gradient
+by a scale factor.
 
 Between our output $`\tfrac{17}{25}` and a target of $`\tfrac15`, the mean-squared error is
 $`\left(\tfrac{12}{25}\right)^2=\tfrac{144}{625}`, and again the fraction is the answer:
@@ -802,9 +805,10 @@ $`\left(\tfrac{12}{25}\right)^2=\tfrac{144}{625}`, and again the fraction is the
 ```lean (name := slMse)
 -- For one prediction, mean squared error is simply the
 -- squared residual. The mean divides through
--- `Context.divNat`, so ℚ takes the scoped rational context.
+-- `Algebraic.divNat`, so ℚ takes the scoped rational
+-- context.
 open scoped RationalAlgebraic in
-#eval Tensor.meanSquaredError ([17/25] : Tensor ℚ [1])
+#eval Tensor.mseLoss ([17/25] : Tensor ℚ [1])
   ([1/5] : Tensor ℚ [1])
 ```
 
@@ -838,10 +842,10 @@ triangle from {Informal.citet transformer2017}[]:
 -- Inspect both the Boolean causal support and the
 -- normalized rows it permits.
 #eval causalMask 3
-#eval hardMasked
+#eval Softmax.innermost
   ([[0.0, 1.0, 2.0], [0.0, 1.0, 2.0], [0.0, 1.0, 2.0]] :
     Tensor Float [3, 3])
-  (causalMask 3)
+  (some (causalMask 3))
 ```
 
 ```leanOutput slCausal (whitespace := lax)
@@ -878,9 +882,9 @@ $`1000`, block the second, and compare a hard mask with adding $`-1000` to its s
 ```lean (name := slLeak)
 -- Hard exclusion and a finite negative bias define
 -- different forward functions.
-#eval hardMaskedVec
+#eval Softmax.vec
   ([0.0, 1000.0] : Tensor Float [2])
-  ([true, false] : Tensor Bool [2])
+  (some ([true, false] : Tensor Bool [2]))
 #eval Tensor.softmax
   (Tensor.add ([0.0, 1000.0] : Tensor Float [2])
     ([0.0, -1000.0] : Tensor Float [2])) ⟨0, Nat.one_pos⟩
@@ -903,9 +907,9 @@ and the blocked position takes essentially all of it:
 #eval Tensor.softmax
   (Tensor.add ([1.0, 1200.0] : Tensor Float [2])
     ([0.0, -1000.0] : Tensor Float [2])) ⟨0, Nat.one_pos⟩
-#eval hardMaskedVec
+#eval Softmax.vec
   ([1.0, 1200.0] : Tensor Float [2])
-  ([true, false] : Tensor Bool [2])
+  (some ([true, false] : Tensor Bool [2]))
 ```
 
 ```leanOutput slLeak2 (whitespace := lax)
@@ -931,20 +935,20 @@ tensor([0.5000, 0.5000])
 tensor([3.7618e-87, 1.0000e+00], dtype=torch.float64)
 ```
 
-`hardMasked` computes the row maximum and the denominator over the allowed entries only,
-so a blocked numerator is exactly zero. With real exponential and at least one allowed entry, the
-denominator is positive: the maximum contributes $`\exp(0)=1`. This argument needs laws for the
-scalar operations, which the generic `Context` interface alone doesn't provide. Floating-point
-execution also needs a contract for exponentiation and non-finite inputs. We define a fully blocked
-row to be zero, not $`0/0`, matching PyTorch's scaled dot-product attention and TorchLean's CUDA
-providers:
+Under a mask, `Softmax.vec` shifts by its pivot `Softmax.pivot?`, the first largest allowed entry,
+and sums the denominator over the allowed entries only, so a blocked numerator is exactly zero. With
+real exponential and at least one allowed entry, the denominator is positive: the pivot
+contributes $`\exp(0)=1`. This argument needs laws for the scalar operations, which the generic
+`Context` interface alone doesn't provide. Floating-point execution also needs a contract for
+exponentiation and non-finite inputs. We define a fully blocked row to be zero, not $`0/0`, matching
+PyTorch's scaled dot-product attention and TorchLean's CUDA providers:
 
 ```lean (name := slAllBlocked)
 -- The declared all-blocked convention returns zero weights
 -- rather than dividing by zero.
-#eval hardMaskedVec
+#eval Softmax.vec
   ([0.0, 1000.0] : Tensor Float [2])
-  ([false, false] : Tensor Bool [2])
+  (some ([false, false] : Tensor Bool [2]))
 ```
 
 ```leanOutput slAllBlocked (whitespace := lax)
@@ -954,9 +958,9 @@ providers:
 Tiled attention algorithms such as {Informal.citet flashattention2022}[] also need to preserve the
 mask support while accumulating the softmax denominator. Excluding a key and approximating its
 exclusion with a finite penalty remain different operations. In `Tensor.softmax` and
-`Tensor.attention`, the online schedule folds over the allowed keys only, so a blocked key enters
-neither the running maximum nor the denominator. And a row without an allowed key is zero under
-both schedules.
+`Tensor.scaledDotProductAttention`, the online schedule folds over the allowed keys only, so a
+blocked key enters neither the running maximum nor the denominator. And a row without an allowed key
+is zero under both schedules.
 
 Here the mask is fixed data describing which coordinates may interact. A derivative theorem with
 respect to scores differentiates the function with that mask held fixed. It doesn't define a
@@ -1027,13 +1031,13 @@ convolution output extent, when $`k \le n+2p`, is
 
 $$`\left\lfloor\frac{n+2p-k}{s}\right\rfloor+1.`
 
-`Shape.slidingWindowOutDimDilated` computes it. Its answers match PyTorch on the ordinary cases:
+`Shape.windowCount` computes it. Its answers match PyTorch on the ordinary cases:
 
 ```lean (name := slConv)
 -- Compare spatial output lengths under different strides
 -- and then a full shape.
-#eval Shape.slidingWindowOutDimDilated 28 3 1 1 1 1
-#eval Shape.slidingWindowOutDimDilated 28 3 2 1 1 1
+#eval Shape.windowCount 28 3 1 1 1 1
+#eval Shape.windowCount 28 3 2 1 1 1
 #eval Tensor.to (outSpatialDilated
   ([28, 28] : Tensor Nat [2])
   ([5, 5] : Tensor Nat [2]) ([2, 2] : Tensor Nat [2])
@@ -1068,8 +1072,8 @@ Even so, the shape helper returns a `Nat`:
 ```lean (name := slConvBad)
 -- Total shape arithmetic returns zero for these invalid or
 -- empty windows.
-#eval Shape.slidingWindowOutDimDilated 28 3 0 1 1 1
-#eval Shape.slidingWindowOutDimDilated 3 5 1 1 0 0
+#eval Shape.windowCount 28 3 0 1 1 1
+#eval Shape.windowCount 3 5 1 1 0 0
 ```
 
 ```leanOutput slConvBad (whitespace := lax)
@@ -1092,7 +1096,7 @@ Kernel size can't be greater than actual input size
 RuntimeError: non-positive stride is not supported
 ```
 
-`Shape.slidingWindowOutDimDilated` is a total function used inside type indices, so it returns a
+`Shape.windowCount` is a total function used inside type indices, so it returns a
 value for every configuration (here `0` represents no output positions). Runtime validation
 separately determines whether the configuration may be executed and rejects these cases before
 native code is reached. So a computed shape can be used in a type without implying that every
@@ -1104,7 +1108,7 @@ applies to.
 
 # MLP Specification Equivalence
 
-`Examples.Sequential.MLP.model`, the sequential MLP, uses the same four parameter tensors:
+`MLP.sequential`, the sequential MLP, uses the same four parameter tensors:
 
 ```
 -- The ordered parameter roles matter even when two entries
@@ -1115,19 +1119,19 @@ applies to.
  b₂ : [output]]
 ```
 
-`Examples.Sequential.MLP.eval_model` proves that evaluating that model under the pure interpreter is
-equal to the hand-written two-layer specification, for every two linear layers supplying the
-parameter pack and every input, at every scalar type with `Storage` and `Context` instances:
+`MLP.forwardState_sequential` at ReLU proves that evaluating that model under the pure
+interpreter is equal to the hand-written two-layer specification, for every two linear layers
+supplying the parameter pack and every input, at every scalar type with `Storage` and `Context`
+instances:
 
 ```lean (name := slAxioms)
 -- Inspect dependencies of the pure model-equivalence
 -- theorem, not a native execution claim.
-#print axioms
-  Examples.Sequential.MLP.eval_model
+#print axioms MLP.forwardState_sequential
 ```
 
 ```leanOutput slAxioms (whitespace := lax)
-'TorchLean.Examples.Sequential.MLP.eval_model' depends on axioms:
+'TorchLean.MLP.forwardState_sequential' depends on axioms:
 [propext, Classical.choice, Quot.sound]
 ```
 
@@ -1147,18 +1151,19 @@ Source files for the definitions used here, in order of first use:
 
 - {src "TorchLean/Tensor/Layers/Linear.lean"}[`Layers/Linear.lean`], `Linear` and the four
   forward and backward definitions
-- {src "TorchLean/Tensor/Layers/Activation.lean"}[`Layers/Activation.lean`], `Tensor.relu`
+- {src "TorchLean/Tensor/Layers/Activation.lean"}[`Layers/Activation.lean`], `Tensor.relu`, and
+  the row softmax `Softmax.vec` and `Softmax.innermost` under an optional mask, with the pivot
+  `Softmax.pivot?`
 - {src "TorchLean/Tensor/Layers/Softmax.lean"}[`Layers/Softmax.lean`], `Tensor.softmax` and
-  `Tensor.logSoftmax` along any axis, the `Softmax.Schedule` that softmax takes, `hardMaskedMax?`,
-  and `hardMasked`
+  `Tensor.logSoftmax` along any axis, and the `Softmax.Schedule` that softmax takes
 - {src "TorchLean/Tensor/Layers/Attention.lean"}[`Layers/Attention.lean`], `causalMask`
 - {src "TorchLean/Tensor/Layers/Dropout.lean"}[`Layers/Dropout.lean`], `Dropout.masked`
 - {src "TorchLean/Tensor/Layers/Conv.lean"}[`Layers/Conv.lean`], the window geometry
 - {src "TorchLean/NN/Models/MLP.lean"}[`Models/MLP.lean`], `MLP.forward`
 - {src "TorchLean/Tensor/Context/Rational.lean"}[`Context/Rational.lean`], the
   scoped rational backend
-- {src "TorchLeanExamples/DeepDives/Sequential/MLP.lean"}[`DeepDives/Sequential/MLP.lean`], the
-  sequential MLP and its evaluation theorem
+- {src "TorchLean/NN/Models/MLP/Sequential.lean"}[`Models/MLP/Sequential.lean`], the sequential
+  MLP and its evaluation theorem
 
 {ref "sequential"}[The sequential models chapter] turns these formulas into typed architectures
 with explicit parameter layouts.

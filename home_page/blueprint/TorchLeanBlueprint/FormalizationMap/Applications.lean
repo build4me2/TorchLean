@@ -7,7 +7,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -32,7 +31,6 @@ import TorchLean.NN.Trainer.Constructor
 import TorchLean.NN.Trainer.Train
 import TorchLean.NN.Data.Image
 import TorchLean.NN.Models.Autoencoder
-import TorchLean.NN.Models.CNN.TwoBlock
 import TorchLean.NN.Models.GAN
 import TorchLean.NN.Models.GMM
 import TorchLean.NN.Models.GCN
@@ -43,7 +41,6 @@ import TorchLean.NN.Models.LogisticRegression
 import TorchLean.NN.Models.NaiveBayes
 import TorchLean.NN.Models.PCA
 import TorchLean.NN.Models.RandomForest
-import TorchLean.NN.Models.Seq2Seq
 import TorchLean.NN.Models.SVM
 import TorchLean.NN.Models.Transformer
 import TorchLean.NN.Models.VAE
@@ -175,15 +172,19 @@ For two real value functions, the distance is the supremum of their pointwise ab
 :::
 
 :::theorem "bellman_optimality_contraction" (parent := "model_theorems") (lean := "TorchLean.RL.MDP.bellmanMax_contraction")
-For an MDP with a finite nonempty action space whose transition is a Markov kernel and whose
-discount is nonnegative, the Bellman optimality operator contracts
-{uses "bellman_value_distance"}[the sup distance] between bounded measurable value functions by
-the discount factor.
+For an MDP with a finite nonempty action space and a nonnegative discount, whatever its transition
+law (a successor, a probability row or a measure), the Bellman optimality operator is Lipschitz
+with the discount factor as constant in {uses "bellman_value_distance"}[the sup distance] between
+bounded measurable value functions, so a contraction when the discount is below one. The law must
+satisfy Blackwell's conditions: the expected next value is monotone, zero at zero and shifted by a
+constant shift.
 :::
 
 :::proof "bellman_optimality_contraction"
 After unfolding {uses "bellman_value_distance"}[the sup distance], the maximum over actions is
-nonexpansive, while integration scales the remaining pointwise difference by the discount factor.
+nonexpansive. Two value functions within $`d` of each other lie within the constant shifts by
+$`\pm d`, so monotonicity and the shift keep their expected next values within $`d`, and the
+discount scales that difference by the discount factor.
 :::
 
 :::theorem "bellman_fixed_point_unique" (parent := "model_theorems") (lean := "TorchLean.RL.MDP.bellmanMax_fixedPoint_unique")
@@ -241,19 +242,20 @@ We read the {uses "shape_indexed_tensors"}[typed mask] at the two indices, and t
 from the comparison that built that entry.
 :::
 
-:::theorem "masked_attention_future_zero" (parent := "model_theorems") (lean := "TorchLean.Softmax.hardMasked_causalMask_eq_zero")
+:::theorem "masked_attention_future_zero" (parent := "model_theorems") (lean := "TorchLean.Softmax.innermost_causalMask_eq_zero")
 Combined with {uses "causal_mask_blocks_future"}[the causal-mask result], exact hard-masked softmax
 assigns zero weight to every strict-future position.
 :::
 
 :::proof "masked_attention_future_zero"
-By the {uses "causal_mask_blocks_future"}[causal-mask theorem] the blocked branch is selected, and
-its output is definitionally zero. The mask has shape $`[n,n]` (rows represent queries and columns
-represent keys). Zero strict-future weights exclude those values from this attention mixture, but
-causality of a complete model also depends on its other operations.
+By the {uses "causal_mask_blocks_future"}[causal-mask theorem] the key is blocked, so its numerator
+is zero, and so is its weight, whether or not the row has an allowed key. The mask has shape
+$`[n,n]` (rows represent queries and columns represent keys). Zero strict-future weights exclude
+those values from this attention mixture, but causality of a complete model also depends on its
+other operations.
 :::
 
-:::theorem "mamba_prefix_causality" (parent := "model_theorems") (lean := "TorchLean.Mamba.CompactBlock.runArray_causal")
+:::theorem "mamba_prefix_causality" (parent := "model_theorems") (lean := "TorchLean.Dynamics.DiagonalSSM.projectedRun_causal")
 For compact Mamba runs over {uses "shape_indexed_tensors"}[shape-indexed tensors], appending later
 inputs does not change the earlier output prefix.
 :::

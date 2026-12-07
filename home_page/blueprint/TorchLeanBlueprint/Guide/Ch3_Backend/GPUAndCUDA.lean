@@ -52,11 +52,12 @@ the operands its backward rule will need.
 
 We record the shape, layout, forward, and backward obligations in a kernel capsule. LibTorch is the
 standard CUDA backend for model operations. Those operations go through ATen (the tensor library
-distributed with LibTorch). For custom scalar functions, {ref "custom-computations"}[Custom Tensor
-Computations] generates CUDA through a separate checked frontend and executes it with NVRTC.
-TorchLean still owns the differentiation tape: it records each operation, retains its operands,
-selects its local vector-Jacobian product (VJP), and accumulates the resulting gradients. Calling
-an ATen backward operator doesn't create a second autograd graph.
+that ships with LibTorch). For custom scalar functions, {ref "custom-computations"}[Custom Tensor
+Computations] generates CUDA through a separate checked frontend, compiles it with NVRTC, or
+hipRTC in a ROCm build, and launches the compiled kernel on the device. TorchLean still owns the
+differentiation tape: it records each operation, retains its operands, selects its local
+vector-Jacobian product (VJP), and accumulates the resulting gradients. Calling an ATen backward
+operator doesn't create a second autograd graph.
 
 CUDA is the maintained accelerator. The `gpuDeviceTable` example prints the maintained profile
 selected for each device name.
@@ -66,10 +67,10 @@ selected for each device name.
 An ordinary CPU build links one unavailable-backend shim and needs no LibTorch SDK. Such a build
 lets CPU users import the same Lean modules, but it can't open native CUDA sessions.
 
-Use `device := .cuda` in Lean and `--device gpu` on the command line. Both select CUDA through
-LibTorch (the supported GPU target). For a supported native scalar carrier, an unavailable runtime
-is an error, while ordinary model sessions use the CPU tape for carriers without native tensor
-support (with a diagnostic and without losing precision). Custom computations also support
+Use `backend := .maintained .cuda` in Lean and `--device gpu` on the command line. Both select CUDA
+through LibTorch (the supported GPU target). For a supported native scalar carrier, an unavailable
+runtime is an error, while ordinary model sessions use the CPU tape for carriers without native
+tensor support (with a diagnostic and without losing precision). Custom computations also support
 configured binary formats, including binary128 values and gradients recorded on the same GPU tape,
 and the {ref "custom-computations"}[custom computations chapter] explains which operations we can
 record. Types outside the custom GPU interface use CPU with a diagnostic. Neither path hides
@@ -85,7 +86,8 @@ scripts/lake.sh -Kcuda=true \
 Run this command from the repository root, replacing the path with the SDK directory that contains
 `include`, `lib`, and `share/cmake/Torch/TorchConfig.cmake`. You can also set
 `TORCHLEAN_LIBTORCH_HOME`, and without either setting the builder looks for `libtorch/` in the
-repository.
+repository. For AMD GPUs, `-Krocm=true` in place of `-Kcuda=true` builds the same backend for a
+ROCm torch, and {src "scripts/README.md"}[`scripts/README.md`] lists the ROCm settings.
 
 A CUDA build compiles TorchLean's C++ adapter and uses the selected SDK's CMake package for
 compiler flags, C++ ABI, and library dependencies. ATen supplies the model-operation kernels, and
@@ -109,16 +111,14 @@ scripts/lake.sh -Kcuda=true \
   --device cuda --steps 2 --seed 2026 --show-backend
 ```
 
-The report identifies capsules such as `libtorch.matmul`, `libtorch.add`, and `libtorch.relu`,
-together with the evidence for their contracts. There are two *linear layers* in the model
-description, and each becomes a sequence of reshapes, permutations, matrix multiplications,
-broadcasts, and additions, so the report names operations below the level of a whole layer. Each
-capsule describes the implementation selected for an operation: the report isn't a trace of native
-calls or kernel launches. The reported numerical field is the reduction policy. A native
-accumulation is marked implementation-defined so that a fixed-left range certificate can't be
-applied to it.
+The report identifies the capsules `libtorch.linear`, `libtorch.relu` and `libtorch.mse_loss`,
+together with the evidence for their contracts. Each of the model's two *linear layers* is one
+`linear` operation, the affine map `W x + b`. Each capsule describes the implementation selected
+for an operation: the report isn't a trace of native calls or kernel launches. The reported
+numerical field is the reduction policy. A native accumulation is marked implementation-defined so
+that a fixed-left range certificate can't be applied to it.
 
-Two linear layers select capsules of the same matmul contract (reported once under its name), and
+Two linear layers select the same `libtorch.linear` capsule (reported once under its name), and
 one operation can launch more than one ATen kernel, so the report's row count measures neither
 layers nor launches. To measure speed, time the workload with its SDK, shapes, device, and runtime
 settings recorded.
@@ -130,17 +130,16 @@ For an unbatched input `x : [2]` and weight `W : [8,2]`, the eager CUDA path pro
 ```
 typed Tensor α [2]
     ↓ upload / existing CUDA handle
-opaque contiguous buffer retaining its binary32 or binary64 dtype
-    ↓ reshape and matrix-layout preparation
-libtorch.matmul
-    ↓ broadcast bias [8] to output shape
-libtorch.add
-    ↓
+opaque contiguous buffer retaining its binary32, binary64, binary16 or bfloat16 dtype
+    ↓ libtorch.linear: the native product W x
+    ↓ plus the bias [8]
 typed runtime Tensor α [8]
 ```
 
 In this path, the weight has eight rows of two elements. Multiplication turns the two input
-coordinates into eight outputs, and the final addition uses one bias for each output. On the Lean
+coordinates into eight outputs, and the addition uses one bias for each output. For a batch
+`x : [B,2]` the same capsule computes the product `x Wᵀ` and adds the bias broadcast over the `B`
+rows. On the Lean
 side, the wrapper knows these logical shapes and element counts, but the device buffer is opaque:
 Lean doesn't inspect its contents by reducing a theorem. Before each FFI call, wrappers check the
 conditions they can observe:
@@ -202,7 +201,7 @@ claim.
 The `op` field is the wire record of a registered operator, attributes included. The CUDA
 capsules are built from contracts. A `KernelContract` holds every capsule field except `op`,
 `provider`, and `device`, with each contract field reduced to its explanation and evidence, and a
-`LibTorch.Kernel.ofOp` entry carries one in its `contract?` field. `KernelContract.capsule` builds
+`LibTorch.OpKernel.ofOp` entry carries one in its `contract?` field. `KernelContract.capsule` builds
 the capsule of a contract for an operator, and `LibTorch.implementation.capsule? op` returns the
 capsule of the contract of the entry for `op`.
 
@@ -272,7 +271,8 @@ structure, and a capsule marked `torchLeanTape` composes its local VJP from Torc
 operations. A profile requesting `torchLeanTape` admits both kinds of capsule: TorchLean owns the
 graph and reverse traversal in either case.
 
-`LibTorch.Kernel.ofOp op` is the CUDA implementation of the {ref "registered-operators"}[registered
+`LibTorch.OpKernel.ofOp op` is the CUDA implementation of the
+    {ref "registered-operators"}[registered
 operator] `op` (attributes included), or `none` where LibTorch has none, and `LibTorch.Tape.apply`
 records an operator on the CUDA tape `Tape SomeBuffer` through its entry. An entry holds what the
 operator needs on the device: the LibTorch kernel calls, the checks of shapes against the `UInt32`
@@ -280,17 +280,31 @@ ABI, the node with its parents and gradient flag, the workspace the node keeps f
 (released with the tape), and the release of every temporary buffer. An operator without an entry
 is an error on the CUDA tape.
 
-Capsules record contracts. Each CUDA entry of `LibTorch.Kernel.ofOp` but `detach`'s carries a
+`LibTorch.OpKernel.generated op` is a second CUDA table, of the provider `torchLean`: entries whose
+kernels `Kernel.Program.of` builds from the operator's scalar rule at binary32 and binary64, for
+`reciprocal`, `leakyReLU`, `elu`, `sign`, `safeInv`, `safeDiv`, `addcmul`, `addcdiv`, `fma` and
+`lerp`, and an entry that uploads a Boolean condition's cast. The theorems of
+`TorchLean/NN/LibTorch/Generated.lean` state that the kernels' functions are the rules' functions,
+and `TorchLeanTest.CUDA.Generated` compares their values and gradients with the CPU tape's. ELU's
+exponential comes from the vendor math library, and `addcdiv`'s pullbacks and `lerp`'s magnitude
+of the weight from the bridge's buffer operations. The planner prefers LibTorch's entry and takes
+the generated one where LibTorch has none or where the backend's checks refused LibTorch's capsule
+(`Backend.Admission`). An operator whose rule needs a function the kernel language does not
+express, such as a transcendental function, a square root, a rounding to an integer, a NaN test or
+ReLU's NaN-propagating maximum, has no generated entry; the test checks that the pointwise
+operators with a tensor result and neither entry are exactly those it lists with their reasons.
+
+Capsules record contracts. Each CUDA entry of `LibTorch.OpKernel.ofOp` but `detach`'s carries a
 contract from `Backend.LibTorch`, and the entry's own capsule is that contract's capsule for the
-entry's operator. `Session.apply` runs an entry only when `KernelCapsule.implements` holds, that is,
-when the entry's capsule and the selected one name the same operator, provider, and device. With a
-reference CPU capsule, the operator's rule runs on the CPU tape. `detach` selects no capsule: on
-CUDA it records its entry directly, and that entry carries no contract, so the CUDA table offers no
-capsule for it:
+entry's operator. `Session.apply` runs an entry only when `KernelCapsule.isImplementationOf` holds,
+that is, when the entry's capsule and the selected one name the same operator, provider, and device.
+With a reference CPU capsule, the operator's rule runs on the CPU tape. `detach` selects no capsule:
+on CUDA it records its entry directly, and that entry carries no contract, so the CUDA table offers
+no capsule for it:
 
 ```
 -- The labels compared before an entry runs.
-def implements (entry selected : KernelCapsule) : Bool :=
+def isImplementationOf (entry selected : KernelCapsule) : Bool :=
   entry.op == selected.op && entry.provider == selected.provider &&
     entry.device == selected.device
 ```
@@ -316,7 +330,8 @@ product:
     s!"{c.name} @ {c.device.cliName}"
   IO.println s!"selected: {shown selected}"
   IO.println s!"entry   : {shown entry}"
-  IO.println s!"runs    : {entry.implements selected}"
+  IO.println
+    s!"runs    : {entry.isImplementationOf selected}"
 ```
 
 ```leanOutput gpuHandlerIdentity (whitespace := lax)
@@ -328,7 +343,7 @@ runs    : false
 Both capsules name the same operation. Their providers and devices don't match, so the reference
 implementation doesn't run under the CUDA capsule.
 
-`KernelCapsule.contractsAligned` gives the four contract fields the same treatment. A
+`KernelCapsule.isContractAligned` gives the four contract fields the same treatment. A
 value-refinement descriptor names a different obligation from a shape descriptor, so moving it into
 the shape field makes the capsule inadmissible, even though the descriptor itself hasn't changed:
 
@@ -342,9 +357,9 @@ the shape field makes the capsule inadmissible, even though the descriptor itsel
   let moved :=
     { good with shapeContract := good.valueContract }
   let policy := Profile.checkedCUDA.policy
-  IO.println s!"as registered : {good.contractsAligned}"
-  IO.println s!"evidence moved: {moved.contractsAligned}"
-  let ok := KernelCapsule.admissible policy moved
+  IO.println s!"as registered : {good.isContractAligned}"
+  IO.println s!"evidence moved: {moved.isContractAligned}"
+  let ok := KernelCapsule.isAdmissible policy moved
   IO.println s!"planner admits: {ok}"
 ```
 
@@ -354,7 +369,7 @@ evidence moved: false
 planner admits: false
 ```
 
-`KernelCapsule.admissible` calls `contractsAligned`, which explains the third line: moving value
+`KernelCapsule.isAdmissible` calls `isContractAligned`, which explains the third line: moving value
 evidence into the shape field prevents selection.
 
 # Planning, Selection, And Execution
@@ -377,10 +392,10 @@ executed operation
 
 At the first transition, `TorchLean.IR.Graph.accept` exposes an `AcceptedGraphKernelPlan` only
 after planning, grouping, and the contract check accept every obligation. Execution then applies
-the `KernelCapsule.implements` identity check. Neither step probes the hardware: a profile's
+the `KernelCapsule.isImplementationOf` identity check. Neither step probes the hardware: a profile's
 `Availability` declares which devices and providers planning may consider, while CUDA session
 creation calls
-`LibTorch.Buffer.requireNativeRuntime` to distinguish native CUDA, a native build with no
+`LibTorch.requireNativeRuntime` to distinguish native CUDA, a native build with no
 visible GPU,
 and a build without LibTorch.
 
@@ -465,7 +480,7 @@ scripts/lake.sh exe torchlean quickstart_mlp --device cuda --steps 1
 ```
 
 Without LibTorch, session initialization rejects the request: the CLI's `Device.cuda` value
-describes the requested target, while `LibTorch.Buffer.requireNativeRuntime` probes whether this
+describes the requested target, while `LibTorch.requireNativeRuntime` probes whether this
 build can execute it.
 
 The profile lookup is pure, and in this CPU-only guide build it still names the CUDA profile:
@@ -475,11 +490,8 @@ The profile lookup is pure, and in this CPU-only guide build it still names the 
 -- maintained profile.
 #eval do
   for d in [Device.cpu, .cuda] do
-    let label :=
-      match Profile.maintainedForDevice? d with
-      | some p => p.name
-      | none => "no maintained runtime profile"
-    IO.println s!"{d.cliName}: {label}"
+    let profile := Profile.maintainedForDevice d
+    IO.println s!"{d.cliName}: {profile.name}"
 ```
 
 ```leanOutput gpuDeviceTable (whitespace := lax)
@@ -487,7 +499,8 @@ cpu: checked_cpu
 cuda: libtorch_cuda
 ```
 
-`maintainedForDevice?` returns an `Option`, and `withDevice` turns a `none` into an error rather
+Every device has a maintained profile, so `Profile.maintainedForDevice` returns one. Whether the
+build can execute it is checked when a session opens, and an unavailable runtime is an error rather
 than a CPU run.
 
 # ATen And The CUDA Libraries
@@ -507,8 +520,8 @@ schedule or predict its speed.
 The eager CUDA tape covers elementwise arithmetic and activations, reductions and broadcasting,
 shape transforms, gather/scatter, dense and batched matrix multiplication, normalization and
 softmax, one-, two-, and three-dimensional convolution and transposed convolution,
-max/average/smooth-max pooling, attention, and spectral convolution. We record backward rules as
-tape nodes. Differentiable real FFT, inverse real FFT, and selective scan also have ATen routes,
+max/average/smooth-max pooling, attention, spectral convolution, and selective scan. We record
+backward rules as tape nodes. Differentiable real FFT and inverse real FFT also have ATen routes,
 with generic differentiable reference implementations for interpreters that don't provide these
 runtime hooks.
 
@@ -532,14 +545,17 @@ reject unsupported capsules and shapes, and they don't copy a tensor to CPU and 
 The native source map on `TorchLean.CUDA.LibTorch.Trusted` identifies the Lean declarations and the
 corresponding implementation boundary, and the CUDA adapter sources live under `csrc/libtorch`.
 
-For `Op.max`, `Op.min` and `Op.clamp`, the CUDA entries compute the CPU tape's values. Both tapes
-use the IEEE 754-2019 maximum and minimum: ATen's `maximum` and `minimum` propagate a NaN, and at a
-pair of zeros the adapter takes the larger or the smaller one by a sum, so `+0` is above `-0`. Thus
-`max(NaN, 1)` is NaN on both tapes, `max(+0, -0)` is `+0`, and `clamp` (which is
+For `Op.maximum`, `Op.minimum` and `Op.clamp`, the CUDA entries compute the CPU tape's values. Both
+tapes use the IEEE 754-2019 maximum and minimum: ATen's `maximum` and `minimum` propagate a NaN, and
+at a pair of zeros the adapter takes the larger or the smaller one by a sum, so `+0` is above `-0`.
+Thus `max(NaN, 1)` is NaN on both tapes, `max(+0, -0)` is `+0`, and `clamp` (which is
 `minimum (maximum x lo) hi`) gives `+0` for `-0` between `+0` and `1`. Gradients agree as well:
-`max` and `min` give each operand half of the cotangent at a tie or an unordered pair, and `clamp`
-has the coefficient 1 strictly inside its bounds and 0 elsewhere. `Op.fmax`, `Op.fmin` and
-`Op.remainder` have no CUDA entry.
+`maximum` and `minimum` give each operand half of the cotangent at a tie or an unordered pair, and
+`clamp` has the coefficient 1 strictly inside its bounds and 0 elsewhere at `ties = .interior`, its
+default and `hardtanh_backward`'s convention, and 1 on the closed interval at `.closed`, as
+`clamp_backward`; bounds at tensor ports receive the rest of the cotangent with the masks of
+`clamp_backward_min_max`. `Op.fmax`, `Op.fmin` and `Op.remainder` have no CUDA entry in either
+table.
 
 We query the CUDA table one operator at a time, because it's a function of the operator. Three of
 these capsules register no VJP, and the table has no capsule for the last operator:
@@ -551,10 +567,10 @@ these capsules register no VJP, and the table has no capsule for the last operat
   let cuda := LibTorch.implementation
   let ops : List (Σ ins outs, Op ins outs) :=
     [⟨_, _, gpuMatmul⟩, ⟨_, _, Op.relu (s := [4])⟩,
-     ⟨_, _, Op.topKMask (s := [4]) ⟨0, by decide⟩ 2⟩,
-     ⟨_, _, Op.randUniform (s := [4]) 7⟩,
-     ⟨_, _, Op.bernoulliMask (s := [4]) 7⟩,
-     ⟨_, _, Op.maskedSoftmax (s := [4]) ⟨0, by decide⟩⟩]
+     ⟨_, _, Op.topkMask (s := [4]) ⟨0, by decide⟩ 2⟩,
+     ⟨_, _, Op.rand (s := [4]) 7⟩,
+     ⟨_, _, Op.bernoulli (s := [4]) 7⟩,
+     ⟨_, _, Op.fmax (s := [4])⟩]
   for e in ops do
     let tag := (Op.encode e).tag
     match cuda.capsule? e.2.2 with
@@ -566,14 +582,14 @@ these capsules register no VJP, and the table has no capsule for the last operat
 ```leanOutput gpuCudaRegistry (whitespace := lax)
 matmul: libtorch.matmul vjp=torchlean-tape
 relu: libtorch.relu vjp=backend-vjp
-topKMask: libtorch.top_k_mask vjp=none
-randUniform: libtorch.rand_uniform vjp=none
-bernoulliMask: libtorch.bernoulli_mask vjp=none
-maskedSoftmax: no capsule
+topkMask: libtorch.top_k_mask vjp=none
+rand: libtorch.rand_uniform vjp=none
+bernoulli: libtorch.bernoulli_mask vjp=none
+fmax: no capsule
 ```
 
-Masked softmax has no CUDA entry, so the table offers no capsule for it and the maintained CUDA
-profiles cannot plan it.
+`Op.fmax` has no CUDA entry, so the table offers no capsule for it and the maintained CUDA profiles
+cannot plan it.
 
 Two of the forward-only entries create random uniform buffers and Bernoulli masks from a seed and
 have no differentiable tensor inputs. The third is the top-k mask that routes tokens in a mixture
@@ -582,8 +598,8 @@ reaches the router through the kept probabilities instead.
 
 Selective scan has a backward recurrence for its coefficients, inputs, and initial state, and when
 coefficients are shared across tokens, their gradients accumulate across time. On the eager CUDA
-path that recurrence is recorded on the tape, while generic interpreters compose the differentiable
-scalar and tensor operations.
+path one native tape node runs that recurrence as its backward, and the CPU tape runs the pullback
+of the operator's rule, `Tensor.selectiveScanBackward`.
 
 For a diagonal scan, a time step has the form `h[t] = A[t] * h[t-1] + B[t] * x[t]` (products taken
 coordinatewise). Backward must account for an input's immediate contribution and its effect on
@@ -596,10 +612,10 @@ For the Fourier route, the bookkeeping issue is different. A real input of lengt
 takes `n` as an argument: lengths four and five both store three bins. Its normalization and
 conjugate completion are part of the operation, so its adjoint must include their scaling. Over the
 reals, the imaginary DC coordinate (and the imaginary Nyquist coordinate for even lengths) has zero
-contribution and derivative. Generic execution uses dense specification matrices, whose
-zero-coefficient products still propagate NaN and infinity, while the CUDA route uses ATen's
-Fourier operators. Matching the real-valued operation doesn't fix floating-point order or
-nonfinite-value behavior.
+contribution and derivative. Generic execution evaluates `Tensor.rfft` and `Tensor.irfft`, whose
+sums still multiply those coordinates by zero coefficients and so propagate NaN and infinity, while
+the CUDA route uses ATen's Fourier operators. Matching the real-valued operation doesn't fix
+floating-point order or nonfinite-value behavior.
 
 Spectral layers compose these transforms with frequency selection and learned channel mixing in
 Lean, then call the inverse transform. LibTorch supplies the FFT and tensor primitives, and
@@ -638,11 +654,12 @@ the surrounding loss reduction and must not be added a second time inside attent
 
 # Forward Values And Backward Ownership
 
-GPU multi-head attention has the contract `LibTorch.multiheadAttention`, and its tape node is
+GPU multi-head attention has the contract `Backend.LibTorch.multiheadAttentionContract`
+(`libtorch.multihead_attention`), and its tape node is
 composed in {src "TorchLean/NN/LibTorch/Kernel.lean"}[`Kernel.lean`] from
 the buffer operations of
 {src "TorchLean/NN/LibTorch/Attention.lean"}[`Attention.lean`]. For
-Q, K, and V shaped `(batch, n, d)`, `Buffer.attentionForward` takes an optional support mask, the
+Q, K, and V shaped `(batch, n, d)`, `Buffer.attention` takes an optional support mask, the
 dimensions, and a scale, then forms the scores, computes the probabilities P, and multiplies P by
 V. Its `Except` result contains both the output and P, and the tape retains Q/K/V and P for
 backward.
@@ -698,7 +715,7 @@ $`-1000`, the blocked entry becomes the largest score in the row and takes almos
   let scores : Tensor Float [2] := [-5000.0, -1000.0]
   let mask : Tensor Bool [2] := [true, false]
   let sentinel := Tensor.softmax scores ⟨0, Nat.one_pos⟩
-  let hard := Softmax.hardMasked scores mask
+  let hard := Softmax.innermost scores (some mask)
   IO.println s!"finite sentinel : {sentinel}"
   IO.println s!"hard mask       : {hard}"
 ```
@@ -727,7 +744,7 @@ For a row where no key participates, the specification also defines the result:
   let scores : Tensor Float [2, 3] := [row, row]
   let mask : Tensor Bool [2, 3] :=
     [[true, true, false], [false, false, false]]
-  IO.println s!"{Softmax.hardMasked scores mask}"
+  IO.println s!"{Softmax.innermost scores (some mask)}"
 ```
 
 ```leanOutput gpuBlockedRows (whitespace := lax)
@@ -737,7 +754,7 @@ For a row where no key participates, the specification also defines the result:
 The first row renormalizes over the two surviving keys, and the blocked entry is exactly $`0`. With
 no surviving keys, the second row returns zeros without dividing by zero. Returning zero is the
 convention we chose, though rejecting fully blocked rows is another possible API.
-`Softmax.hardMasked` records the zero-row convention in its docstring, and the attention
+`Softmax.vec` records the zero-row convention in its docstring, and the attention
 regression cases compare the runtime routes against that same definition.
 
 For scores one and two, the exponential ratio is `1 : exp(1)`, giving the first row's weights
@@ -746,9 +763,9 @@ differentiating the numerical inputs, including the defined all-blocked case.
 
 Masked forward values, $`\mathrm dQ`, $`\mathrm dK`, $`\mathrm dV`, and fully blocked rows are all
 in the attention regression suite. Those are tests of concrete cases. FlashAttention's online
-schedule is `Tensor.attention` with `schedule := .online blocks`: online softmax over blocks of
-keys of any size, for score matrices with any leading batch axes. Over the reals it computes the
-two-pass value for every block size (`Tensor.attention_online_eq`), and
+schedule is `Tensor.scaledDotProductAttention` with `schedule := .online blocks`: online softmax
+over blocks of keys of any size, for score matrices with any leading batch axes. Over the reals it
+computes the two-pass value for every block size (`Tensor.scaledDotProductAttention_online_eq`), and
 `TorchLean.Verify.RuntimeApprox.OnlineSoftmax` bounds the rounding error of its one-query iterator
 in every IEEE format. CUDA attention composes LibTorch primitives and doesn't run this schedule.
 
@@ -766,7 +783,7 @@ with the CUDA one:
     let p := c.numericalPolicy.reduction.label
     s!"{c.name}: reduction={p}"
   IO.println (line (Reference.contract gpuMatmul))
-  let entry := LibTorch.Kernel.ofOp gpuMatmul
+  let entry := LibTorch.OpKernel.ofOp gpuMatmul
   let some cuda := entry.bind (·.contract?)
     | IO.println "no CUDA contract"
   IO.println (line cuda)
@@ -891,12 +908,14 @@ A runtime setting must be read at the point where the program needs it. The publ
 actions in one `IO` block. Boolean setters also check the readback, so a rejected request cannot
 be reported as a successful configuration.
 
-Memory reporting follows the same rule: `Buffer.Memory.read` observes the native counters when the
-action runs. Device selection is effectful too: `deviceCount` reports visible devices, `getDevice`
-reads the selected index, and `setDevice` selects a device for subsequent bridge work. The setter
-requires all existing buffer wrappers to be finalized (including empty and explicitly released
-wrappers), and it doesn't migrate their tensors. Select the device before allocating model state.
-Without LibTorch, `version` reports `unavailable`, `deviceCount` returns zero, and `getDevice`
+Memory reporting follows the same rule: `LibTorch.MemoryStats.read` observes the native counters
+when the action runs. Device selection is effectful too: `deviceCount` reports visible devices,
+`currentDevice` reads the index selected for the calling thread, `setDevice` selects the process's
+device, and `withDevice` selects one for the calling thread while an action runs. The selection
+decides where uploads, constants and random tensors are made. A buffer stays on the device it was
+made on, every operation runs on the device of its buffers and fails on buffers of two devices, and
+`Buffer.toDevice` copies a buffer to another device; no selection migrates tensors.
+Without LibTorch, `version` reports `unavailable`, `deviceCount` returns zero, and `currentDevice`
 returns the stub index zero, but that index doesn't establish availability: the setters fail.
 
 # Reading CUDA Memory Usage
@@ -908,7 +927,7 @@ versions return an error. Read both levels at the point in the workload whose li
 
 ```lean (name := gpuMemory)
 def gpuPrintMemory : IO Unit := do
-  let memory ← LibTorch.Buffer.Memory.read
+  let memory ← LibTorch.MemoryStats.read
   IO.println memory.format
 ```
 
@@ -938,7 +957,7 @@ An application can set the selected device's allocation limit and later release 
 
 ```lean (name := gpuMemoryControls)
 def gpuLimitMemory : IO Unit :=
-  LibTorch.setMemoryFraction 0.8
+  LibTorch.setPerProcessMemoryFraction 0.8
 
 def gpuReleaseUnusedMemory : IO Unit :=
   LibTorch.emptyCache
@@ -946,8 +965,8 @@ def gpuReleaseUnusedMemory : IO Unit :=
 
 The fraction, which must be finite and lie in `(0, 1]`, configures the upstream allocator's limit
 and is neither a cache-only allowance nor a reservation against other processes. Read it back with
-`getMemoryFraction` (allowing for native byte granularity). Setting the fraction doesn't release
-live tensors.
+`getPerProcessMemoryFraction` (allowing for native byte granularity). Setting the fraction doesn't
+release live tensors.
 
 `emptyCache` releases unused allocator blocks. Live parameters, optimizer state, saved forward
 state, and library workspaces remain allocated, so both allocated and reserved bytes may remain

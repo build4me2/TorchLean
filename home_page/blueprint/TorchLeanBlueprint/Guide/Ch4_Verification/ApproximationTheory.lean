@@ -16,6 +16,7 @@ open Verso.Genre.Manual.InlineLean
 -- Opening the approximation namespaces keeps displayed declarations within Verso's narrow code
 -- column. The printed signatures still name everything in full.
 open TorchLean.UniversalApproximation
+open TorchLean.IEEE754 (toRounded)
 
 -- Several of these signatures print wider than this file's 100-column limit, so their `leanOutput`
 -- blocks ask for `whitespace := lax` and are wrapped in the source. The rendered page still shows
@@ -106,13 +107,14 @@ The theorem {src "TorchLean/NN/UniversalApproximation.lean"}[
   a < b →
     0 < L →
       (∀ x ∈ Set.Icc a b, ∀ y ∈ Set.Icc a b, |f x - f y| ≤ L * |x - y|) →
-        ∀ ε > 0, ∃ hidDim l1 l2, ∀ x ∈ Set.Icc a b, |f x - mlpEvalScalar hidDim l1 l2 x| < ε
+        ∀ ε > 0, ∃ hidDim l1 l2, ∀ x ∈ Set.Icc a b,
+          |f x - mlpEval l1 l2 (TorchLean.Tensor.singleton x)| < ε
 ```
 
 Here $`a<b` gives an interval with positive length. $`L>0` and `h_lip` provide a quantitative
 continuity bound, and $`\varepsilon>0` is needed before a finite mesh can be chosen. From the
 conclusion you get two TorchLean `Linear` values: the input-to-hidden layer and the
-hidden-to-output layer used by `mlpEvalScalar`.
+hidden-to-output layer used by `mlpEval`.
 
 In the printed signature, `∀ x ∈ Set.Icc a b` abbreviates two arguments: an input `x` and a proof
 that $`a\leq x\leq b`. Likewise, each arrow before the existential introduces a premise the caller
@@ -182,7 +184,7 @@ discharged by that formula:
     0 < L →
       (∀ x ∈ Set.Icc a b, ∀ y ∈ Set.Icc a b, |f x - f y| ≤ L * |x - y|) →
         ∀ ε > 0, ∃ l1 l2, ∀ x ∈ Set.Icc a b,
-          |f x - mlpEvalScalar (width L a b ε) l1 l2 x| < ε
+          |f x - mlpEval l1 l2 (TorchLean.Tensor.singleton x)| < ε
 ```
 
 You can't evaluate the same definition with `#eval`:
@@ -577,11 +579,12 @@ These are, respectively:
 3. rounded evaluation error.
 
 You can see the distinction in
-{src "TorchLean/Verify/UniversalApproximation/Binary.lean"}[the
-three-term approximation theorem]. It takes real hinge parameters `tR` and `cR`, executable
-parameters `t`, `c`, and `b0` in that format, and separate assumptions for the real approximation
-and quantization terms. It also requires finiteness witnesses for the intermediate hinge sum and
-output. Its conclusion adds `hingeFunErrorBound` to the two supplied tolerances.
+{src "TorchLean/Verify/UniversalApproximation/Binary.lean"}[`relu_Icc_binary_bias`],
+the three-term theorem with an explicit bias. It takes a real bias `bR`, real hinge parameters `tR`
+and `cR`, executable parameters `t`, `c`, and `b0` in that format, and separate assumptions for the
+real approximation and quantization terms. It also requires finiteness witnesses for the
+intermediate hinge sum and output. Its conclusion adds `hingeFunErrorBound` to the two supplied
+tolerances.
 
 To use this theorem, conversion and evaluation must satisfy its finiteness assumptions. Its
 dyadic specialization starts from dyadic parameters and uses a half-ULP
@@ -593,69 +596,78 @@ arithmetic:
 ```lean (name := ieeeThree)
 -- Inspect the separate approximation,
 -- parameter-quantization, and finite-execution obligations.
-#check @relu_Icc_binary_three_term
+#check @relu_Icc_binary_bias
 ```
 
 ```leanOutput ieeeThree (whitespace := lax)
-@relu_Icc_binary_three_term : ∀ {format : FloatFormat}
+@relu_Icc_binary_bias : ∀ {format : FloatFormat}
   {plan : FloatLib.Floats.Formats.BinaryInterchange.Configured.StoragePlan format} {code : Type}
   [inst : ExecFloat.ModelCodec plan (Model format) code],
   format.isIEEE = true →
-    ∀ {f : ℝ → ℝ} {a b : ℝ} {hidDim : ℕ} (tR cR : Fin hidDim → ℝ)
+    ∀ {f : ℝ → ℝ} {a b : ℝ} {hidDim : ℕ} (bR : ℝ) (tR cR : Fin hidDim → ℝ)
       (t c : Fin hidDim → ExecFloat (FloatLib.Floats.Formats.BinaryInterchange.Configured.Family
     format code plan))
-      (b0 : ExecFloat (FloatLib.Floats.Formats.BinaryInterchange.Configured.Family
-    format code plan)) (εApprox εQ : ℝ),
-      (∀ (x : ExecFloat (FloatLib.Floats.Formats.BinaryInterchange.Configured.Family
-    format code plan)),
+      (b0 : ExecFloat (FloatLib.Floats.Formats.BinaryInterchange.Configured.Family format code
+    plan))
+      (ht : ∀ (i : Fin hidDim), ExecFloat.Binary.isFinite (t i) = true)
+      (hc : ∀ (i : Fin hidDim), ExecFloat.Binary.isFinite (c i) = true) (hb0 :
+    ExecFloat.Binary.isFinite b0 = true)
+      (εApprox εQ : ℝ),
+      (∀ (x : ExecFloat (FloatLib.Floats.Formats.BinaryInterchange.Configured.Family format code
+    plan)),
           ExecFloat.Binary.isFinite x = true →
             (ExecFloat.Binary.toModel x).toReal ∈ Set.Icc a b →
-              HingeSumFinite t c x 0 (List.finRange hidDim) ∧
-                (hingeFun t c b0 x).isFinite = true) →
-        (∀ (x : ExecFloat (FloatLib.Floats.Formats.BinaryInterchange.Configured.Family
-    format code plan)),
+              HingeSumFinite t c x 0 (List.finRange hidDim) ∧ (hingeFun t c b0 x).isFinite = true) →
+        (∀ (x : ExecFloat (FloatLib.Floats.Formats.BinaryInterchange.Configured.Family format code
+    plan)),
             ExecFloat.Binary.isFinite x = true →
               (ExecFloat.Binary.toModel x).toReal ∈ Set.Icc a b →
-                |f (ExecFloat.Binary.toModel x).toReal -
-                      hingeFun tR cR (f a) (ExecFloat.Binary.toModel x).toReal| <
+                |f (ExecFloat.Binary.toModel x).toReal - hingeFun tR cR bR
+    (ExecFloat.Binary.toModel x).toReal| <
                   εApprox) →
-          (∀ (x : ExecFloat (FloatLib.Floats.Formats.BinaryInterchange.Configured.Family
-    format code plan)),
+          (∀ (x : ExecFloat (FloatLib.Floats.Formats.BinaryInterchange.Configured.Family format
+    code plan)),
               ExecFloat.Binary.isFinite x = true →
                 (ExecFloat.Binary.toModel x).toReal ∈ Set.Icc a b →
-                  |hingeFun tR cR (f a) (ExecFloat.Binary.toModel x).toReal -
-                        Rounded.hingeFunReal format (toRoundedVec t) (toRoundedVec c)
-    (toRounded b0) (toRounded x)| ≤
+                  |hingeFun tR cR bR (ExecFloat.Binary.toModel x).toReal -
+                        hingeFun (fun i => (ExecFloat.Binary.toModel (t i)).toReal)
+                          (fun i => (ExecFloat.Binary.toModel (c i)).toReal)
+                          (ExecFloat.Binary.toModel b0).toReal
+                          (ExecFloat.Binary.toModel x).toReal| ≤
                     εQ) →
-            ∀ (x : ExecFloat (FloatLib.Floats.Formats.BinaryInterchange.Configured.Family
-    format code plan)),
-              ExecFloat.Binary.isFinite x = true →
-                (ExecFloat.Binary.toModel x).toReal ∈ Set.Icc a b →
-                  |f (ExecFloat.Binary.toModel x).toReal -
-                        (hingeFun t c b0 x).toModel.toReal| <
-                    εApprox + εQ +
-                      Rounded.hingeFunErrorBound format (toRoundedVec t) (toRoundedVec c)
-    (toRounded b0) (toRounded x)
+            ∀ (x : ExecFloat (FloatLib.Floats.Formats.BinaryInterchange.Configured.Family format
+    code plan))
+              (hx : ExecFloat.Binary.isFinite x = true),
+              (ExecFloat.Binary.toModel x).toReal ∈ Set.Icc a b →
+                |f (ExecFloat.Binary.toModel x).toReal - (hingeFun t c b0 x).toModel.toReal| <
+                  εApprox + εQ +
+                    Rounded.hingeFunErrorBound format (toRoundedVec t ht) (toRoundedVec c hc)
+    (toRounded b0 hb0)
+                      (toRounded x hx)
 ```
 
 
 
-Read the signature from the top. Parameter vectors come in pairs, `tR cR` over the reals and `t c`
-over the configured format, because the theorem has to talk about both to relate them. Notice the
-`HingeSumFinite` conjunct: it demands that *every intermediate* of the fold stay finite, not merely
-the result. At each arithmetic step the proof uses finite real embeddings, so an overflowing
-intermediate breaks that argument. That same conjunct rules out NaN and infinite parameters (a
-condition a real-valued statement couldn't even express): a non-finite knot or coefficient makes
-its subtraction or product non-finite, so `t` and `c` need no `isFinite` hypotheses of their own.
+Read the signature from the top. The real network has its own bias `bR`, and parameter vectors
+come in pairs, `tR cR` over the reals and `t c` over the configured format, because the theorem has
+to talk about both to relate them. Notice the `HingeSumFinite` conjunct: it demands that
+*every intermediate* of the fold stay finite, not merely the result. At each arithmetic step the
+proof uses finite real embeddings, so an overflowing intermediate breaks that argument. The
+parameters and the input carry finiteness proofs of their
+own, `ht`, `hc`, `hb0` and the `hx` bound by the conclusion's quantifier, because
+`toRoundedVec t ht` and `toRounded x hx` read only finite values into `Rounded format`: a NaN or an
+infinity has no rounded real (a condition a real-valued statement couldn't even express). The
+quantization hypothesis compares the reference with `hingeFun` over `ℝ` at the `toReal` values of
+`t`, `c` and `b0`, so it needs no proofs.
 Next come the $`\varepsilon_{\mathrm{Approx}}` and $`\varepsilon_Q` budgets from the three-term
 split, two hypotheses that are supplied, not derived. And the conclusion adds `hingeFunErrorBound`
 (the rounding of the evaluation itself) to their sum.
 
 For a particular checkpoint, each premise must be proved for its stored parameters and the stated
-input domain. `instDecHingeSumFinite` makes the `HingeSumFinite` predicate decidable for a fixed
-input and concrete parameters. After installing it with `haveI`, `decide` can prove a true concrete
-instance, but a premise quantified over all inputs in an interval still needs an argument covering
-that whole domain.
+input domain. `HingeSumFinite` is a `FoldlAll` fold whose conditions are finiteness tests, so
+`FoldlAll.decidable` decides it for a fixed input and concrete parameters and `decide` can prove a
+true concrete instance, but a premise quantified over all inputs in an interval still needs an
+argument covering that whole domain.
 
 Notice that the final input is a stored value in the chosen format, and interval membership is
 tested on its decoded real value `Model.toReal (ExecFloat.Binary.toModel x)`, so the target is

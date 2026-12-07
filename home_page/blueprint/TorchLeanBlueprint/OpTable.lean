@@ -2,10 +2,31 @@ import VersoManual
 -- Every module that registers an operator certificate, so that the gradient cells and
 -- `opCertKinds` see all of them, and the definitions the other cells read.
 import TorchLean.NN.Op.Certificates
-import TorchLean.NN.Op.Pointwise
+import TorchLean.NN.Op.Pointwise.Everywhere
+import TorchLean.NN.Op.Pointwise.Domain
+import TorchLean.NN.Op.Pointwise.Binary
+import TorchLean.NN.Op.Pointwise.ForwardMode
 import TorchLean.NN.Op.Softmax
 import TorchLean.NN.Op.LayerNorm
 import TorchLean.NN.Op.BatchNorm
+import TorchLean.NN.Op.Attention
+import TorchLean.NN.Op.Complex
+import TorchLean.NN.Op.Conv
+import TorchLean.NN.Op.Elementwise
+import TorchLean.NN.Op.Fourier
+import TorchLean.NN.Op.Frexp
+import TorchLean.NN.Op.Loss
+import TorchLean.NN.Op.Matmul
+import TorchLean.NN.Op.Order
+import TorchLean.NN.Op.Piecewise
+import TorchLean.NN.Op.Pool
+import TorchLean.NN.Op.Power
+import TorchLean.NN.Op.Rounding
+import TorchLean.NN.Op.Scan
+import TorchLean.NN.Op.Scatter
+import TorchLean.NN.Op.Select
+import TorchLean.NN.Op.Special
+import TorchLean.Verify.RuntimeApprox.OnlineSoftmax.FDeriv
 import TorchLean.Verify.NumericalCertificate.Enclosure
 import TorchLean.Tensor.Op.Need
 import TorchLean.NN.LibTorch.Kernel
@@ -20,9 +41,9 @@ of `TorchLean.Op`. Every cell of a row is read off a definition at that construc
 is elaborated:
 
 * Rule: the capability of the scalar that `Op.rule?` reads for the rule (`Op.need`), and the
-  attributes at which the operator has no rule (`Op.hasRule`).
+  attributes at which the operator has no rule (`Op.isRuleAdmissible`).
 * CUDA: whether the LibTorch table has an entry for the operator
-  (`TorchLean.LibTorch.Kernel.ofOp`).
+  (`TorchLean.LibTorch.OpKernel.ofOp`).
 * Gradient: the kinds of the certificates registered for the pullback at each value input
   (`TorchLean.Op.certificates`), and whether the rule has a forward mode (`Rule.jvp?`), with the
   kinds of the certificates registered for it.
@@ -34,9 +55,13 @@ is elaborated:
 A cell is computed by reducing the definition at the constructor applied to fresh attributes, with
 every element attribute at the model's scalar. A match on an attribute splits the attribute into
 its constructors, so a cell says whether a property holds at every attribute, at none or at some.
-A bound propagation has an arm for an operator when its definition returns a result at some
-attributes and inputs. A definition that does not reduce to a decided cell stops the build with
-the operator's name.
+Where the input ports depend on an attribute, so that their list, a port or the sort of a port does
+not reduce, the attribute is split the same way before any definition is reduced, and an input is a
+value input where it is one for some constructor. A list attribute that the ports are computed from
+has two entries instead, and a natural number its least value the hypotheses allow, so the row of
+such an operator describes that instance. A bound propagation has an arm for an operator when its
+definition returns a result at some attributes and inputs. A definition that does not reduce to a
+decided cell stops the build with the operator's name.
 
 The role `opListed` checks that the `operators` blocks of a page name every constructor and gives
 their number, `opCount` gives the number of constructors, and `opCertKinds` the number of
@@ -522,14 +547,79 @@ def portsOf (op : Expr) : MetaM (Expr × Expr) := do
   let #[ins, outs] := ty.getAppArgs | throwError "not an operator: {ty}"
   return (ins, outs)
 
-/-- `k` at the constructor `c` applied to fresh attributes. With `scalar`, each element attribute is
-the scalar, reduction orders are left folds, and list attributes used to compute the input ports
-have two entries where needed. -/
-def withOp (c : Name) (scalar : Bool) (k : Expr → MetaM α) : MetaM α := do
+/-- The attribute the input ports `ins` are stuck on: the free variable at which the list, a port,
+its sort or the role of a scalar port stops reducing, if that is an attribute. -/
+partial def portsStuckOn (ins : Expr) : MetaM (Option Expr) := do
+  let l ← whnf ins
+  if l.isAppOfArity ``List.nil 1 then return none
+  unless l.isAppOfArity ``List.cons 3 do return ← attr l
+  let p ← whnf l.appFn!.appArg!
+  unless p.isAppOfArity ``TorchLean.Port.mk 2 do return ← attr p
+  let kind ← TorchLean.Port.whnfKind p.appFn!.appArg!
+  unless ← isConstructorApp kind do return ← attr kind
+  if kind.isAppOfArity ``TorchLean.Port.Kind.scalar 1 then
+    unless ← isConstructorApp kind.appArg! do return ← attr kind.appArg!
+  portsStuckOn l.appArg!
+where
+  /-- The attribute `e` is stuck on. -/
+  attr (e : Expr) : MetaM (Option Expr) := do
+    match ← (reason e |>.run { data := {} }).run' {} with
+    | .attr x => return some (.fvar x)
+    | _ => return none
+
+/-- `k` at `op` with its attribute `x`, one of `xs`, set to the value `v`, whose fields are the
+fresh attributes `fields`: the attributes after `x` are made fresh at their types at `v`, and `k`
+receives the attributes of the result. -/
+def withAttr (xs : Array Expr) (x v : Expr) (fields : Array Expr) (op : Expr)
+    (k : Array Expr → Expr → MetaM α) : MetaM α := do
+  let some i := xs.idxOf? x | k (xs ++ fields) (op.replaceFVar x v)
+  let later := xs.extract (i + 1) xs.size
+  let body := (← mkLambdaFVars later op).replaceFVar x v
+  lambdaBoundedTelescope body later.size fun ys op' => k (xs.extract 0 i ++ fields ++ ys) op'
+
+/-- `k` at each instance of the operator `op` of `c`, whose attributes are `xs`, at which the input
+ports reduce to a list of ports of decided sorts: `op` itself where they do, and otherwise the
+instances at each constructor of the attribute they are stuck on, its fields fresh attributes, for
+an attribute of an inductive type without indices or recursion, and at the least value its
+hypotheses allow for a natural number. -/
+partial def instances (c : Name) (xs : Array Expr) (op : Expr) (k : Expr → MetaM α)
+    (fuel : Nat := 8) : MetaM (Array α) := do
+  let (ins, _) ← portsOf op
+  let some x ← portsStuckOn ins | return #[← k op]
+  let why := m!"the input ports of {c} are stuck on the attribute {(← x.fvarId!.getDecl).userName}"
+  if fuel == 0 then throwError why
+  let refutes (facts : Array Expr) : MetaM Bool := facts.anyM fun f => refuted f
+  let type ← whnf (← inferType x)
+  if type.isConstOf ``Nat then
+    for n in [0:16] do
+      let found ← withAttr xs x (mkNatLit n) #[] op fun xs' op' => do
+        if ← refutes (← factsOf op') then return none
+        return some (← instances c xs' op' k (fuel - 1))
+      if let some r := found then return r
+    throwError why
+  let some (info, us, params) ← splittable type | throwError why
+  if info.isRec then throwError why
+  let mut out := #[]
+  for ctor in info.ctors do
+    let rest ← instantiateForall (← inferType (mkConst ctor us)) params
+    let found ← forallTelescope rest fun fields _ => do
+      let value := mkAppN (mkAppN (mkConst ctor us) params) fields
+      withAttr xs x value fields op fun xs' op' => do
+        if ← refutes ((← factsOf op') ++ (← fields.filterMapM factOf)) then return #[]
+        instances c xs' op' k (fuel - 1)
+    out := out ++ found
+  return out
+
+/-- `k` at each instance of the constructor `c` applied to fresh attributes. With `scalar`, each
+element attribute is the scalar, reduction orders are left folds, list attributes used to compute
+the input ports have two entries where needed, and an attribute the input ports are still stuck on
+gives an instance at each of its constructors, or at its least value for a natural number
+(`instances`). -/
+def withOp (c : Name) (scalar : Bool) (k : Expr → MetaM α) : MetaM (Array α) := do
   let info ← getConstInfoCtor c
   forallTelescope info.type fun xs _ => do
     let mut op := mkAppN (mkConst c (info.levelParams.map fun _ => Level.zero)) xs
-    unless scalar do return ← k op
+    unless scalar do return #[← k op]
     for x in xs do
       let t := (← inferType x).cleanupAnnotations
       if t.isConstOf ``TorchLean.Op.Element then
@@ -539,7 +629,7 @@ def withOp (c : Name) (scalar : Bool) (k : Expr → MetaM α) : MetaM α := do
       else if t.isConstOf ``TorchLean.Tensor.ReduceOrder then
         op := op.replaceFVar x (mkConst ``TorchLean.Tensor.ReduceOrder.leftFold)
     let (ins, _) ← portsOf op
-    if (← portList ins).isSome then return ← k op
+    if (← portList ins).isSome then return ← instances c xs op k
     for x in xs do
       let t ← whnf (← inferType x)
       if t.isAppOfArity ``List 1 then
@@ -547,9 +637,10 @@ def withOp (c : Name) (scalar : Bool) (k : Expr → MetaM α) : MetaM α := do
         let found ← withLocalDeclD `a elem fun a => withLocalDeclD `b elem fun b => do
           let op' := op.replaceFVar x (← mkListLit elem [a, b])
           let (ins', _) ← portsOf op'
-          if (← portList ins').isSome then return some (← k op') else return none
+          unless (← portList ins').isSome do return none
+          return some (← instances c (xs ++ #[a, b]) op' k)
         if let some r := found then return r
-    k op
+    instances c xs op k
 
 /-- Which input ports of `op` hold values, the ports a gradient flows into. -/
 def valueInputs (op : Expr) : MetaM (Option (Array Bool)) := do
@@ -558,7 +649,8 @@ def valueInputs (op : Expr) : MetaM (Option (Array Bool)) := do
   ports.mapM fun p => do
     let p ← whnf p
     if p.isAppOfArity ``TorchLean.Port.mk 2 then
-      return (← whnf p.appFn!.appArg!).isConstOf ``TorchLean.Port.Kind.value
+      return TorchLean.Port.isScalarAt
+        (← TorchLean.Port.whnfKind p.appFn!.appArg!) ``TorchLean.Port.Role.value
     return false
 
 /-- The number of binders of `t` before the first one of type `n`. -/
@@ -665,7 +757,7 @@ def needClasses : List (Name × String) :=
    (``TorchLean.Op.Need.inverseTrig, "InverseTrig"),
    (``TorchLean.Op.Need.cbrt, "Cbrt"), (``TorchLean.Op.Need.nextafter, "NextAfter"),
    (``TorchLean.Op.Need.bits, "Bits"), (``TorchLean.Op.Need.special, "Special"),
-   (``TorchLean.Op.Need.frexp, "Frexp"), (``TorchLean.Op.Need.fma, "Fma"),
+   (``TorchLean.Op.Need.frexp, "Frexp"), (``TorchLean.Op.Need.fma, "FMA"),
    (``TorchLean.Op.Need.complex, "ComplexFunctions")]
 
 /-- The rule cell: the capabilities `Op.rule?` reads for the rule, and where there is no rule. -/
@@ -782,20 +874,41 @@ def checkerLeaves (op : Expr) (n : Nat) : MetaM Tree := do
       if shared.reach posBox == .never then return .leaf (.ctor ``Option.none)
   return cert
 
-/-- The cells of the row of the operator `c`: its name, rule, CUDA, gradient and bounds. -/
-def row (c : Name) : MetaM (Array String) := withOp c true fun op => do
-  let facts ← factsOf op
-  let need ← run #[] (← mkAppM ``TorchLean.Op.need #[op]) {} none facts
-  let hasRule ← run #[] (← mkAppM ``TorchLean.Op.hasRule #[op]) {} posBool facts
-  let kernel ← run #[] (← mkAppM ``TorchLean.LibTorch.Kernel.ofOp #[op]) {} posOpt facts
-  let some values ← valueInputs op | throwError "the input ports of {c} do not reduce"
-  let jvp ← jvpLeaves op posBool
-  let n := values.size
-  let cert ← checkerLeaves op n
-  let ibp ← boundLeaves ``TorchLean.CROWN.Op.ibp? op n {} posBox
-  let crown ← boundLeaves ``TorchLean.CROWN.Op.backwardRule op n crownStops posOwn
-  return #[s!"`{c.getString!}`", ← ruleCell c need hasRule, ← cudaCell c kernel,
-    ← gradientCell c values jvp, ← boundsCell c cert ibp crown]
+/-- The reductions behind the cells of a row at one instance of an operator, and which of its
+inputs are value inputs. -/
+structure Reductions where
+  need : Tree
+  hasRule : Tree
+  kernel : Tree
+  values : Array Bool
+  jvp : Tree
+  cert : Tree
+  ibp : Tree
+  crown : Tree
+  deriving Inhabited
+
+/-- The cells of the row of the operator `c`: its name, rule, CUDA, gradient and bounds. Where `c`
+has several instances (`withOp`), each reduction splits the attributes into them, and an input is
+a value input where it is one at some instance. -/
+def row (c : Name) : MetaM (Array String) := do
+  let rs ← withOp c true fun op => do
+    let facts ← factsOf op
+    let need ← run #[] (← mkAppM ``TorchLean.Op.need #[op]) {} none facts
+    let hasRule ← run #[] (← mkAppM ``TorchLean.Op.isRuleAdmissible #[op]) {} posBool facts
+    let kernel ← run #[] (← mkAppM ``TorchLean.LibTorch.OpKernel.ofOp #[op]) {} posOpt facts
+    let some values ← valueInputs op | throwError "the input ports of {c} do not reduce"
+    let jvp ← jvpLeaves op posBool
+    let n := values.size
+    let cert ← checkerLeaves op n
+    let ibp ← boundLeaves ``TorchLean.CROWN.Op.ibp? op n {} posBox
+    let crown ← boundLeaves ``TorchLean.CROWN.Op.backwardRule op n crownStops posOwn
+    return ({ need, hasRule, kernel, values, jvp, cert, ibp, crown } : Reductions)
+  let tree (f : Reductions → Tree) : Tree := if rs.size == 1 then f rs[0]! else .attr (rs.map f)
+  let width := rs.foldl (fun w r => max w r.values.size) 0
+  let values := (Array.range width).map fun j => rs.any (·.values.getD j false)
+  return #[s!"`{c.getString!}`", ← ruleCell c (tree (·.need)) (tree (·.hasRule)),
+    ← cudaCell c (tree (·.kernel)), ← gradientCell c values (tree (·.jvp)),
+    ← boundsCell c (tree (·.cert)) (tree (·.ibp)) (tree (·.crown))]
 
 /-- The constructors of `TorchLean.Op`, in declaration order. -/
 def opCtors : CoreM (List Name) := do

@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -90,14 +89,14 @@ Training and a standalone `autograd.grad` call build different runtime artifacts
 :::
 
 The `autograd.*` transforms don't consult the trainer's settings. In
-{src "TorchLean/NN/Autodiff.lean"}[`Autodiff.lean`], `gradients` uses the
-general `vjp` path with a unit scalar seed. That path calls `lowerToTypedGraph`, then `vjpChecked`,
-whose compiled implementation uses checked graph execution and saved reverse programs (a proved
-compiler simplification replaces its raw-tape specification). Scalars use the same lowering as
-other tensor outputs. That graph describes the reusable computation, while each invocation supplies
-its own values and saved local rules. Higher-order transforms in the same file lower graphs to
-tapes over dual scalars, so the reverse calculation also carries directional derivatives. The
-trainer doesn't use these transforms: it records an eager tape.
+{src "TorchLean/NN/Autograd/Program.lean"}[`Autograd/Program.lean`], `autograd.Program.grad` uses
+the general `autograd.Program.vjp` path with a unit scalar seed. That path calls
+`lowerToTypedGraph`, then `vjpChecked`, which runs checked graph execution and then the saved
+reverse programs. Scalars use the same lowering as other tensor outputs. That graph describes the
+reusable computation, while each invocation supplies its own values and saved local rules.
+Higher-order transforms in the same file lower graphs to tapes over dual scalars, so the reverse
+calculation also carries directional derivatives. The trainer doesn't use these transforms: it
+records an eager tape.
 
 So comparing `autograd.grad` with an eager training step compares two execution paths, and a
 discrepancy could come from either path or from the state supplied to it. Inspecting only the eager
@@ -122,12 +121,12 @@ Tape : Type → Type
 ```
 
 ```leanOutput rtTypes (whitespace := lax)
-TypedGraph : (α : Type) → [Storage α] →
-  List Shape → Shape → Type
+@TypedGraph : (α : Type) → [Storage α] →
+  List Shape → Shape → optParam Type Unit → Type
 ```
 
 ```leanOutput rtTypes (whitespace := lax)
-IR.Graph : Type
+@IR.Graph : optParam Type IR.Node → Type
 ```
 
 ```leanOutput rtTypes (whitespace := lax)
@@ -140,14 +139,17 @@ same for both. Each stored value still carries its own shape, but the tape's typ
 context of node shapes, so agreement between a node and the parents named by its identifiers is
 checked at runtime. *Shape Erasure And Recovery* shows the corresponding checked cast.
 
-`TypedGraph α Γ τ` carries a context `Γ : List Shape` and an output shape `τ`. A node cannot
-refer to a parent at the wrong shape, because the shape is part of the graph's type. This is the
-same trick the sequential model language uses in {ref "sequential"}[Sequential Models: One
-Architecture, Several Meanings], applied one level lower.
+`TypedGraph α Γ τ` carries a context `Γ : List Shape` and an output shape `τ`. Its optional last
+argument is the type of the non-differentiable data the graph reads, such as token ids, labels, or
+masks, and defaults to `Unit` when there is none. A node cannot refer to a parent at the wrong
+shape, because the shape is part of the graph's type. This is the same trick the sequential model
+language uses in {ref "sequential"}[Sequential Models: One Architecture, Several Meanings], applied
+one level lower.
 
-`IR.Graph : Type` has no `α`. Since the canonical IR isn't parameterized by a scalar type,
-the same graph can be interpreted over the reals, over intervals, and over binary32 without being
-rewritten. See {ref "graphs-and-ir"}[Graph IR].
+`IR.Graph` has no `α`: its one parameter is the type of the graph's steps, `IR.Node` by default.
+Since the canonical IR isn't parameterized by a scalar type, the same graph can be interpreted over
+the reals, over intervals, and over binary32 without being rewritten. See
+{ref "graphs-and-ir"}[Graph IR].
 
 `Backend.GraphKernelPlan : Type` has no scalar or static shape indices. It holds node
 identifiers and capsule metadata, and it contains no tensors whatsoever. A plan cannot witness that
@@ -205,7 +207,7 @@ with the new node's identifier, inside `Except String`, so building a tape is a 
 and its errors are values. `Tape.apply` records a registered operator of `TorchLean.Op`, given the
 node's name, the operator and its parents' node identifiers. The operator's rule in `Op.rule?`
 supplies the forward value and the local backward rule, while the CUDA tape records the same
-operator through its entry in `LibTorch.Kernel.ofOp` (`LibTorch.Tape.apply`). For a single value
+operator through its entry in `LibTorch.OpKernel.ofOp` (`LibTorch.Tape.apply`). For a single value
 output the result is `(tape, (nodeId, ()))`, so the final `_` ignores the terminating `Unit`. To
 examine the node structure, record two elementwise products sharing the same input, followed by
 their sum:
@@ -275,9 +277,11 @@ A node also carries the piece we didn't print, because it's a closure, not data:
 backward : SomeTensor α → Result (Array (Nat × SomeTensor α))
 ```
 
-Given an upstream cotangent for the node's value, the closure returns one contribution per parent.
-That signature is the whole local interface of reverse mode, and nothing in it mentions the rest of
-the graph, which is why local derivative rules can be stated and proved one operation at a time.
+Given an upstream cotangent for the node's value, the closure returns one contribution per
+argument position, each with its position `k` in `parents`. The sweep sends it to the node
+`parents[k]` and fails when that node does not come before this one. That signature is the whole
+local interface of reverse mode, and nothing in it mentions the rest of the graph, which is why
+local derivative rules can be stated and proved one operation at a time.
 
 `(4, 5)` pairs the output node identifier with the tape length (node identifiers start at zero, so
 the scalar sum at node `4` is the fifth recorded value). Neither number is the loss itself. At the
@@ -307,7 +311,7 @@ def rtLeafGrad
     (built : Result (Nat × Tape (SomeTensor Float))) :
     Result (Tensor Float [2]) := do
   let (out, tape) ← built
-  let grads ← Tape.backwardScalar (α := Float) tape out
+  let grads ← Tape.backward tape out
   match grads[0]? with
   | some g => Tape.requireGrad (α := Float) (τ := [2]) g
   | none => .error "leaf 0 received no gradient"
@@ -363,10 +367,11 @@ one branch detached: [6.0, -3.0]
 The first line agrees with the tape we built, and the stop-gradient nodes below explain the second.
 
 Because a backward closure's result is an array of contributions, not a map with one entry per
-parent, multiplication can return two entries for node `0` and the traversal can add contributions
-from both square branches later. At `x = [3, -1.5]`, one square contributes `[6, -3]` and the
-second contributes the same vector. Their sum explains every coordinate of `[12, -6]` without
-relying on the implementation's own gradient formula as an oracle.
+parent, multiplication can return two entries, at positions `0` and `1`, that both reach node `0`,
+and the traversal can add contributions from both square branches later. At `x = [3, -1.5]`, one
+square contributes `[6, -3]` and the second contributes the same vector. Their sum explains every
+coordinate of `[12, -6]` without relying on the implementation's own gradient formula as an
+oracle.
 
 Since the scalar seed is `1`, this is the gradient of the displayed scalar sum. A different scalar
 seed would scale all the contributions, while a vector-output seed would choose a weighted sum of
@@ -462,7 +467,7 @@ identifier, containing exactly the nodes that received a cotangent:
 -- Inspect presence in the gradient map separately from
 -- numerical zero.
 #eval rtStopped.bind fun (out, tape) =>
-  (Tape.backwardScalar (α := Float) tape out).map
+  (Tape.backward tape out).map
     fun grads =>
       (grads.toList.map fun (id, _) => id).mergeSort
         (· ≤ ·)
@@ -497,7 +502,7 @@ can be interpreted either way:
 -- Express the same two branch choices through the public
 -- differentiation interface.
 /-- `sum (x*x + x*x)`, for the transform API. -/
-def rtQuad : autograd.Function [2] [] :=
+def rtQuad : autograd.TensorFunction [2] [] :=
   fun x => do
     let a ← Ops.apply .mul (x, x, ())
     let b ← Ops.apply .mul (x, x, ())
@@ -510,7 +515,7 @@ def rtQuad : autograd.Function [2] [] :=
         (z, ())
 
 /-- The same program, second branch stopped. -/
-def rtQuadStopped : autograd.Function [2] [] :=
+def rtQuadStopped : autograd.TensorFunction [2] [] :=
   fun x => do
     let a ← Ops.apply .mul (x, x, ())
     let b ← Ops.apply .mul (x, x, ())
@@ -553,8 +558,8 @@ case or a directional check before comparing two execution routes that reuse the
 What lets the same source text be executed eagerly or recorded into a graph isn't a flag inside the
 runtime. It's two instances of one class. `Ops` is the operation interface that models call
 registered operators through (`Ops.apply`), and the trainer provides two instances of it, in
-{src "TorchLean/NN/ScalarTrainer/EagerOps.lean"}[`Trainer/EagerOps.lean`] and
-{src "TorchLean/NN/ScalarTrainer/GraphOps.lean"}[`Trainer/GraphOps.lean`].
+{src "TorchLean/NN/ScalarTrainer/EagerOps.lean"}[`ScalarTrainer/EagerOps.lean`] and
+{src "TorchLean/NN/ScalarTrainer/GraphOps.lean"}[`ScalarTrainer/GraphOps.lean`].
 You can see the difference between them in a single field, `Ref`, which says what a handle to an
 intermediate value actually is:
 
@@ -567,14 +572,14 @@ example :
 
 example {Δ : Type} {Γ : List Shape} :
     Ops.Ref
-        (TypedGraph.GraphM.MWith Float Δ Γ) Float [2] =
+        (TypedGraph.GraphM.WithData Float Δ Γ) Float [2] =
       TypedGraph.GraphM.Var [2] := rfl
 ```
 
 Both equalities hold by reduction, as the `rfl` proofs show. Under the eager instance a reference
 is a `TensorRef` (an identifier into the session's tape), and each operation records its registered
-operators with `Session.apply`, which takes one operator with exactly one value output per
-call, executes it immediately and appends its node. Under the graph instance a reference is a
+operators with `Session.apply`, which takes one operator per call, executes it immediately,
+appends its node and returns every output. Under the graph instance a reference is a
 `GraphM.Var` (an SSA variable), and each operation records a node without computing anything. A
 third instance, `IR.RecordM`, records the same program into the verification
 IR when a model is lowered, appending registered operators to a typed graph.
@@ -587,11 +592,11 @@ correspondence checks for the operations they implement.
 
 What a rule decides is visible on the eager CPU tape and in the typed graph, because both run it.
 On CUDA, the eager tape runs the operators' LibTorch entries instead. Two inputs of a node that are
-one handle use the operator's alias rule, chosen by node identity and not by equal values: `max` or
-`min` of a handle with itself gives each entry the average of its cotangent with itself, while two
-handles that hold equal values get the rule's two halves, whose sum can differ in the last bit at a
-subnormal cotangent. A node sends its contributions in its rule's `order`, and the reverse sweep
-adds them in that order.
+one handle use the operator's alias rule, chosen by node identity and not by equal values: `maximum`
+or `minimum` of a handle with itself gives each entry the average of its cotangent with itself,
+while two handles that hold equal values get the rule's two halves, whose sum can differ in the last
+bit at a subnormal cotangent. A node sends its contributions in its rule's `order`, and the reverse
+sweep adds them in that order.
 
 Input validation follows the same distinction between recording and execution. A smooth max pool
 with `beta = 0` is refused by the eager CPU tape before it records. A typed graph can record the
@@ -644,13 +649,14 @@ example {α : Type} [Storage α]
 `nn.TypedGraphModel` is an abbreviation whose context is model state followed by one input tensor.
 It introduces no additional runtime representation: the equality unfolds to `rfl`.
 
-{src "TorchLean/NN/TypedGraph/Compiled.lean"}[ `TypedGraph.compileChecked`] returns a `Compiled`
-execution containing an indexed primal context and saved local VJP programs.
-`Compiled.backwardDenseFrom` accepts a seed pack for the complete context. The ordinary checked and
-pure TypedGraph VJP APIs use this path through proved compiler simplifications, while the
-reverse-mode Jacobian transforms in `Autodiff.lean` use it directly. `Compiled.toTape` and
-`lowerToTapeChecked` retain the raw Tape interface. `TypedGraph.compileChecked_eq` identifies the
-complete checked error/result with that of tape lowering, and the theorems of
+{src "TorchLean/NN/TypedGraph/Compiled.lean"}[ `TypedGraph.compileChecked`] returns an `Execution`
+containing an indexed primal context and saved local VJP programs.
+`Execution.backwardDenseFrom` accepts a seed pack for the complete context. The checked TypedGraph
+VJP and the reverse-mode Jacobian transforms in `Autograd/Program.lean` use this path directly, and
+compiled code runs checked tape lowering through it by a proved compiler simplification.
+`Execution.toTape` and `lowerToTapeChecked` retain the raw Tape interface.
+`TypedGraph.compileChecked_eq` identifies the complete checked error/result with that of tape
+lowering, and the theorems of
 {src "TorchLean/NN/Tape/Lowering/Compiled.lean"}[`Lowering/Compiled.lean`] identify every dense
 gradient with full graph backpropagation, under `Storage` and `Add` and without assuming
 associative addition. They preserve the stored executable rules, but mathematical derivative
@@ -731,14 +737,14 @@ different shapes while each entry retains its own shape-value relationship.
 ```
 
 ```leanOutput rtPack (whitespace := lax)
-@SomeTensor.cast : {α : Type} →
+@SomeTensor.cast : {α : Type u_1} →
   [inst : Storage α] → {shape : Shape} →
   (value : SomeTensor α) →
   value.shape = shape → Tensor α shape
 ```
 
 ```leanOutput rtPack (whitespace := lax)
-@SomeTensor.ofTensor_cast : ∀ {α : Type}
+@SomeTensor.ofTensor_cast : ∀ {α : Type u_1}
   [inst : Storage α] (value : SomeTensor α)
   {shape : Shape} (h : value.shape = shape),
   SomeTensor.ofTensor (value.cast h) = value
@@ -804,14 +810,12 @@ forward mask is still an obligation of the node implementation:
 ```lean (name := rtPure)
 -- The result may report a malformed tape even though
 -- backward has no IO effects.
-#check @Tape.backwardScalar
+#check @Tape.backward
 ```
 
 ```leanOutput rtPure (whitespace := lax)
-@backwardScalar : {α : Type} →
-  [inst : Storage α] → [Add α] → [One α] →
-  Tape (SomeTensor α) → ℕ →
-    Result (Std.HashMap ℕ (SomeTensor α))
+@backward : {V : Type} → [GradValue V] → Tape V → ℕ →
+  autoParam V backward._auto_1 → Result (Std.HashMap ℕ V)
 ```
 
 No `IO`: in the pure Lean model, replay depends on the tape and its stored closures, not on an
@@ -892,7 +896,7 @@ Relevant proof sources:
 Before an eager operator is recorded, the session's profile selects an accepted capsule for that
 operator, and the capsule must name the provider and device of the session's tape: a reference CPU
 capsule records the operator's rule with `Tape.apply`, a LibTorch CUDA capsule its
-`LibTorch.Kernel.ofOp` entry. Any other capsule, or an operator without an entry, is an error. Run
+`LibTorch.OpKernel.ofOp` entry. Any other capsule, or an operator without an entry, is an error. Run
 
 ```terminal
 # Inspect the capsules selected for a short eager training

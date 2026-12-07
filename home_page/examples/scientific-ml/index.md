@@ -2,10 +2,12 @@
 title: Scientific ML
 ---
 
-Suppose we know the starting state of a fluid and want to predict its state later on. A Fourier
-neural operator can learn that map from simulated solutions. A physics-informed network gives
-us another option when we have an equation and boundary conditions. We'll train one of each
-in Lean and use the PINN checkers to examine residuals and exported data.
+Let's try two ways to train a neural network for a differential equation. First, we'll train
+a Fourier neural operator (FNO) on simulated solutions of Burgers' equation. Then we'll train a
+physics-informed neural network (PINN) using an equation and its boundary conditions as the loss.
+
+We'll run both examples in TorchLean. After training, we'll look at separate Lean checkers for
+exported PDE residuals and datasets, and work through what their results tell us.
 
 ## The Problem
 
@@ -16,9 +18,19 @@ $$
 $$
 
 Its solution is a scalar field $u(x,t)$. The nonlinear term $u\,u_x$ transports features through
-the domain, while the viscosity term $\nu u_{xx}$ smooths them. The FNO learns how a whole field
-evolves, from the initial condition $u_0(x)$ to the later field $u(x,T)$. In the PINN example, we
-train a candidate solution $u_\theta(x,t)$ by evaluating its PDE residual at sampled points.
+the domain, while the viscosity term $\nu u_{xx}$ smooths them. That combination makes Burgers a
+good compact benchmark for scientific ML: the model has to learn a time evolution pattern, not a
+static regression label.
+
+There are two common neural ways to approach this equation.
+
+An operator-learning model sees examples of whole functions: given an initial condition $u_0(x)$,
+it learns to predict a later field $u(x,T)$. Our FNO path below follows that setup.
+
+A physics-informed model represents a candidate solution $u_\theta(x,t)$ and asks whether that
+candidate satisfies the PDE residual at sampled points. Use the PINN-style checking path when the
+artifact to trust includes a residual, a bound, or a certificate attached to the PDE alongside the
+prediction curve.
 
 For our FNO, we'll pair each initial condition with the solution at a later time:
 
@@ -41,8 +53,8 @@ downloads or reads the `.mat` file, chooses a grid resolution, selects train/tes
 
 ## The Architecture
 
-An FNO is built for operator learning. Instead of only applying local dense layers pointwise, it also
-mixes information globally through Fourier modes. A simplified FNO block looks like:
+An FNO is built for operator learning. Instead of only applying local dense layers pointwise, it
+also mixes information globally through Fourier modes. A simplified FNO block looks like:
 
 $$
   v_{k+1}(x)
@@ -122,7 +134,9 @@ data/real/fno/burgers_test_y.npy
 data/real/fno/burgers_meta.json
 ```
 
-Build TorchLean with CUDA support:
+Build TorchLean with CUDA support. On an AMD GPU, swap `-Kcuda=true` for `-Krocm=true` and use a
+ROCm build of torch ([AMD ROCm]({{ '/installation/#amd-rocm' | relative_url }})). We keep
+`--device cuda` in the trainer commands too, since ROCm's torch shows the GPU as a `cuda` device:
 
 ```bash
 scripts/lake.sh -Kcuda=true build
@@ -187,9 +201,9 @@ That's a one-step runtime check. Omit `1` for the example's 1,500-step training 
 positional argument, not a `--steps` flag). The command prints the initial and final residual
 objective, intermediate losses every 50 steps, and predictions beside the exact solution.
 
-`autograd.model.derivative` computes coordinate derivatives, and passing the same direction twice
-computes the second derivative used by the residual. `autograd.model.derivativeVJP` propagates the
-residual's cotangent through that derivative to the model parameters, and `nn.sgdStep` uses the
+`autograd.Model.derivative` computes coordinate derivatives, and passing the same direction twice
+computes the second derivative used by the residual. `autograd.Model.derivativeBackward` propagates
+the residual's cotangent through that derivative to the model parameters, and `nn.sgdStep` uses the
 resulting gradient to update the same typed model state.
 
 These sampled residuals and prediction comparisons are diagnostics, not a uniform PDE certificate.
@@ -216,9 +230,9 @@ of the native training example above. Python can produce compact weights, PDE de
 dataset samples, and Lean reloads those artifacts and checks the residual or dataset conditions.
 
 The bundled `pinn_cert.json` in `TorchLeanExamples/Verification/PINN` demonstrates the simpler
-residual $u_{xx}$ with fixed seed weights, not a trained Burgers solution. `pinn-cert` recomputes
-bounds for those built-in weights, but it doesn't load the JSON's `model.weights` or validate its
-`domain` metadata. We can run it without regenerating the certificate or training a model. Its
+residual $u_{xx}$ with fixed seed weights, not a trained Burgers solution. `pinn-cert` loads those
+weights from the JSON's `model` entry, checks that every sample point lies in `pinn.domain`, and
+recomputes the bounds. We can run it without regenerating the certificate or training a model. Its
 derivative-residual interval is roughly $[-25.65,25.65]$: matching those bounds checks replay, not
 that the residual is close to zero.
 

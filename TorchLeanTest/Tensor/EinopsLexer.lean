@@ -7,6 +7,7 @@ Authors: TorchLean Team
 module
 
 public import TorchLean.Tensor.Einops.Syntax.Lexer
+public import TorchLeanTest.Harness
 
 /-!
 # Einops Lexer Unicode Policy Regression Tests
@@ -25,14 +26,11 @@ Each expectation `(codepoint, flags, decimal)` was produced by CPython 3.12.13 w
 
 @[expose] public section
 
-namespace TorchLean.Test.EinopsLexer
+namespace TorchLeanTest.Tensor.EinopsLexer
+open TorchLean
 
 open Einops
-
-/-- Fail with `label` unless `condition` holds. -/
-def expect (label : String) (condition : Bool) : IO Unit := do
-  unless condition do
-    throw <| IO.userError s!"lexer unicode check failed: {label}"
+open TorchLeanTest.Harness (expect)
 
 /-- Encode the four character predicates of a policy the way the generated table records them. -/
 def policyFlags (policy : IdentifierPolicy) (char : Char) : Nat :=
@@ -44,10 +42,10 @@ def policyFlags (policy : IdentifierPolicy) (char : Char) : Nat :=
 
 /-- Read the raw table flags of a character. -/
 def tableFlags (char : Char) : Nat :=
-  (if PythonUnicode.hasFlag char PythonUnicode.alphanumericFlag then 1 else 0) +
-    (if PythonUnicode.hasFlag char PythonUnicode.identifierStartFlag then 2 else 0) +
-    (if PythonUnicode.hasFlag char PythonUnicode.identifierContinueFlag then 4 else 0) +
-    (if PythonUnicode.hasFlag char PythonUnicode.decimalFlag then 8 else 0)
+  (if PythonUnicode.isFlagSet char PythonUnicode.alphanumericFlag then 1 else 0) +
+    (if PythonUnicode.isFlagSet char PythonUnicode.identifierStartFlag then 2 else 0) +
+    (if PythonUnicode.isFlagSet char PythonUnicode.identifierContinueFlag then 4 else 0) +
+    (if PythonUnicode.isFlagSet char PythonUnicode.decimalFlag then 8 else 0)
 
 /-- CPython expectations for sampled code points, as described in the module docstring. -/
 def samples : Array (Nat × Nat × Option Nat) := #[
@@ -98,4 +96,4 @@ def run : IO Unit := do
   checkSamples
   IO.println "  einops lexer Unicode policy checks passed"
 
-end TorchLean.Test.EinopsLexer
+end TorchLeanTest.Tensor.EinopsLexer

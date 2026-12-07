@@ -5,7 +5,6 @@ import TorchLean.NN.Autograd.Frontend
 import TorchLean.NN.Autograd.Differential
 import TorchLean.NN.Autograd.Complex
 import TorchLean.NN.CLI.Training.Command
-import TorchLean.NN.Data.Synthetic
 import TorchLean.NN.Data.CausalLM
 import TorchLean.NN.Models.KAN
 import TorchLean.NN.Models.CNN
@@ -172,7 +171,7 @@ def ccBox : Box Float [1] :=
 ```lean (name := ccBoxTrue)
 -- Check that the computed output six satisfies both
 -- endpoint comparisons.
-#eval ccBox.containsDecBool
+#eval ccBox.checkContains
   (Tensor.from #[ccScalar (3.5 : Float)])
 ```
 
@@ -183,7 +182,7 @@ true
 ```lean (name := ccBoxFalse)
 -- Keep the box fixed and change the input so its computed
 -- output falls below the window.
-#eval ccBox.containsDecBool
+#eval ccBox.checkContains
   (Tensor.from #[ccScalar (0.5 : Float)])
 ```
 
@@ -205,15 +204,13 @@ To derive a proposition from acceptance, we need the checker's soundness theorem
 -- Expose the hypotheses needed to turn an acceptance
 -- equality into logical containment.
 open CROWN in
-#check @Box.containsDecBool_sound
+#check @Box.checkContains_sound
 ```
 
 ```leanOutput ccSound (whitespace := lax)
-@Box.containsDecBool_sound : ∀ {α : Type} [inst : Storage α]
-  [inst_1 : Context α]
-  [inst_2 : DecidableRel fun x1 x2 => x1 ≤ x2] {s : Shape}
-  (b : Box α s) (x : Tensor α s),
-  b.containsDecBool x = true → b.Contains x
+@Box.checkContains_sound : ∀ {α : Type} [inst : Storage α] [inst_1 : Context α]
+  [inst_2 : DecidableRel fun x1 x2 => x1 ≤ x2] {s : Shape} (b : Box α s) (x : Tensor α s),
+  b.checkContains x = true → b.Contains x
 ```
 
 Read `α` as the scalar representation and `s` as the common tensor shape. `Storage` and `Context`
@@ -411,7 +408,7 @@ To assess the claim, the artifact needs to identify:
 1. *The model.* Identify architecture, parameter artifact, and graph payload.
 2. *The input box.* Give lower and upper tensors with checked shapes.
 3. *The robustness property.* State the output inequality or class-margin condition.
-4. *The scalar semantics.* Exact real, finite FP32, executable IEEE32, or a native runtime.
+4. *The scalar semantics.* Exact real, finite FP32, executable binary32, or a native runtime.
 5. *The method.* IBP, CROWN, α,β-CROWN artifact replay, branch-and-bound, or another checker.
 6. *The theorem.* Name the proposition obtained when the checker accepts.
 7. *The boundary that remains trusted.* Identify unproved assumptions about artifact identity,
@@ -470,7 +467,7 @@ precision. Equality tests and numerical differences expose more information, as 
 Much of the argument can live entirely in Lean. Shapes and layer composition, mathematical operator
 specifications, the registered operators with their rules and certificates, graph well-formedness,
 autograd rules, generic rounding, rounding-error bounds of operators, finite FP32 mathematics,
-executable IEEE32 reference algorithms, optimizer laws, and checker soundness are all stated as
+executable binary32 reference algorithms, optimizer laws, and checker soundness are all stated as
 named definitions or theorems with explicit hypotheses.
 
 To find the statement behind a particular operation, use the corresponding source directory:
@@ -623,8 +620,8 @@ For a numerical claim, choose the representation that retains the information th
 FloatLib.Floats.Formats.Flocq
   generic radix, format, and rounding mathematics; FloatRep and NF
 
-FP32
-  binary32-precision, gradual-underflow rounded-real semantics with no upper exponent cutoff
+Rounded format
+  rounded-real semantics on the grid of a binary format, with no upper exponent cutoff
 
 FloatLib.Floats.ExecFloat.Binary e f
   configured executable binary representation and operations
@@ -685,9 +682,9 @@ $$`
 |F_{\mathbb R}(x)-f(x)|.
 `
 
-The first term is numerical implementation error, and rounding theorems at the `FP32` or FloatLib
-binary32 level can contribute to its bound once the runtime is connected to that formal semantics.
-Model approximation error (the second term) is addressed by the real-valued theory in
+The first term is numerical implementation error, and rounding theorems at the `Rounded .binary32`
+or FloatLib binary32 level can contribute to its bound once the runtime is connected to that formal
+semantics. Model approximation error (the second term) is addressed by the real-valued theory in
 *Approximation Theory*. Bounds on both terms must use compatible input domains and the same
 parameters to produce an end-to-end bound against $`f`.
 
@@ -696,12 +693,11 @@ the routes of the registered operators where its analysis succeeds, with or with
 composite route gets its bound as a chain of its operators' bounds. A route conditional on computed
 values doesn't give an a priori bound. Hand proofs bound FlashAttention's online softmax (taking
 the scores as inputs, so the rounding of the score product isn't included). For a pre-normalization
-transformer block at GPT-2-small sizes, a theorem bounds the binary32 block within `0.538` of the
-exact block per token: its hypotheses are bounds on the exact stages and the weights, its stores
-are unrounded, and it describes executable binary32 only when nothing overflows. It bounds the
-rounding schedule `Arithmetic.block`. The executed op-table block normalizes and adds biases
-differently, and the bound does not cover it. Native `Float32` has no numerical rule in that
-analysis.
+transformer block at GPT-2-small sizes, a theorem bounds the block in binary32 or binary64 within
+`0.589` of the exact block per token: its hypotheses are bounds on the exact stages and the
+weights, and its stores are unrounded. It covers the op-table block run on the rounded-real
+carrier of the format, which has no upper exponent bound, so nothing overflows. Native `Float32`
+has no numerical rule in that analysis.
 
 # Configuration Validation
 
@@ -723,32 +719,32 @@ def ccMismatch : Tensor Float [2, 2] :=
 ```
 
 ```leanOutput ccMM (whitespace := lax)
-Application type mismatch: The last
-  ccA
-argument has type
-  Tensor Float [2, 3]
-but is expected to have type
-  Tensor Float [3, 2]
-in the application
-  ccA.matmul ccA
+failed to synthesize instance of type class
+  Shape.MatmulLayout [2, 3] [2, 3] [2, 2]
+
+Hint: Type class instance resolution failures can be inspected
+with the `set_option trace.Meta.synthInstance true` command.
 ```
 
-With inner matrix dimensions of 3 and 2, the multiplication is ill-typed, and the elaborator
-reports the incompatible shapes before evaluation.
+With inner matrix dimensions of 3 and 2, the two shapes have no matrix-product layout, and the
+elaborator reports them before evaluation.
 
 Next comes parsing at a boundary, where shapes crossing from outside can't be checked by the
-elaborator, because the payload is a string when the program is already running. The low-level
-PyTorch JSON tensor parser returns an `Option`, which this wrapper turns into a message:
+elaborator, because the payload is a string when the program is already running. TorchLean's JSON
+tensor reader `TorchLean.Json.tensorOf`, here reading each scalar as a JSON number
+(`TorchLean.Json.floatNumber`), returns the tensor or an error, which this wrapper turns into a
+message:
 
 ```lean (name := ccParseDef)
 -- Parse JSON and validate both axis lengths before treating
 -- the payload as a 2-by-2 tensor.
 /-- Read a JSON payload as a two by two tensor. -/
 def ccParse (payload : String) : String :=
-  match (Lean.Json.parse payload).toOption.bind
-      (PyTorch.parseTensor [2, 2]) with
-  | some t => toString t
-  | none => "refused: shape does not match [2, 2]"
+  match Lean.Json.parse payload >>=
+      TorchLean.Json.tensorOf TorchLean.Json.floatNumber
+        "payload" [2, 2] with
+  | .ok t => toString t
+  | .error _ => "refused: shape does not match [2, 2]"
 
 #eval ccParse "[[1.0, 2.0], [3.0, 4.0]]"
 ```
@@ -762,7 +758,7 @@ numeric-array structure required by shape `[2, 2]`. A successful parse produces 
 whose shape is known to Lean (we return its formatted contents only to make the example easy to
 inspect). On failure, the wrapper combines malformed JSON and an incompatible tensor payload into
 one message, so don't treat that message as a precise diagnosis of every possible input error. A
-production loader can retain more detail from each stage.
+production loader can keep the reader's error, which names the index path of the value refused.
 
 A row of the wrong width is refused, not truncated or zero-padded:
 
@@ -809,9 +805,9 @@ options).
 
 # Backend Contracts
 
-Large models rely on specialized matrix multiplication, convolution, attention, FFT, and
-communication libraries. TorchLean can specify those operations and dispatch to a provider, with a
-stated contract for the values and derivatives that provider returns.
+Large models rely on specialized matrix multiplication, convolution, attention, and FFT libraries.
+TorchLean can specify those operations and dispatch to a provider, with a stated contract for the
+values and derivatives that provider returns.
 
 Here the graph fixes the computation, while the provider implements its numerical operations:
 
@@ -832,15 +828,15 @@ Examples that dispatch backend operations can report their contracts with `--sho
 $ scripts/lake.sh exe torchlean quickstart_mlp --steps 3 --show-backend
 == Quickstart: simple MLP training (seed=0, steps=3) ==
 ...
-  matmul: reference.matmul provider=reference trust=checked
+  linear: reference.linear provider=reference trust=checked
       vjp=torchlean-tape reduction=fixed-left
-    shape: shape safety for matmul; guarded at runtime by portable
+    shape: shape safety for linear; guarded at runtime by portable
       runtime shape checks
-    layout: canonical-tensor layout compatibility for matmul;
+    layout: canonical-tensor layout compatibility for linear;
       guarded at runtime by typed tensor layout
-    value: matmul forward refines its TorchLean semantics; uses
+    value: linear forward refines its TorchLean semantics; uses
       canonical definition TorchLean.Op.rule? directly
-    vjp: matmul torchlean-tape VJP refines its TorchLean semantics;
+    vjp: linear torchlean-tape VJP refines its TorchLean semantics;
       uses canonical definition TorchLean.Op.rule? directly
 ```
 
@@ -887,7 +883,7 @@ When you add an operation, define its tensor shapes and scalar semantics, then r
 operator table: a constructor of `TorchLean.Op` with its ports and attributes, and its rule in
 `Op.rule?`, which gives the forward value, the pullback and the prepared node a recorder builds.
 Both the CPU tape and an eager session on CPU run that rule, and the verifier's recorder records
-the same operator. A CUDA implementation is the operator's entry in `LibTorch.Kernel.ofOp`, and
+the same operator. A CUDA implementation is the operator's entry in `LibTorch.OpKernel.ofOp`, and
 correctness theorems attach to the rule with `@[op_cert]`. Add an IR representation if the
 operation must participate in export, lowering, or graph verification.
 

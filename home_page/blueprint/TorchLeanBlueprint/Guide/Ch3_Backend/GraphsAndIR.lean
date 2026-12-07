@@ -1,7 +1,7 @@
 import VersoManual
 import TorchLean.NN.IR.Pretty
 import TorchLean.NN.Backend.Graph
-import TorchLean.Verify.CROWN.BoundOps.FP32
+import TorchLean.Verify.CROWN.BoundOps.Rounded
 import TorchLean.Verify.CROWN.Op.Directed
 import TorchLeanExamples.DeepDives.GraphSemantics
 import TorchLeanBlueprint.Bib
@@ -15,7 +15,7 @@ open Verso.Genre.Manual.InlineLean
 open TorchLean
 open IR
 open CROWN (NonlinearBoundOps)
-open Examples.GraphSemantics
+open TorchLeanExamples.DeepDives.GraphSemantics
 open Lean.Elab.Tactic.GuardMsgs.WhitespaceMode (lax)
 
 open FloatLib.Floats (ExecFloat)
@@ -54,11 +54,11 @@ Here are the principal executable paths:
 -- semantic evidence.
 Sequential σ τ ── Sequential.forward ──────> TorchLean.Program
                                              │
-                                             ├── Autodiff.lowerToTypedGraph
+                                             ├── Program.lowerToTypedGraph
                                              │   ──> TorchLean.TypedGraph
                                              │        (forward + JVP + VJP)
                                              │
-                                             └── Verification.lowerForwardToIR
+                                             └── IR.lowerForward
                                                  ──> TorchLean.IR.Graph
                                                        │
                                                        └── Graph.eval
@@ -511,7 +511,8 @@ Separating structure from values has practical consequences:
 - an exporter can emit graph nodes and initializers through different channels
 
 But separating them also creates an obligation that no type will discharge for you. A payload entry
-is a value with its own port (`TorchLean.Op.Value α`), and its tensor is shape-correct with respect
+is a value with its own port (`TorchLean.ErasedValue α`),
+    and its tensor is shape-correct with respect
 to *that* port, not with respect to the node. So a payload can be internally consistent and still
 disagree with the graph. Keying by node id makes that failure possible, and here it is:
 
@@ -560,7 +561,7 @@ cannot directly contain all those tensor types, so the evaluator stores each out
 ```
 -- The dependent pair retains a tensor together with the
 -- port indexing its type.
-abbrev Op.Value (α : Type) [Storage α] := Σ p : Port, p.Carrier α
+abbrev ErasedValue (α : Type) [Storage α] := Σ p : Port, p.Carrier α
 ```
 
 Each stored value is a dependent pair of a port and a tensor of that port's own carrier: a tensor
@@ -626,7 +627,7 @@ both close to `0.028`.
 in `IR.Graph` mentions `α` at all, which is why one piece of graph data can be read at:
 
 - `α := ℝ`, for exact-real theorem statements
-- `α := FP32`, for finite rounded-real analysis
+- `α := Rounded .binary32`, for finite rounded-real analysis
 - `α := ExecFloat.Binary 8 23`, for executable binary32 behavior
 - another valid FloatLib binary format, for typed CPU execution at a different precision
 - `α := Float`, for the ordinary runtime scalar
@@ -686,7 +687,7 @@ the graph:
 -- does not promise a bound at every node.
 #check CROWN.Op.runIBP (α := ℝ)
 
-#check CROWN.Op.runIBP (α := FP32)
+#check CROWN.Op.runIBP (α := Rounded .binary32)
 ```
 
 ```leanOutput irNoncomputable (whitespace := lax)
@@ -696,15 +697,15 @@ CROWN.Op.runIBP : Graph → Payload ℝ →
 ```
 
 ```leanOutput irNoncomputable (whitespace := lax)
-CROWN.Op.runIBP : Graph → Payload FP32 →
-  (ℕ → Option (CROWN.FlatBox FP32)) →
-    Array (Option (CROWN.FlatBox FP32))
+CROWN.Op.runIBP : Graph → Payload (Rounded FloatFormat.binary32) →
+  (ℕ → Option (CROWN.FlatBox (Rounded FloatFormat.binary32))) →
+    Array (Option (CROWN.FlatBox (Rounded FloatFormat.binary32)))
 ```
 
 Both instantiations use the same graph, payload and propagation algorithm to construct boxes for
-mathematical reasoning. `ℝ` is Mathlib's real numbers {Informal.citep mathlib2020}[]. `FP32`
-models binary32 precision and gradual underflow using rounded real values (with no upper exponent
-cutoff). Flocq provides a related formal account of floating-point rounding
+mathematical reasoning. `ℝ` is Mathlib's real numbers {Informal.citep mathlib2020}[].
+`Rounded .binary32` models binary32 precision and gradual underflow using rounded real values (with
+no upper exponent cutoff). Flocq provides a related formal account of floating-point rounding
 {Informal.citep flocq2011}[]. Relating different scalar interpretations requires hypotheses of
 its own, and {ref "spec-layer"}[The Specification Layer] explains those relationships.
 
@@ -725,12 +726,9 @@ it, then print the box at every node:
 ```lean (name := irIBP)
 -- Propagate the input box and display where the interval
 -- becomes less precise.
-def irBox := inputBox (α := (ExecFloat.Binary 8 23))
-  (eps := 0.05)
-
 def irFlatBox : CROWN.FlatBox
     (ExecFloat.Binary 8 23) :=
-  { dim := 4, lo := irBox.lo, hi := irBox.hi }
+  Verification.inputBoxFromFloat center 0.05
 
 open CROWN in
 def irBoxes := graph.map fun g =>
@@ -746,8 +744,8 @@ def irBoxes := graph.map fun g =>
         let display :=
           Float32.toFloat ∘ ExecFloat.Binary.toFloat32
         s!"node {id}: {Tensor.pretty
-          (Tensor.map display b.lo)} .. " ++
-          s!"{Tensor.pretty (Tensor.map display b.hi)}"
+          (Tensor.map display b.box.lo)} .. " ++
+          s!"{Tensor.pretty (Tensor.map display b.box.hi)}"
     | _ => s!"node {id}: no box")
 ```
 
@@ -766,10 +764,13 @@ node 8: [0.020775] .. [0.035640]
 node 9: [-1.000000] .. [1.000000]
 ```
 
-`Op.inputSeeds` gives each input node the box of its graph input, here node 0. Node 0 is the input
-box (the center plus and minus `0.05` in each coordinate), and each constant node gets the point
-box of its payload value. Node 3 applies the affine interval rule to those boxes and records one
-lower and upper bound per output coordinate. These bounds include endpoint rounding, and the
+`Verification.inputBoxFromFloat` encloses the ball in binary64 with outward rounding and then
+rounds each lower endpoint down and each upper endpoint up to binary32, so the box contains the
+ball, which rounding the center and the radius to binary32 and adding them to nearest would not
+guarantee. `Op.inputSeeds` gives each input node the box of its graph input, here node 0. Node 0 is
+the input box (the center plus and minus `0.05` in each coordinate), and each constant node gets the
+point box of its payload value. Node 3 applies the affine interval rule to those boxes and records
+one lower and upper bound per output coordinate. These bounds include endpoint rounding, and the
 printed decimals don't assert an exact image of the box. Compare node 4 with node 3: every negative
 lower bound has become exactly `0.000000`, and the upper bounds are unchanged except where they
 were negative too. That's interval ReLU, and zero-based coordinate `1` of node 4 is the degenerate
@@ -799,11 +800,10 @@ query the executable binary32 instance on its own, using node 8's displayed endp
 -- directly.
 #eval (NonlinearBoundOps.tanhBounds
     (α := (ExecFloat.Binary 8 23))
-    (ofFloat 0.020775)
-    (ofFloat 0.035640)).map
-  fun (lo, hi) =>
-    ((Float32.toFloat ∘ ExecFloat.Binary.toFloat32) lo,
-      (Float32.toFloat ∘ ExecFloat.Binary.toFloat32) hi)
+    ⟨ofFloat 0.020775, ofFloat 0.035640⟩).map
+  fun I =>
+    ((Float32.toFloat ∘ ExecFloat.Binary.toFloat32) I.lo,
+      (Float32.toFloat ∘ ExecFloat.Binary.toFloat32) I.hi)
 ```
 
 ```leanOutput irTanhBounds (whitespace := lax)
@@ -813,10 +813,11 @@ some (-1.000000, 1.000000)
 In {src "TorchLean/Verify/CROWN/BoundOps/Binary32.lean"}[the binary32 bound operations], the
 executable instance returns the global codomain of `tanh` after checking that its input endpoints
 are finite and ordered, so it discards their range. Specialized proof-oriented instances use that
-range: over `ℝ` the rule is `some (Real.tanh lo, Real.tanh hi)`, and over `FP32` it's the same with
-the endpoints rounded outward. Since `tanh` is increasing, the real endpoints are tight for that
-scalar interval and the FP32 endpoints enclose them with outward rounding. Host `Float.tanh` shows
-their approximate size, though this next evaluation isn't a directed-rounding enclosure:
+range: over `ℝ` the rule is `some (I.map Real.tanh)`, and over `Rounded format` it's the
+same with the endpoints rounded outward. Since `tanh` is increasing, the real endpoints are tight
+for that scalar interval and the rounded endpoints enclose them with outward rounding. Host
+`Float.tanh` shows their approximate size, though this next evaluation isn't a directed-rounding
+enclosure:
 
 ```lean (name := irTanhTight)
 -- Endpoint evaluations illustrate a tighter candidate,
@@ -832,9 +833,9 @@ For the displayed node-8 interval, the real endpoint image has width about `0.01
 executable codomain fallback has width `2.0`. A full rerun with another scalar type also changes
 the rounding of the preceding nodes, so this calculation compares the final transfer on fixed
 endpoints. The endpoint-sensitive bound is much more informative here.
-`CROWN.Binary32.tanhBounds_sound` proves that the executable fallback contains ideal real
-`tanh` whenever the finite transfer succeeds, but agreement with a separately rounded native `tanh`
-evaluation requires a further backend theorem.
+`CROWN.NonlinearBoundOps.rational_encloses` proves that the executable fallback contains ideal
+real `tanh` whenever the finite transfer succeeds, but agreement with a separately rounded native
+`tanh` evaluation requires a further backend theorem.
 
 `FloatLib.Floats.Interval.Quantized` defines the generic real interval construction. Its
 `RInterval.tanh` is noncomputable: it applies `Real.tanh` to each endpoint and rounds outward.
@@ -875,17 +876,15 @@ The command also names the pointwise theorem behind its Boolean containment chec
 
 ```lean (name := irContains)
 -- The Boolean-to-proposition bridge concerns the point
--- supplied to containsDecBool.
+-- supplied to checkContains.
 open CROWN in
-#check @Box.containsDecBool_sound
+#check @Box.checkContains_sound
 ```
 
 ```leanOutput irContains (whitespace := lax)
-@Box.containsDecBool_sound : ∀ {α : Type}
-  [inst : Storage α] [inst_1 : Context α]
-  [inst_2 : DecidableRel fun x1 x2 => x1 ≤ x2]
-  {s : Shape} (b : Box α s) (x : Tensor α s),
-  b.containsDecBool x = true → b.Contains x
+@Box.checkContains_sound : ∀ {α : Type} [inst : Storage α] [inst_1 : Context α]
+  [inst_2 : DecidableRel fun x1 x2 => x1 ≤ x2] {s : Shape} (b : Box α s) (x : Tensor α s),
+  b.checkContains x = true → b.Contains x
 ```
 
 The pointwise theorem upgrades a Boolean to a proposition about the point that was checked. It says
@@ -909,30 +908,30 @@ assumptions:
   [CROWN.LawfulNonlinearBoundOps α]
   (G : Graph) (P : Payload α) (Pr : Payload ℝ)
   (seeds : ℕ → Option (CROWN.FlatBox α))
-  (inputs : List (Op.Value ℝ))
-  (values : Array (List (Op.Value ℝ))),
-  CROWN.Op.Directed.RealConsts Pr P →
+  (inputs : List (ErasedValue ℝ))
+  (values : Array (List (ErasedValue ℝ))),
+  CROWN.Op.Directed.RealPayload Pr P →
     (∀ (id k : ℕ) (p : Port),
-        G.nodes[id]? = some (Node.input k p) →
+        (G.nodes Node)[id]? = some (Node.input k p) →
           ∀ (B : CROWN.FlatBox α),
             seeds id = some B →
-              ∀ (x : Op.Value ℝ) (y : Port.Carrier ℝ p)
-                (v : CROWN.Graph.FlatTensor ℝ),
+              ∀ (x : ErasedValue ℝ) (y : Port.Carrier ℝ p)
+                (v : CROWN.FlatTensor ℝ),
                 inputs[k]? = some x →
                   p.read x = Except.ok y →
                     CROWN.Op.flatOf ⟨p, y⟩ = some v →
                       CROWN.Op.Directed.Encloses B v) →
       G.run Pr inputs = Except.ok values →
-        ∀ id < G.nodes.size,
+        ∀ id < (G.nodes Node).size,
           ∀ (B : CROWN.FlatBox α)
-            (v : CROWN.Graph.FlatTensor ℝ),
+            (v : CROWN.FlatTensor ℝ),
             (CROWN.Op.runIBP G P seeds)[id]! = some B →
-              CROWN.Op.runVal values id = some v →
+              CROWN.Op.runValue? values id = some v →
                 CROWN.Op.Directed.Encloses B v
 ```
 
 The theorem assumes lawful endpoint operations (`LawfulBoundOps`, `LawfulNonlinearBoundOps`), a
-real payload `Pr` holding the real value of each rounded constant of `P` (`RealConsts`), seed boxes
+real payload `Pr` holding the real value of each rounded constant of `P` (`RealPayload`), seed boxes
 that enclose the graph inputs their input nodes read, and a successful real run of the same graph
 on `Pr`. Under those assumptions, every box the rounded pass returns encloses the value of its node
 in that run. On its own, it doesn't establish that the real run succeeds, or that a node gets a
@@ -940,10 +939,9 @@ box.
 
 No premise constrains the operators: every operator for which `Op.runIBP` returns a box has a proved
 rule (the sum at node 8 and the `tanh` at node 9 among them), so the theorem covers the ten-node
-graph as written. Its scalar requirements hold for the reals and for rounded-real `FP32`. But
-FloatLib's
-executable binary32 carrier has no `LawfulBoundOps` instance, so the theorem doesn't apply to the
-boxes computed by `irIBP`.
+graph as written. Its scalar requirements hold for the reals and for `Rounded format`. But
+FloatLib's executable binary32 carrier has no `LawfulBoundOps` instance, so the theorem doesn't
+apply to the boxes computed by `irIBP`.
 
 In the theorem, the real run is at `ℝ`, whereas `irIBP` uses FloatLib binary32. Relating that
 rounded propagation to real arithmetic takes another argument, which
@@ -951,7 +949,7 @@ rounded propagation to real arithmetic takes another argument, which
 Soundness] develop. Applying the enclosure theorem to an execution requires both its payload and
 input hypotheses and this connection between scalar semantics.
 
-`RealConsts` ties the real constants to the rounded ones, and the input hypothesis supplies the
+`RealPayload` ties the real constants to the rounded ones, and the input hypothesis supplies the
 initial enclosure from which the propagation proof starts. The Boolean containment check only
 compares an already supplied point and box. It performs neither this induction nor a check of
 universal input hypotheses.
@@ -997,11 +995,11 @@ PyTorch meaning: normalized_shape = x.shape[axis:] = [3,4]
 (The full transcript also prints the leading scalars.) Each graph of registered operators is built
 with `Graph.Builder`, whose `build` runs the structural check `Graph.check`, and then the example
 calls `Graph.eval`, which computes the graph's outputs with the operators' rules. LayerNorm over
-the axes from one on is `Op.layerNorm` over one axis of twelve entries, between two reshapes. The
-tutorial supplies the graphs and prints the results, and checking and execution live in the
-library. This is the Lean tensor evaluator, not LibTorch dispatch. Choose the scalar with
-`--arithmetic native`, `ieee`, or `complex` (this command doesn't accept device or
-backend-reporting flags).
+the axes from one on is one `Op.layerNorm` node, whose scale and bias have the normalized shape
+`[3, 4]`, as `F.layer_norm(x, [3, 4])` in PyTorch. The tutorial supplies the graphs and prints
+the results, and checking and execution live in the library. This is the Lean tensor evaluator,
+not LibTorch dispatch. Choose the scalar with `--arithmetic native`, `ieee`, or `complex` (this
+command doesn't accept device or backend-reporting flags).
 
 Softmax and cat take their axis as a `Fin` of the rank, so an axis value carries its bound: a
 numeral is read modulo the rank, and `(⟨3, by decide⟩ : Fin 3)` does not elaborate. Change
@@ -1083,7 +1081,7 @@ state. {ref "runtime-autograd"}[Runtime and Autograd] builds a tape by hand and 
 four bullet points look like as data.
 
 That difference is also why LibTorch can compute values in a TorchLean-owned backward path. An
-operator's CUDA entry in `LibTorch.Kernel.ofOp` records the local tape node and its VJP, and ATen
+operator's CUDA entry in `LibTorch.OpKernel.ofOp` records the local tape node and its VJP, and ATen
 executes the requested tensor operations with its autograd recording disabled. The canonical
 semantic graph and the execution tape remain distinct objects, connected by the operation contract.
 
