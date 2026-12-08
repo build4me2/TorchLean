@@ -59,6 +59,15 @@ TORCHLEAN_ABI_IO(torchlean_replay_cancel, b_lean_obj_arg replay)
 TORCHLEAN_ABI_IO(torchlean_replay_stats, b_lean_obj_arg replay)
 TORCHLEAN_ABI_IO(torchlean_replay_set_check, uint8_t on)
 
+// The profiler's device marks, native-call records, scope and counters (`controls.cpp`). Without
+// LibTorch no mark is taken (id 0), every id reads no time, no call is recorded and every counter
+// reads zero.
+TORCHLEAN_ABI_ZERO(lean_box_uint64, torchlean_profiler_mark, uint32_t selection)
+TORCHLEAN_ABI_OWN(lean_obj_res, torchlean_profiler_resolve, b_lean_obj_arg marks)
+TORCHLEAN_ABI_OWN(lean_obj_res, torchlean_profiler_calls, uint32_t owner)
+TORCHLEAN_ABI_ZERO(lean_box_uint64, torchlean_profiler_scope, uint64_t id)
+TORCHLEAN_ABI_ZERO(lean_box_uint64, torchlean_profiler_counter, uint32_t which)
+
 // Generated kernels and device tree arenas.
 TORCHLEAN_ABI_IO(torchlean_kernel_run_bytes,
     b_lean_obj_arg source, uint32_t format, uint64_t width, b_lean_obj_arg inputs, uint64_t count)

@@ -154,6 +154,7 @@ Tensor upload(b_lean_obj_arg object, ScalarType dtype) {
   }
   auto pinned = pinned_host(size, dtype);
   torchlean::stage(object, dtype, pinned);
+  torchlean::profiler::counts.upload_bytes += torchlean::byte_size(pinned);
   return aten<"to.dtype_layout">(pinned, tensor_options{}.device(torchlean::device()), true, true);
 }
 
@@ -184,8 +185,10 @@ Tensor upload_bytes(b_lean_obj_arg object, ScalarType dtype, ScalarType source_d
   const auto host =
       host_words(object, source_dtype, "checkpoint payload length does not match its dtype");
   if (sixteen_bit(dtype)) {
-    return aten<"to.dtype_layout">(narrowed(host, dtype),
-                                   tensor_options{}.device(torchlean::device()), false, true);
+    const auto narrow = narrowed(host, dtype);
+    torchlean::profiler::counts.upload_bytes += torchlean::byte_size(narrow);
+    return aten<"to.dtype_layout">(narrow, tensor_options{}.device(torchlean::device()), false,
+                                   true);
   }
   return device_copy(host, dtype);
 }

@@ -430,6 +430,14 @@ scripts/lake.sh -R -K cuda=true env ncu --section SpeedOfLight \
 
 Nsight Compute can be slow on the full suite. Use a focused executable for kernel-level work.
 
+TorchLean's own profiler (`TorchLean.Profiler`) works one level up. It records TorchLean's steps,
+phases, operators and backward nodes, times them on the device with timed events on torch's
+stream (`torchlean_profiler_mark` and `resolve` in `controls.cpp`), and counts the bridge's
+compiles, launches, exports and copies. It does not see the kernels inside one ATen call, which
+is what the two Nsight tools are for. The
+[Profiling chapter](../../home_page/blueprint/TorchLeanBlueprint/Guide/Profiling.lean) of the
+guide describes both.
+
 ## CUDA tests
 
 The CUDA regression suite is in `TorchLeanTest/CUDA`. Most of its tests compare the Lean CPU

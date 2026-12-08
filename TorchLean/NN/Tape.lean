@@ -41,6 +41,14 @@ shapes. A VJP that is linear over a semiring and returns the parents' shapes doe
 `TorchLean.NN.Tape.Lowering.BackwardDense`. `Float` is not such a scalar: `+0 + -0 = +0` under
 round-to-nearest (IEEE 754-2019 6.3), so on `Float` the two can return opposite signs of zero even
 on a zero-preserving tape.
+
+`Sweep.around` runs each pullback of a sweep inside work of the caller's (the profiler puts each
+node's backward pass in a span with it), and `Sweep.lift` moves a sweep into any monad that its
+own monad lifts into. `Sweep.run_around` says that work around the pullbacks that changes only a
+state of its own leaves the result of every sweep unchanged, on every tape.
+`backwardDenseAllAround` is `backwardDenseAll` with such work, the sweep started from
+`seedDense` (the store `backwardDense` starts from), and `backwardDenseAllAround_run'` says it gives
+what `backwardDenseAll` gives, for every tape, output and seed.
 -/
 
 @[expose] public section
@@ -174,6 +182,12 @@ Invariant: the returned id is `t.size`, the pre-append size of the tape.
     requiresGrad := requiresGrad
     parents := #[]
     backward := fun _ => .ok #[] }
+
+/-- The name a report gives the node `n`: its own name, else `leaf` for a node without parents and
+`<unnamed>` for another (the backward spans of `Tape.backwardDenseAllAround` and
+`LibTorch.Tape.backwardSparse`). -/
+def Node.label (n : Node V) : String :=
+  n.name.getD (if n.parents.isEmpty then "leaf" else "<unnamed>")
 
 /-- Append a leaf node holding `value`, with no parents, such as an input or a parameter value. -/
 @[inline] def leaf (t : Tape V) (value : V) (name : Option String := none)
@@ -370,6 +384,83 @@ def run (sweep : Sweep m V S) (t : Tape V) : Nat → S → m S
   | 0, s => pure s
   | n + 1, s => do sweep.run t n (← sweep.step t s n)
 
+omit [Monad m] in
+/-- `sweep` with the pullback of each node run inside `wrap id node`, for work around a node's
+backward pass that is not part of it, such as a profiler span (`LibTorch.Tape.backwardSparse`).
+`wrap` gets the pullback as a thunk, so it decides when the pullback's own work is done: a pure
+pullback lifted into `IO` (`lift`) does its work when the thunk is applied, which a profiler span
+does inside the span. `run_around` says when this leaves the sweep's result unchanged. -/
+def around (sweep : Sweep m V S)
+    (wrap : Nat → Node V → (Unit → m (Array (Nat × V))) → m (Array (Nat × V))) : Sweep m V S :=
+  { sweep with pullback := fun id node d => wrap id node fun _ => sweep.pullback id node d }
+
+omit [Monad m] in
+/-- `sweep` in a monad `n` that `m` lifts into, each of its parts lifted. -/
+def lift {n : Type → Type} [MonadLiftT m n] (sweep : Sweep m V S) : Sweep n V S where
+  cotangent s id node := monadLift (sweep.cotangent s id node)
+  pullback id node d := monadLift (sweep.pullback id node d)
+  retire s id := monadLift (sweep.retire s id)
+  accumulate s cs := monadLift (sweep.accumulate s cs)
+  fail msg := monadLift (sweep.fail msg)
+
+variable [LawfulMonad m] {W : Type}
+
+/-- A visit of `sweep` lifted to a state `W` and wrapped by `wrap` gives, with the state
+dropped, the visit of `sweep`, when `wrap` returns the result of each lifted pullback whatever the
+state it starts from. -/
+theorem step_around (sweep : Sweep m V S)
+    (wrap : Nat → Node V → (Unit → StateT W m (Array (Nat × V))) →
+      StateT W m (Array (Nat × V)))
+    (hwrap : ∀ id node (x : m (Array (Nat × V))) w,
+      Prod.fst <$> (wrap id node fun _ => monadLift x).run w = x)
+    (t : Tape V) (s : S) (id : Nat) (w : W) :
+    Prod.fst <$> ((sweep.lift.around wrap).step t s id).run w = sweep.step t s id := by
+  unfold step
+  rcases t.getNode? id with _ | node
+  · simp [around, lift, StateT.run_monadLift]
+  · by_cases hr : node.requiresGrad = false
+    · simp [hr]
+    · simp only [hr, Bool.true_eq_false, ite_false, StateT.run_bind]
+      simp only [around, lift, StateT.run_monadLift, monadLift_self, map_bind, bind_assoc,
+        pure_bind]
+      congr 1; funext c
+      rcases c with _ | d
+      · simp
+      · simp only [StateT.run_bind, StateT.run_monadLift, monadLift_self, map_bind, bind_assoc,
+          pure_bind, map_pure]
+        conv_rhs => rw [← hwrap id node (sweep.pullback id node d) w]
+        simp only [bind_map_left, bind_pure]
+
+/-- A sweep lifted to a state `W` and wrapped around its pullbacks by `wrap` gives, with the state
+dropped, the result of `sweep`, when `wrap` returns the result of each lifted pullback whatever the
+state it starts from: work around the pullbacks that only changes its own state changes no
+gradient. This holds for every sweep (`denseSweep`, `denseFromSweep`, the CUDA `sparseSweep`),
+every tape, every number of visits and every start. The profiler's spans
+(`LibTorch.Tape.backwardSparse`) change a thread's recorder in `IO`, not a `StateT`; this is the
+model of them, `run_around_modify` its instance. -/
+theorem run_around (sweep : Sweep m V S)
+    (wrap : Nat → Node V → (Unit → StateT W m (Array (Nat × V))) →
+      StateT W m (Array (Nat × V)))
+    (hwrap : ∀ id node (x : m (Array (Nat × V))) w,
+      Prod.fst <$> (wrap id node fun _ => monadLift x).run w = x)
+    (t : Tape V) (k : Nat) (s : S) (w : W) :
+    ((sweep.lift.around wrap).run t k s).run' w = sweep.run t k s := by
+  induction k generalizing s w with
+  | zero => simp [run]
+  | succ k ih =>
+    simp only [run, StateT.run'_eq, StateT.run_bind, map_bind] at ih ⊢
+    simp only [ih]
+    rw [← step_around sweep wrap hwrap t s k w, bind_map_left]
+
+/-- `run_around` for the work that changes the state by `pre` before each pullback and by `post`
+after it, as a span's begin and finish do. -/
+theorem run_around_modify (sweep : Sweep m V S) (pre post : Nat → Node V → W → W) (t : Tape V)
+    (k : Nat) (s : S) (w : W) :
+    (((sweep.lift (n := StateT W m)).around fun id node act => do
+        modify (pre id node); let r ← act (); modify (post id node); pure r).run t k s).run' w =
+      sweep.run t k s :=
+  run_around sweep _ (fun _ _ _ _ => by simp [StateT.run_monadLift]) t k s w
+
 end Sweep
 
 variable [GradValue V]
@@ -458,6 +549,26 @@ theorem denseSweep_run_succ (t : Tape V) (n : Nat) (acc : Array (Option V)) :
       (denseSweep t).run t n acc') := rfl
 
 /--
+The store `backwardDense` starts its sweep from: `none` for every node but the output `outId`,
+which holds `seed` when it requires a gradient. The seed is checked against the output's value, and
+a missing output or a seed of another shape is an error.
+-/
+def seedDense (t : Tape V) (outId : Nat) (seed : V) : Result (Array (Option V)) := do
+  let outNode ← match t.getNode? outId with
+    | some n => pure n
+    | none => throw "autograd: invalid output id"
+  if h : GradValue.shape seed = GradValue.shape outNode.value then
+    GradValue.check seed outNode.value
+    let seed' := GradValue.retag seed outNode.value h
+    let grads : Array (Option V) := Array.replicate t.nodes.size none
+    if hout : outId < grads.size then
+      pure (grads.set outId (if outNode.requiresGrad then some seed' else none) (h := hout))
+    else
+      throw "autograd: invalid output id"
+  else
+    throw "autograd: seed gradient shape mismatch for output"
+
+/--
 Reverse-mode backpropagation producing a dense array of optional gradients.
 
 - The result array has length `t.nodes.size`.
@@ -472,23 +583,11 @@ Reverse-mode backpropagation producing a dense array of optional gradients.
 It is loosely analogous to PyTorch's autograd engine walking the dynamic graph and accumulating
 `.grad`, but it keeps a gradient for every node id, intermediate nodes included. That makes the
 runtime easier to debug and gives proof-bridge code access to the intermediate cotangents.
+
+It is the sweep `denseSweep` over every id, from the store `seedDense`.
 -/
 def backwardDense (t : Tape V) (outId : Nat) (seed : V) : Result (Array (Option V)) := do
-  let outNode ← match t.getNode? outId with
-    | some n => pure n
-    | none => throw "autograd: invalid output id"
-  if h : GradValue.shape seed = GradValue.shape outNode.value then
-    GradValue.check seed outNode.value
-    let seed' := GradValue.retag seed outNode.value h
-    let mut grads : Array (Option V) := Array.replicate t.nodes.size none
-    if hout : outId < grads.size then
-      grads := grads.set outId
-        (if outNode.requiresGrad then some seed' else none) (h := hout)
-    else
-      throw "autograd: invalid output id"
-    (denseSweep t).run t t.nodes.size grads
-  else
-    throw "autograd: seed gradient shape mismatch for output"
+  (denseSweep t).run t t.nodes.size (← seedDense t outId seed)
 
 /--
 Add one parent contribution into a total gradient array.
@@ -638,6 +737,43 @@ differ, for example in the sign of a zero gradient.
 def backwardDenseAll [GradZero V] (t : Tape V) (outId : Nat) (seed : V) : Result (Array V) := do
   let reached ← backwardDense (t := t) outId seed
   pure (totalize t reached)
+
+/--
+`backwardDenseAll` in a monad `n` that `Result` lifts into, with the pullback of each node its
+sweep visits run inside `wrap id node` (`Sweep.around`). The eager CPU session runs it in `IO`
+with a profiler span around each pullback (`Session.backwardDenseAll`).
+`backwardDenseAllAround_run'` says that work around the pullbacks that changes only a state of its
+own gives what `backwardDenseAll` gives.
+-/
+def backwardDenseAllAround [GradZero V] {n : Type → Type} [Monad n] [MonadLiftT Result n]
+    (wrap : Nat → Node V → (Unit → n (Array (Nat × V))) → n (Array (Nat × V))) (t : Tape V)
+    (outId : Nat) (seed : V) : n (Array V) := do
+  let grads ← monadLift (seedDense t outId seed)
+  let reached ← ((denseSweep t).lift.around wrap).run t t.nodes.size grads
+  pure (totalize t reached)
+
+/-- `backwardDenseAllAround` in a state `W`, with the state dropped, is `backwardDenseAll` when
+`wrap` returns the result of each lifted pullback whatever the state it starts from
+(`Sweep.run_around`), for every tape, output and seed, the error cases included. -/
+theorem backwardDenseAllAround_run' [GradZero V] {W : Type}
+    (wrap : Nat → Node V → (Unit → StateT W Result (Array (Nat × V))) →
+      StateT W Result (Array (Nat × V)))
+    (hwrap : ∀ id node (x : Result (Array (Nat × V))) w,
+      Prod.fst <$> (wrap id node fun _ => monadLift x).run w = x)
+    (t : Tape V) (outId : Nat) (seed : V) (w : W) :
+    (backwardDenseAllAround wrap t outId seed).run' w = backwardDenseAll t outId seed := by
+  unfold backwardDenseAllAround backwardDenseAll backwardDense
+  cases seedDense t outId seed with
+  | error e => rfl
+  | ok grads =>
+    have h := Sweep.run_around (denseSweep t) wrap hwrap t t.nodes.size grads w
+    simp only [StateT.run'_eq] at h
+    simp only [StateT.run'_eq, StateT.run_bind, StateT.run_monadLift, monadLift_self, map_bind,
+      bind_assoc, pure_bind, StateT.run_pure, map_pure]
+    change ((((denseSweep t).lift.around wrap).run t t.nodes.size grads).run w >>=
+        fun r => pure (totalize t r.1)) =
+      ((denseSweep t).run t t.nodes.size grads >>= fun reached => pure (totalize t reached))
+    rw [← h, bind_map_left]
 
 end Tape
 end TorchLean

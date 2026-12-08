@@ -753,30 +753,26 @@ and cache behavior need to be read together for the particular repeated workload
 
 # Host Profiling
 
-[LeanProfiler](https://github.com/lean-dojo/LeanProfiler) records named `IO` spans and writes both
-a Perfetto-compatible trace and a JSON timing summary. It can wrap an existing TorchLean runner
-once the separate LeanProfiler package is added as a dependency:
+TorchLean's profiler, `TorchLean.Profiler`, is part of the library and needs no other package.
+It records the steps, phases, operators and backward nodes of a run as spans, and writes a
+Perfetto-compatible trace and a JSON summary for each capture. The runner's global `--profile`
+flag runs any example under it:
 
-```
--- Instrument the existing IO runner; device completion
--- needs its own synchronization.
-import LeanProfiler
-open LeanProfiler
-
-def main : IO Unit :=
-  profileFromEnvironment "training" do
-    span "model.run" runModel
+```terminal
+# Write DIR/trace-N.json and DIR/summary-N.json for each capture.
+scripts/lake.sh exe torchlean --profile=profile/mlp quickstart_mlp --steps 20
 ```
 
-With `LEAN_PROFILE=1`, the trace shows nesting and order, and the summary groups repeated spans and
-records process counters. The comparison command checks a new summary against a baseline with
-explicit absolute and relative tolerances.
+The summary groups repeated spans into rows, and `profile compare BASE CAND` checks a candidate
+summary against a baseline: a row regresses when its increase exceeds both an absolute and a
+relative limit.
 
-A host timer doesn't measure asynchronous device work by itself. TorchLean's integration can wait
-for device completion before closing a span, and that number is completion latency, not
-per-kernel CUDA or CUPTI time. A short host span may hide a much longer queued GPU operation, or
-it may mean that the relevant host work wasn't instrumented, so measure completion before
-attributing the time.
+A host timer doesn't measure asynchronous device work by itself. On a CUDA session the profiler
+takes timed events on torch's current stream around steps and phases, so those spans carry a device
+interval next to their host time. With `.sync` it waits for the device before closing a span
+instead, and that number is completion latency, not per-kernel time. Kernels inside one ATen call,
+hardware counters and occupancy need Nsight Systems or Nsight Compute. The
+{ref "profiling"}[Profiling] page covers the profiler, its theorems and its measured overhead.
 
 # External Oracles And Certificates
 

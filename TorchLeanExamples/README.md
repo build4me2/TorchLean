@@ -29,6 +29,7 @@ After that, follow the question you care about rather than a fixed sequence:
 | `Transcendentals.lean` | A custom differentiable scalar function and the theorem behind its gradient. |
 | [`Verification/`](Verification/README.md) | Runnable property checks, proofs, and small certificate artifacts. |
 | [`Interop/`](Interop/README.md) | JAX graphs and PyTorch state dictionaries crossing into TorchLean. |
+| `Profiler/` | `torchlean profile_train` profiles the quickstart MLP's training loop under a schedule (`Train.lean`), and `torchlean profile_overhead` measures the profiler's cost on its batch step (`Overhead.lean`). |
 | `Tree/` | Folds, hylomorphisms and unfolds over sample trees with their certificates, and the `tree_bench` benchmark. |
 | `Reveal/` | `torchlean reveal_order` (`Order.lean`) reveals, from a reduction's outputs, the tree in which it adds its entries, for a fold in Lean, a CUDA runtime kernel, or an outside program that follows its protocol, such as `kernel.py` for NumPy and PyTorch. `Sum.lean` proves which tree the reveal gives for the specification of the deterministic CUDA sum, and `orders.tsv` holds recorded results. |
 | [`DeepDives/`](DeepDives/README.md) | Advanced autograd, floating-point semantics, graph IR, and runtime internals. |

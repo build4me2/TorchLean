@@ -11,6 +11,7 @@ public import TorchLean.NN.BatchInput
 public import TorchLean.NN.Trainer.Scheduler
 public import TorchLean.NN.Data.SampleStream
 public import TorchLean.Tensor.Operations
+public import TorchLean.NN.Profiler.Capture
 
 /-!
 # Trainer Runtime Internals
@@ -18,6 +19,11 @@ public import TorchLean.Tensor.Operations
 Scalar-generic implementation of the trainer: an instantiated model with reusable forward and loss
 evaluators (`Runner`), gradient accumulation and optimizer updates, and the stateful `Stepper` that
 applies a configured optimizer and schedule.
+
+Every step of a `Stepper`, whatever loop takes it, runs inside a profiler span of kind `step`
+carrying the stepper's count of completed steps (`Profiler.stage`, which on a CUDA session
+measures device time), and the host update of
+`Runner.step` inside an `update` phase.
 
 Everything here is indexed by the runtime scalar `α`. `Trainer.open (.cpu α)` keeps that scalar at
 the session boundary, while the paths whose scalar the runtime selects (`Trainer.open`,
@@ -407,7 +413,7 @@ def Runner.step {σ τ : Shape} {model : TorchLean.nn.Sequential σ τ}
         return (nextState, 0)
     tryCatch (do
         let (meanGradient, meanLoss) ← meanGradAndLoss runner batch withLoss
-        let nextOptimizerState ←
+        let nextOptimizerState ← Profiler.stage .phase "update" objective.runtime.isCUDA <|
           TorchLean.nn.ObjectiveModule.update objective optimizer state meanGradient
         pure (nextOptimizerState, meanLoss))
       fun error => do restore; throw error
@@ -439,7 +445,9 @@ namespace Stepper
 /-- Construct a stepper from its hidden batch-step functions and counter, from the reader of its
 optimizer's host state (`hostStateValues`), which by default reports that the state is not listed,
 and from the action that saves what a step changes and returns the action that puts it back
-(`Stepper.save`), which by default saves the counter. -/
+(`Stepper.save`), which by default saves the counter. Each batch step runs in a profiler span of
+kind `step` with the counter's value before it (`Profiler.stage`); `device` says that the steps run
+on a CUDA session, whose step spans then measure device time and carry the device counters. -/
 opaque create {σ τ : Shape} {model : TorchLean.nn.Sequential σ τ}
     {target : autograd.Model.Target}
     {α : Type} [TorchLean.Storage α] [Context α]
@@ -452,9 +460,12 @@ opaque create {σ τ : Shape} {model : TorchLean.nn.Sequential σ τ}
       throw <| IO.userError "Trainer: this stepper does not take its optimizer state back")
     (save : IO (IO Unit) := do
       let steps ← stepRef.get
-      pure (stepRef.set steps)) :
+      pure (stepRef.set steps))
+    (device : Bool := false) :
     Stepper α model target :=
-  ⟨runBatch, runBatchSilently, stepRef, hostState, restoreHost, save⟩
+  let span {β : Type} (action : IO β) : IO β := do
+    Profiler.stage .step "step" device action (step := some (← stepRef.get))
+  ⟨(span <| runBatch ·), (span <| runBatchSilently ·), stepRef, hostState, restoreHost, save⟩
 
 end Stepper
 
@@ -614,7 +625,7 @@ def Runner.stepper {σ τ : Shape} {model : TorchLean.nn.Sequential σ τ}
         unless values.isEmpty do
           throw <| IO.userError "Trainer: host optimizer state for an optimizer whose state the \
             backend holds"
-        pure (pure ())) save)
+        pure (pure ())) save (device := (Runner.runtime runner).isCUDA))
   withBoundOptimizer runner optimizer scheduler (native? := some native)
       fun runtimeOptimizer initialState scheduleState => do
     let stateRef ← IO.mkRef initialState
@@ -651,7 +662,8 @@ def Runner.stepper {σ τ : Shape} {model : TorchLean.nn.Sequential σ τ}
         trainerBack
         stateRef.set state
         stepRef.set steps
-    pure (Stepper.create runBatch runBatchSilently stepRef hostState restoreHost save)
+    pure (Stepper.create runBatch runBatchSilently stepRef hostState restoreHost save
+      (device := (Runner.runtime runner).isCUDA))
 
 end Trainer
 end TorchLean

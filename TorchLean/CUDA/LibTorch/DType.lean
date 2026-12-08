@@ -11,8 +11,8 @@ module
 
 `LibTorch.DType` names the storage format of a tape buffer. It imports nothing, so a module can
 name a buffer's format without importing the CUDA buffer handle of
-`TorchLean.CUDA.LibTorch.Trusted`. `TorchLean.CUDA.LibTorch.Buffer` gives each tag its native code
-(`DType.code`).
+`TorchLean.CUDA.LibTorch.Trusted`. `DType.name` is a tag's name, and
+`TorchLean.CUDA.LibTorch.Buffer` gives each tag its native code (`DType.code`).
 -/
 
 @[expose] public section
@@ -37,6 +37,15 @@ inductive DType where
   /-- Native bfloat16 scalars: binary32's exponent range with 8 significand bits. -/
   | bfloat16
   deriving Repr, DecidableEq, BEq, Nonempty
+
+/-- The tag's name, as torch names the dtype (`float32`, `float64`, `float16`, `bfloat16`), and
+`encoded` for an encoded buffer: the name profiles tag spans with (`Profiler.Dim.dtype`). -/
+def DType.name : DType → String
+  | .float32 => "float32"
+  | .float64 => "float64"
+  | .encoded => "encoded"
+  | .float16 => "float16"
+  | .bfloat16 => "bfloat16"
 
 end LibTorch
 end TorchLean

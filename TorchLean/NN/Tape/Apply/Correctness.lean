@@ -445,7 +445,7 @@ theorem backwardDense_withBackward {T : Tape V} {k : Nat} {n : Node V}
     | succ m ih =>
       funext acc
       simp only [denseSweep_run_succ, backwardDenseStep_withBackward hk hb, ih]
-  unfold backwardDense
+  unfold backwardDense seedDense
   rw [hrun, size_withBackward]
   by_cases hid : k = outId
   · subst hid

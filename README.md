@@ -204,6 +204,17 @@ registered model operators run through LibTorch's ATen, and custom and configure
 run as kernels that TorchLean generates and compiles with NVRTC or hipRTC. Both record on the same
 Lean tape.
 
+### Profiling
+
+`TorchLean.Profiler` records the steps, phases, operators and backward nodes of a run as spans, on
+the CPU and on CUDA, where the spans also carry device time from timed events on torch's stream.
+`scripts/lake.sh exe torchlean --profile=DIR quickstart_mlp` writes a Perfetto trace and a JSON
+summary per capture, and `torchlean profile compare` checks a summary against a baseline. The
+durations are measurements, and the way they are aggregated into rows, shares and schedules is
+proved; the guide's [Profiling page][profiling] says which is which.
+
+[profiling]: https://lean-dojo.github.io/TorchLean/blueprint/GPU-Execution-and-Kernel-Generation/Profiling-TorchLean-Programs/
+
 ### Custom tensor computations
 
 A scalar computation is an ordinary Lean function, applied to a tensor on the device chosen at the
@@ -365,7 +376,7 @@ precision rules, control-flow semantics and refusal cases.
 - [`TorchLean/NN`](TorchLean/NN/README.md): the application API, model and dynamical-system
   specifications, executable autograd, optimizers, training loops, `custom_op`, PyTorch
   import/export, Jaxpr and StableHLO graph import, RL runtime support, backend plans, the graph
-  IR, learning theory and proofs ([IR](docs/IR.md), [autograd](docs/AUTOGRAD.md),
+  IR, the profiler, learning theory and proofs ([IR](docs/IR.md), [autograd](docs/AUTOGRAD.md),
   [PyTorch](docs/PYTORCH.md)).
 - [`TorchLean/Verify`](TorchLean/Verify/README.md): CROWN and IBP, certificate checkers and CLI
   workflows, roundoff proofs, `#reveal_order`, and the floating-point bridges and contracts

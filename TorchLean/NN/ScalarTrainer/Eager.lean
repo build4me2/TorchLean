@@ -21,6 +21,10 @@ session's options select; on CUDA each batch runs a CUDA batch step
 gradients and optimizer state on the device. Requested losses, state reads, Muon's squared norms
 and the products SOAP orders its bases by cross back to the host, and so does the summed gradient
 of every other optimizer, which updates there.
+
+Each recording of a sample runs in a profiler phase `forward`, each backward pass of the host
+gradients in `backward`, and the reset after a recording in `finish` (`Profiler.stage`); the CUDA
+batch step adds its own phases.
 -/
 
 public section
@@ -129,7 +133,8 @@ def ScalarTrainer.eager {α δ : Type} [Storage α] [Storage δ]
   -- The loss of one sample on a fresh tape of `session`, with `parameters` as its first leaves.
   let recordOn (session : Session α) (parameters : ParamList α paramShapes)
       (inputs : TensorPack α inputShapes) (dataInputs : TensorPack δ dataInputShapes) :
-      IO (TensorRef α [] × Pack (TensorRef α) paramShapes) := do
+      IO (TensorRef α [] × Pack (TensorRef α) paramShapes) := Profiler.stage .phase "forward"
+        options.isCUDA do
     validateDataInputsIO dataInputs
     session.resetTape
     (do
@@ -147,13 +152,13 @@ def ScalarTrainer.eager {α δ : Type} [Storage α] [Storage δ]
   let replays? ← if options.replay then some <$> Replays.create options.replayBytes? else pure none
   -- Scalar results and gradient packs are copied to host tensors before this cleanup. Only the
   -- finished recording is reset: parameters, Adam moments and the random counter survive it.
-  let finishRecording : IO Unit := do
+  let finishRecording : IO Unit := Profiler.stage .phase "finish" options.isCUDA do
     session.resetTape
     if options.isCUDA then
       LibTorch.Buffer.collectGarbage
   let backwardParameterGradients (lossRef : TensorRef α [])
       (parameterRefs : Pack (TensorRef α) paramShapes) :
-      IO (TensorPack α paramShapes) := do
+      IO (TensorPack α paramShapes) := Profiler.stage .phase "backward" options.isCUDA do
     if session.options.isCUDA then
       -- The sweep retains the gradients of the recorded parameter references, frozen ones
       -- included. A reference the sweep never reaches reads as zeros, as the dense sweep's

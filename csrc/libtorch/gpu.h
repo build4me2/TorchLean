@@ -2,10 +2,10 @@
 
 // The GPU runtime under the bridge's own device calls: the CUDA driver API, or the HIP runtime when
 // the bridge is built for ROCm (`TORCHLEAN_ROCM`, set by `-Krocm=true`). The callers are the
-// launcher of generated kernels (`kernels.cpp`) and the replay's streams, graphs and events
-// (`replay_log.h`); torch's own work goes through torch. Each name is one call of each runtime with
-// the same arguments and meaning, and the comments say where the two differ. Runtime compilation is
-// `compiler.h`.
+// launcher of generated kernels (`kernels.cpp`), the replay's streams, graphs and events
+// (`replay_log.h`) and the profiler's timed events (`controls.cpp`); torch's own work goes through
+// torch. Each name is one call of each runtime with the same arguments and meaning, and the
+// comments say where the two differ. Runtime compilation is `compiler.h`.
 #if defined(TORCHLEAN_ROCM)
 #include <hip/hip_runtime_api.h>
 #include <hip/hip_version.h>
@@ -43,6 +43,9 @@ inline constexpr capture_status capturing = hipStreamCaptureStatusActive;
 // The runtime's name in messages, and its device API's.
 inline constexpr char platform[] = "HIP";
 inline constexpr char driver[] = "HIP runtime";
+// The resolution of an event timer's elapsed time, in nanoseconds: HIP documents about one
+// microsecond for `hipEventElapsedTime`.
+inline constexpr std::uint64_t timer_resolution_ns = 1000;
 // The release of the runtime's headers the bridge is built with.
 inline constexpr int release_major = HIP_VERSION_MAJOR;
 inline constexpr int release_minor = HIP_VERSION_MINOR;
@@ -148,6 +151,13 @@ inline status launch(graph_exec exec, stream queue) { return hipGraphLaunch(exec
 inline status create(event* result) {
   return hipEventCreateWithFlags(result, hipEventDisableTiming);
 }
+// A timed event, which the profiler's marks record (`controls.cpp`); `create` makes the untimed
+// events of the replays, which cost less to record.
+inline status create_timed(event* result) {
+  return hipEventCreateWithFlags(result, hipEventDefault);
+}
+// The milliseconds from `from` to `to`, two complete timed events of one device.
+inline status elapsed(float* ms, event from, event to) { return hipEventElapsedTime(ms, from, to); }
 inline status destroy(event done) { return hipEventDestroy(done); }
 inline status record(event done, stream queue) { return hipEventRecord(done, queue); }
 inline status event_synchronize(event done) { return hipEventSynchronize(done); }
@@ -192,6 +202,9 @@ inline constexpr capture_status not_capturing = CU_STREAM_CAPTURE_STATUS_NONE;
 inline constexpr capture_status capturing = CU_STREAM_CAPTURE_STATUS_ACTIVE;
 inline constexpr char platform[] = "CUDA";
 inline constexpr char driver[] = "CUDA driver";
+// The resolution of an event timer's elapsed time, in nanoseconds: CUDA documents about 0.5
+// microseconds for `cuEventElapsedTime`.
+inline constexpr std::uint64_t timer_resolution_ns = 500;
 inline constexpr int release_major = CUDA_VERSION / 1000;
 inline constexpr int release_minor = CUDA_VERSION % 1000 / 10;
 
@@ -321,6 +334,9 @@ inline status destroy(graph captured) { return cuGraphDestroy(captured); }
 inline status destroy(graph_exec exec) { return cuGraphExecDestroy(exec); }
 inline status launch(graph_exec exec, stream queue) { return cuGraphLaunch(exec, queue); }
 inline status create(event* result) { return cuEventCreate(result, CU_EVENT_DISABLE_TIMING); }
+inline status create_timed(event* result) { return cuEventCreate(result, CU_EVENT_DEFAULT); }
+// CUDA 13's headers map `cuEventElapsedTime` to `_v2`, the same driver call under a new name.
+inline status elapsed(float* ms, event from, event to) { return cuEventElapsedTime(ms, from, to); }
 inline status destroy(event done) { return cuEventDestroy(done); }
 inline status record(event done, stream queue) { return cuEventRecord(done, queue); }
 inline status event_synchronize(event done) { return cuEventSynchronize(done); }

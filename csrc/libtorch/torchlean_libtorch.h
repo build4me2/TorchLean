@@ -228,6 +228,31 @@ std::optional<R> replayable(bool io, bool island, R (*function)(P...),
 }
 
 }  // namespace replay
+
+namespace profiler {
+
+// The calling thread's counts of native work since it started, which the profiler reads as
+// differences over a span (`torchlean_profiler_counter`, `TorchLean.LibTorch.Timing`): kernels
+// compiled by the runtime compiler and the nanoseconds the compiler took, kernel lookups that
+// found a loaded module or compiled machine code, launches of generated kernels, exports run
+// (the outermost `Operation` of each, so a native call inside another counts once), bytes copied
+// from host to device (device copies of host tensors and copies from host memory, counted by
+// their host bytes) and from device to host (`host_copy` of a device tensor, by its device bytes),
+// and marks the profiler could not take. A call that a replay region replays runs no export and
+// counts nothing. Single values read back by `item`, such as a guard's flag, are not counted.
+struct Counts {
+  uint64_t compiles = 0;
+  uint64_t compile_ns = 0;
+  uint64_t cache_hits = 0;
+  uint64_t launches = 0;
+  uint64_t calls = 0;
+  uint64_t upload_bytes = 0;
+  uint64_t download_bytes = 0;
+  uint64_t dropped_marks = 0;
+};
+TORCHLEAN_API extern constinit thread_local Counts counts;
+
+}  // namespace profiler
 }  // namespace torchlean
 
 // Replayable exports (`replay.h`). An export may be marked replayable only if, as audited: every
@@ -440,8 +465,14 @@ Tensor narrowed(const Tensor& value, ScalarType dtype);
 // Each entry divided once by the exact `count`, as `Algebraic.divNat` (`torchlean.cpp`).
 Tensor divide_by_count(const Tensor& x, uint64_t count);
 
+/// The bytes of the elements of `x`.
+inline uint64_t byte_size(const Tensor& x) {
+  return static_cast<uint64_t>(x.numel()) * static_cast<uint64_t>(x.element_size());
+}
+
 /// `x.to(kCPU, dtype).contiguous()`: a contiguous host copy of `x`, in `dtype` if one is given.
 inline Tensor host_copy(const Tensor& x, std::optional<ScalarType> dtype = std::nullopt) {
+  if (x.is_cuda()) profiler::counts.download_bytes += byte_size(x);
   return aten<"contiguous">(aten<"to.dtype_layout">(x, tensor_options{dtype, Device(kCPU)}));
 }
 
@@ -461,6 +492,7 @@ lean_obj_res word_bytes(const Tensor& x, std::optional<ScalarType> dtype = std::
 /// `host.to(options().dtype(dtype), false, true)`: a copy of `host` on the selected device in
 /// `dtype`. The copy blocks, so the host storage may change once it returns.
 inline Tensor device_copy(const Tensor& host, ScalarType dtype) {
+  profiler::counts.upload_bytes += byte_size(host);
   return aten<"to.dtype_layout">(host, options().dtype(dtype), false, true);
 }
 

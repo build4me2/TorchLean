@@ -64,7 +64,8 @@ side. These have their own README:
 ## Documentation
 
 The guide covers this layer in [TorchLean API][api], [Data and Loaders][data], [Graph IR][ir],
-[IR and Compilers][compilers], [Autograd Proofs][proofs] and [Reinforcement Learning][rl].
+[IR and Compilers][compilers], [Autograd Proofs][proofs], [Reinforcement Learning][rl] and
+[Profiling][profiling], which documents the profiler in `Profiler/`.
 [`docs/TRUST_BOUNDARIES.md`](../../docs/TRUST_BOUNDARIES.md) says which results are proved and
 which rest on a native runtime.
 
@@ -74,3 +75,4 @@ which rest on a native runtime.
 [compilers]: https://lean-dojo.github.io/TorchLean/blueprint/Intermediate-Representations-and-Compilers/IR-and-Compilers/
 [proofs]: https://lean-dojo.github.io/TorchLean/blueprint/Automatic-Differentiation/Autograd-Proofs/
 [rl]: https://lean-dojo.github.io/TorchLean/blueprint/Modern-Architectures-and-Applications/Reinforcement-Learning/
+[profiling]: https://lean-dojo.github.io/TorchLean/blueprint/GPU-Execution-and-Kernel-Generation/Profiling-TorchLean-Programs/

@@ -12,6 +12,7 @@
 #include "replay.h"
 #include "unstable.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -178,6 +179,7 @@ std::shared_ptr<CompiledKernel> compile_kernel(const Source& kernel) {
       entry->source = *shared;
       loaded[Key{context, *entry->source, hash}] = entry;
     }
+    ++profiler::counts.cache_hits;
     return entry->kernel;
   }
 
@@ -190,9 +192,16 @@ std::shared_ptr<CompiledKernel> compile_kernel(const Source& kernel) {
   if (auto found = cubin_of.find(program_key); found != cubin_of.end()) {
     compiled.splice(compiled.begin(), compiled, found->second);
     cubin = found->second->second;
+    ++profiler::counts.cache_hits;
   } else {
     keep_source(*text);
+    const auto start = std::chrono::steady_clock::now();
     cubin = compiler::compile(*text, architecture);
+    ++profiler::counts.compiles;
+    profiler::counts.compile_ns += static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
+                                                             start)
+            .count());
     compiled_bytes += program_key.size() + cubin.size();
     compiled.push_front({std::move(program_key), cubin});
     cubin_of[compiled.front().first] = compiled.begin();
@@ -258,6 +267,7 @@ void enqueue(const CompiledKernel& kernel, std::vector<launch>& launches, gpu::s
     for (auto& argument : entry.arguments) pointers.push_back(&argument);
     check_driver(gpu::launch(kernel.function, static_cast<unsigned int>(blocks),
                              static_cast<unsigned int>(lanes), stream, pointers.data()));
+    ++profiler::counts.launches;
   }
 }
 
@@ -430,6 +440,7 @@ void copy_from_host(const Tensor& destination, const void* source) {
   primary_context(index);
   const size_t bytes = static_cast<size_t>(destination.numel()) * destination.element_size();
   if (bytes == 0) return;
+  profiler::counts.upload_bytes += bytes;
   check_driver(gpu::copy_from_host(reinterpret_cast<gpu::address>(destination.mutable_data_ptr()),
                                    source, bytes, static_cast<gpu::stream>(current_stream(index))));
 }

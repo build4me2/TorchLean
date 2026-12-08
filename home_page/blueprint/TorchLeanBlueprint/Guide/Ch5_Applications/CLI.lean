@@ -58,8 +58,8 @@ scripts/lake.sh exe verify -- <tool> [args...]
 
 Both dispatch tables are ordinary Lean definitions:
 
-- {src "TorchLeanExamples/Runner.lean"}[`TorchLeanExamples/Runner.lean`] registers the 68
-  `torchlean` commands, in nine groups.
+- {src "TorchLeanExamples/Runner.lean"}[`TorchLeanExamples/Runner.lean`] registers the 71
+  `torchlean` commands, in ten groups.
 - {src "TorchLeanExamples/Verification/CLI.lean"}[`TorchLeanExamples/Verification/CLI.lean`]
   registers the 16 `verify` tools.
 
@@ -94,7 +94,9 @@ quickstart_autograd
 quickstart_mlp
 quickstart_custom_ops
 ...
-reveal_order
+profile_train
+profile_overhead
+profile
 ```
 
 An unknown name is refused before anything runs, and the help follows it:
@@ -451,7 +453,8 @@ The shared runtime parser recognizes these flags:
   * print the selected backend capsules
 :::
 
-The runner's own `--choose` flag is described under Interactive Device Selection below, and
+The runner's own flags, `--choose` and `--profile`, are described under Interactive Device
+Selection and Profiling below, and
 {ref "run-configuration"}[Run Configuration] describes the configuration these flags produce.
 Per-command help narrows the list. The convolutional classifier, for instance, advertises only
 native arithmetic:
@@ -663,6 +666,34 @@ scripts/lake.sh exe torchlean --choose quickstart_tensors
 
 That runs the tensor quickstart without a prompt. A `--device` already on the command line
 suppresses the prompt, and the command still validates its value.
+
+# Profiling
+
+`--profile[=DIR]` runs any command under TorchLean's profiler and writes `DIR/trace-N.json` and
+`DIR/summary-N.json` for each capture, with `DIR` defaulting to `profile`. Each saved capture's
+table is printed after the command finishes:
+
+```terminal
+# Profile twenty training steps of the quickstart MLP.
+scripts/lake.sh exe torchlean --profile=profile/mlp quickstart_mlp --steps 20
+```
+
+Setting `TORCHLEAN_PROFILE=DIR` does the same without the flag, and the other
+`TORCHLEAN_PROFILE_*` variables configure the capture; a `--profile` directory takes precedence
+over `TORCHLEAN_PROFILE`. The Profiling group holds three commands. `profile_train` trains the
+quickstart MLP under a schedule, `profile_overhead` measures the profiler's cost on a training
+step, and `profile compare BASE CAND` compares two summaries:
+
+```terminal
+# Compare a candidate summary against a baseline.
+scripts/lake.sh exe torchlean profile compare \
+  profile/base/summary-0.json profile/mlp/summary-0.json
+```
+
+`profile compare` exits with `0` when the comparison passes, `1` when it fails and `2` when the
+arguments or input are invalid, and it is never profiled itself. The
+{ref "profiling"}[Profiling] page documents the options, the summary format and what the profiler
+proves.
 
 # Command-Specific Flags
 

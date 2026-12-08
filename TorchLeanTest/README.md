@@ -152,6 +152,11 @@ requirement, so the interoperability cases whose packages it lacks and every CUD
 - `OpTable.lean`: the gradients of `scatter_reduce` against torch autograd's, of `leaky_relu`,
   `softplus` and `clamp` where torch's conventions decide them, and the values and slopes of both
   softplus tails below the threshold within the roundings of torch's and the rules' computations.
+- `Profiler.lean` and `Profiler/`: the profiler's recorder, analysis, schedules, comparisons,
+  captures, exports and runs, its automatic spans on a CPU training (`Trainer.lean`) and the
+  operators' static cost (`Work.lean`). `Alone.lean` is the root of the `profiler_alone` executable,
+  which imports only the profiler's modules and records a capture on two threads, so its link
+  shows that the profiler needs none of TorchLean's other native code.
 - `RL/`: `PolicyKL.lean` checks the policy KL divergences against 100-digit mpmath, and
   `CartPole.lean` the Lean CartPole against Gymnasium's `CartPole-v1` and a short PPO training.
   `DQN.lean` trains DQN on the GridWorld of `dqn_gridworld` to its optimal greedy return and near

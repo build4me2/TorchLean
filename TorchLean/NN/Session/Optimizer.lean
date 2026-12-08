@@ -14,6 +14,7 @@ public import TorchLean.CUDA.LibTorch.Kernels
 public import TorchLean.NN.Optimizer.Update
 public import TorchLean.NN.Checkpoint.Blocks
 public import TorchLean.NN.Checkpoint.Schema
+public import TorchLean.NN.Profiler.Capture
 
 /-!
 # Backward Passes and Optimizers
@@ -117,6 +118,13 @@ def paramGradsCUDA {α : Type} [Storage α] [TensorTransfer α]
 Run reverse-mode backprop and return a dense gradient array for all tape entries.
 
 `seed` is the upstream gradient for `out` (like PyTorch's `backward(gradient=...)`).
+
+On the CPU, while the calling thread records backward spans (`Profiler.recording`), the sweep is
+`Tape.backwardDenseAllAround` in `IO` with each node's pullback applied inside a backward span
+named by its `Tape.Node.label` (`Profiler.backwardOf`), so the span holds the pullback's work;
+otherwise it is `Tape.backwardDenseAll`.
+`Tape.backwardDenseAllAround_run'` says, of a state model of such spans, that the two return the
+same gradients and errors.
 -/
 def backwardDenseAll {α : Type} [Storage α] [TensorTransfer α]
     (s : Session α) [Add α] [Zero α]
@@ -128,8 +136,14 @@ def backwardDenseAll {α : Type} [Storage α] [TensorTransfer α]
     gradsDev.mapM (fun g => TensorTransfer.ofSomeBuffer (α := α) g)
   else
     let t ← s.cpuTape
-    IO.ofExcept (Tape.backwardDenseAll (t := t) (outId := out.id)
-      (seed := SomeTensor.ofTensor seed))
+    let seed := SomeTensor.ofTensor seed
+    if ← Profiler.recording (·.backward) then
+      let spans (id : Nat) (node : Tape.Node (SomeTensor α))
+          (pull : Unit → ExceptT String IO (Array (Nat × SomeTensor α))) :=
+        Profiler.backwardOf id node.label pull
+      IO.ofExcept (← (Tape.backwardDenseAllAround spans t out.id seed).run)
+    else
+      IO.ofExcept (Tape.backwardDenseAll (t := t) (outId := out.id) (seed := seed))
 
 /--
 Read the gradient of `x` from a dense gradient array.

@@ -46,6 +46,9 @@ public import TorchLeanTest.RL.DQN
 public import TorchLeanTest.RL.Losses
 public import TorchLeanTest.RL.AlphaZero
 public import TorchLeanTest.Init.Seed
+public import TorchLeanTest.Profiler
+public import TorchLeanTest.Profiler.Trainer
+public import TorchLeanTest.Profiler.Work
 public import TorchLeanTest.Models.LinearRegression
 public import TorchLeanTest.Models.LogisticRegression
 public import TorchLeanTest.Models.SVM
@@ -97,10 +100,11 @@ import TorchLeanTest.Verification.RoundoffReuse
 recorded PyTorch outputs and captures, ONNX, files in the NPY, CSV, PPM and certificate formats,
 results of CPython, numpy, scikit-learn and Hugging Face `transformers`, the C kernels in `csrc/`,
 LibTorch on CUDA and the host's floating point. It also runs one short training of each model
-family, the bundled certificate checks of the built `verify` executable and the global seed stream
-under concurrent draws. When LibTorch is linked it runs the CUDA checks too. With
-`TORCHLEAN_RGEMM_PROBE` set it makes one refused call of the reproducible product instead, with
-`TORCHLEAN_DEVICE_PROBE` one refused operation on buffers of two devices, and with
+family, the bundled certificate checks of the built `verify` executable, the global seed stream
+under concurrent draws, the profiler's recorder on generated recordings and the profiler's
+automatic spans on a short CPU training. When LibTorch is linked it runs the CUDA checks too.
+With `TORCHLEAN_RGEMM_PROBE` set it makes one refused call of the reproducible product instead,
+with `TORCHLEAN_DEVICE_PROBE` one refused operation on buffers of two devices, and with
 `TORCHLEAN_GRAPH_PROBE` one refused host computation on configured buffers of incompatible storage
 or one refused pooling.
 
@@ -236,7 +240,10 @@ def checks : List Check :=
   , .host "Tensor.Operations.run" TorchLeanTest.Tensor.Operations.run
   , .host "RoundingBugs.SoftmaxCrossEntropy.run"
       TorchLeanExamples.DeepDives.Floats.RoundingBugs.SoftmaxCrossEntropy.run
-  , .host "Tensor.Storage.run" Tensor.Storage.run ]
+  , .host "Tensor.Storage.run" Tensor.Storage.run
+  , .host "Profiler.run" TorchLeanTest.Profiler.run
+  , .host "Profiler.Trainer.run" TorchLeanTest.Profiler.Trainer.run
+  , .host "Profiler.Work.run" TorchLeanTest.Profiler.Work.run ]
 
 open TorchLeanExamples.Tree in
 /-- The checks of a build without LibTorch: the backend that `unavailable.c` generates from

@@ -430,6 +430,43 @@ mixing, and inverse FFT call the library's numerical primitives.
   same calls (`csrc/libtorch/gpu.h`, `csrc/libtorch/compiler.h`), and they are trusted the same way.
   `TorchLeanTest/CUDA/Numerics.lean` tests both kernels on binary32 and binary64 cases whose
   results change when the product rounds first or the fold runs in another order.
+- The profiler's device marks, native-call records and counters (`TorchLean.LibTorch.Timing` and
+  `nativeCounter` in `TorchLean/CUDA/LibTorch/Controls.lean`; `csrc/libtorch/controls.cpp`) are
+  trusted native code and measurements, and nothing about them is proved. A mark is a timed event
+  that the driver (or the HIP runtime) records on torch's current stream of a device. Its time is
+  trusted to be the host clock reading `host` of the device's reference event plus the runtime's
+  elapsed time from that reference to the mark, scaled by the rate of the device clock against
+  the host clock: the reference is recorded with the stream synchronized, between two readings of
+  `std::chrono::steady_clock`, which is trusted to be the clock of `IO.monoNanosNow`, and when
+  the marks are resolved a closing reference is recorded on the device's current stream the same
+  way, synchronized first; the rate is the host time between the two references over their elapsed
+  time. The error a
+  reading carries is the larger of the two references' windows plus, for each of its two binary32
+  elapsed times in milliseconds, one unit in the last place (about two microseconds at twenty
+  seconds from the reference) and the timer's documented resolution (`gpu::timer_resolution_ns`:
+  about half a microsecond for CUDA's event timer, about one for HIP's). A reading without a
+  closing reference is timed from its reference alone, leaves the drift out of its error and is
+  flagged (`Reading.corrected`), and the profiler reports it (`Issue.uncorrected`). Trusted as
+  well: that the runtime's elapsed time is the device's within that resolution, that the device
+  clock runs at a constant rate against the host clock between a reference and the closing one
+  (the two clocks do drift apart: about 5 parts per million on the A100 the tests run on, which
+  without the rate put device intervals 15 µs before their spans about 3 s after the
+  reference), and that marks on one stream complete in the order they were recorded. While a
+  device has marks outstanding, each closing reference becomes its reference for the marks taken
+  after it, so a reading's elapsed times run from the device's latest resolution, and a mark of
+  the replaced reference that the device reached before the new one is timed on the line between
+  the two, so the readings lie on one line through consecutive references. A reference is
+  taken again whenever `Timing.mark` marks a device with none of its marks outstanding, and never
+  for a native call, which is dropped then; each thread of a profiler capture holds one mark per
+  device it anchored, taken in a span of its own, for the whole capture. No mark is taken
+  inside a replay region or while the stream captures. A native call is timed from the first
+  buffer its export reads to its end, so host work of the export between the two marks counts as
+  device time when the stream is idle. The counters (`Counts` in
+  `csrc/libtorch/torchlean_libtorch.h`) are the calling thread's: kernels compiled and the
+  compiler's time and cache hits (`kernels.cpp`), launches of generated kernels, exports run, and
+  bytes copied between host and device through the bridge's copies (`host_copy`, `device_copy`,
+  `copy_from_host` and the uploads of `buffer.cpp` and `torchlean.cpp`); copies that ATen makes on
+  its own and single values read with `item` are not counted.
 - The host optimizer steps (`Buffer.axpyHost`, `Buffer.adamStepHost`,
   `TorchLean/CUDA/LibTorch/Host.lean`) run the native code of `Buffer.axpy` and `Buffer.adamStep`
   on host tensors: the same ATen operations, run by ATen's CPU kernels, but for `axpy`, for which
@@ -466,9 +503,10 @@ mixing, and inverse FFT call the library's numerical primitives.
   error. A pure buffer operation that fails ends the process with Lean's internal panic, which
   prints the message. Successful readback records runtime state and says nothing about numerical
   agreement. Builds without LibTorch (`csrc/libtorch/unavailable.c`, generated from `abi.h`) read
-  zero for the device, memory and replay counters, the known settings and the memory fraction,
-  reject unknown setting IDs and every other IO action, configuration requests among them, and end
-  the process at a pure buffer operation.
+  zero for the device, memory, replay and profiler counters, the known settings and the memory
+  fraction, take no profiler mark and record no native call, reject unknown setting IDs and every
+  other IO action, configuration requests among them, and end the process at a pure buffer
+  operation.
 
 ### Attention
 
@@ -497,7 +535,9 @@ mixing, and inverse FFT call the library's numerical primitives.
   and `householder_q`, which calls ATen's `geqrf` and `linalg_householder_product`, in
   `torchlean.cpp`), runtime controls
   (`torchlean_libtorch_compute_capability` and `torchlean_libtorch_reset_peak_memory`, which
-  restarts the allocator's peak counters on every device, in `controls.cpp`) and the replay
+  restarts the allocator's peak counters on every device, in `controls.cpp`), the profiler
+  (`torchlean_profiler_mark`, `resolve`, `calls`, `scope` and `counter`, in `controls.cpp`) and the
+  replay
   (`torchlean_replay_new`, `begin`, `finish`, `cancel`, `stats`, `launches`, `misses` and
   `set_check`, in `replay_launch.cpp`). Their Lean declarations are in
   `TorchLean/CUDA/LibTorch/Buffer.lean`, `Kernels.lean`, `Controls.lean` and `Replay.lean`.
@@ -1246,6 +1286,82 @@ Use the float layers as follows:
 | meaning of Lean `Float32` core arithmetic | Lean's `Float32.Model` definitions |
 | native logical import/export and arithmetic correspondence | FloatLib's `IEEE754.Native` proof modules, with each operation's stated hypotheses |
 | compiled `Float`/`Float32`, CUDA, or LibTorch behavior | provider bridge or boundary statement |
+
+## Profiler Measurements
+
+The profiler (`TorchLean/NN/Profiler/`) proves how it adds its readings up, for every capture and
+every list of events: spans nest (`Thread.wellNested`), self time is a span's length minus its
+children's and the self times add up to the recorded time (`Thread.childTime_eq`,
+`Thread.sum_self`), the runtime's log is the pure recorder (`Log.toThread_foldl`), rows conserve
+every additive column and do not depend on the order of events (`sum_rows`, `rows_perm`), shares
+sum to 10000 basis points (`sum_shares`), schedules save the steps they say (`Schedule.saved_run`),
+and the comparison's classification has the laws of `TorchLean/NN/Profiler/Compare.lean`. The
+readings themselves are measurements, and what they mean is trusted:
+
+- Host time is `IO.monoNanosNow`, trusted to be a monotonic clock read on the calling thread. The
+  recorder needs no monotonicity for its theorems: it clamps a reading behind the last one and
+  reports the clamp. A duration is the time between two readings of one thread, and includes the
+  profiler's own work at the span's ends.
+- Heartbeats are `IO.getNumHeartbeats`, trusted to count the small allocations of the calling
+  thread. With TorchLean's pinned allocator the count is the same for the same code, inputs and
+  build, and it differs with the shared Lean runtime, which a summary cannot tell apart. Native and
+  FFI work allocates no heartbeats.
+- Device time, the anchors and their error, native-call intervals and the native counters are the
+  installed device's (`Profiler.Device`, whose hooks a library supplies; TorchLean installs the
+  bridge's, `Profiler.libTorch`), with the trust stated under
+  [LibTorch CUDA Runtime](#libtorch-cuda-runtime). That the wait for an anchor is in the
+  self time of no span but the profiler's `anchor` spans rests on the hooks: on `Device.current` naming the device of the
+  thread's next mark, and on the bridge anchoring a device only when it is marked with none of its
+  marks outstanding and never for a native call. The early take of native calls counts them by
+  `Device.callsRun`, trusted to grow by at least one per recorded call (for the bridge, the
+  thread's exports run). A span's
+  device interval runs from the mark after its start reading to the mark before its stop reading
+  on torch's current stream, so when the stream waits for the host it holds the host's launch gaps,
+  and when the host waits for the device it holds that wait; the table flags rows whose device
+  total time is within 10% of their host total time `tracks-host`, which says that the device
+  interval follows the host's and is not kernel time, not which side waited. The check that device
+  intervals start after their spans (within the largest reading error) and nest in their parents'
+  reports what it finds and proves nothing about the device.
+- Counter readings over a span include those of the spans inside it; rows hold self readings,
+  a span's additive readings less those of its stored children (`selfCounters`), and the readings
+  of whole spans as `total_` columns. That a reading over a parent covers its children's is a fact
+  about the counters (deltas of one thread's counts, or of process-wide ones, read around nested
+  spans), not proved.
+- Allocator figures are `LibTorch.MemoryStats.readAllocator`, the three allocator fields of
+  `LibTorch.MemoryStats.read` read one at a time, so a delta can mix two moments. The peak is the
+  process's, not the span's, because the profiler never resets it.
+- A thread is identified by `Profiler.threadId`, the value of `IO.getTID` read once per thread and
+  cached in thread-local storage by `csrc/cpu/profiler_thread.c`, trusted to be that thread's id;
+  a child created by `fork` keeps its parent's, and Lean runs no Lean code in a child before
+  `exec`. The thread that starts a capture keeps its recorder in a thread-local cell of the same
+  file (`Profiler.Local.take` and `Profiler.Local.put`), trusted to hand back what that thread put
+  there and to own it. The cell is untyped C storage: only these two declarations use it, both at
+  `Option Recorder`. What a thread leaves there when it exits is not released.
+- Process figures (user and system CPU time, peak resident set) are `getrusage` of the process,
+  read when a capture starts and stops.
+- FLOPs, transcendentals and bytes are the static model `Op.work`
+  (`TorchLean/Tensor/Op/Work.lean`). `Op.isSome_flops` proves that every operator but `custom` has
+  FLOPs. No theorem ties the model to what a kernel executes. The contraction formulas are tested
+  against those of `torch.utils.flop_counter`, and the other operators' constants are definitions.
+- `Tape.Sweep.run_around` proves, in a state model, that a wrapper around a sweep's pullbacks that
+  changes only its own state leaves the sweep's result unchanged. The profiler's IO wrapper writes
+  a thread's reference, and the tests check that profiled and unprofiled trainings give bit-equal
+  parameters on the examples they run. The wrapper gets each pullback as a thunk and applies it
+  inside its span through `IO.lazyPure` (`Profiler.backwardOf`); that Lean's compiler does not move
+  the work of a thunk's body out of the closure that applies it is trusted, and a test checks the
+  heartbeats of a pure pullback inside its span.
+- The profiler's own cost is a measurement of one workload, the quickstart MLP's batch step, on one
+  shared A100 machine (`TorchLeanExamples/Profiler/Overhead.lean`, the Overhead section of the
+  Profiling guide; six repetitions interleaved with torch.profiler 2.13's). Each block of 200 steps
+  is compared with its repetition's unprofiled block, and the figures are medians over the blocks of
+  a configuration with their range. With the defaults, the median time added to a CPU step is 801 µs
+  (666 to 2,338 µs over the 30 pooled CPU blocks), against a median unprofiled step of 2,156 µs; the
+  median per-block percentage is 38.8%, and the median per event 2.1 µs. On CUDA the median time
+  added is 3,825 µs (3,342 to 4,351 µs over six blocks), against a median unprofiled step of
+  34,988 µs; the median per-block percentage is 11.1%, and the median per event 10.8 µs. End to end,
+  with the rows and the trace written, an event costs 21.6 µs on the CPU and 40.5 µs on CUDA. On the
+  same step torch's events cost 1.2 to 1.3 µs on the CPU and 1.9 µs on CUDA. Durations include the
+  profiler's work at each span's ends, and nothing bounds that cost for other programs.
 
 ## External numeric oracles
 

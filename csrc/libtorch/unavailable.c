@@ -66,3 +66,16 @@ LEAN_EXPORT lean_obj_res torchlean_libtorch_get_setting(uint32_t setting) {
   }
   return lean_io_result_mk_ok(lean_box_uint32(0u));
 }
+
+// No mark is ever taken, so every id reads as three zero words: no time, no error, device 0.
+LEAN_EXPORT lean_obj_res torchlean_profiler_resolve(b_lean_obj_arg marks) {
+  const size_t total = lean_sarray_size(marks) / 8 * 24;
+  lean_object* out = lean_alloc_sarray(1, total, total);
+  for (size_t i = 0; i < total; ++i) lean_sarray_cptr(out)[i] = 0;
+  return lean_io_result_mk_ok(out);
+}
+
+// No native call is ever recorded.
+LEAN_EXPORT lean_obj_res torchlean_profiler_calls(uint32_t owner) {
+  return lean_io_result_mk_ok(lean_alloc_sarray(1, 0, 0));
+}

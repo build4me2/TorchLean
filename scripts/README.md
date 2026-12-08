@@ -21,7 +21,7 @@ Run commands from the repository root, and pass `--help` to any command-line too
 | `lean_allocator.py`, `checks/allocator.py` | Build the private Linux allocator and check its memory-release behavior. |
 | `docs/build_site.sh` | Build the API reference, Lean guide, import graph, and Jekyll website. |
 | `amd/` | Run the GPU checks of a ROCm build on an AMD node. |
-| `bench/` | Measure runtime and elaboration times, or compare them between two checkouts. |
+| `bench/` | Measure runtime and elaboration times, compare them between two checkouts, or measure the profiler's overhead on a training step against `torch.profiler` (`profiler_torch.py`, `profiler_compare.py`). |
 | `datasets/` | Download example data and convert tensor files. |
 | `rl/gymnasium_server.py` | Run a Gymnasium environment for a Lean process over standard input and output, or export a seeded rollout with `--out`. |
 | `verification/` | Produce the artifacts that the Lean checkers read. |

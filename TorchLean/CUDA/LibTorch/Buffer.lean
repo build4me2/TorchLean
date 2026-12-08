@@ -329,6 +329,13 @@ time the action runs. -/
       peakAllocatedBytes := (← peakAllocatedBytesRaw)
       peakReservedBytes := (← peakReservedBytesRaw) }
 
+/-- The LibTorch CUDA allocator's `allocatedBytes`, `reservedBytes` and `peakAllocatedBytes` on the
+selected device, in that order, read as `read` reads them, without the other fields: neither the
+driver's `cuMemGetInfo` nor TorchLean's ownership counters. For readings taken often, such as the
+profiler's memory meter around every phase. -/
+@[no_expose] def readAllocator : IO (UInt64 × UInt64 × UInt64) :=
+  return (← allocatedBytesRaw, ← reservedBytesRaw, ← peakAllocatedBytesRaw)
+
 end MemoryStats
 
 namespace Buffer

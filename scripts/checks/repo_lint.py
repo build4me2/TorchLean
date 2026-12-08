@@ -72,6 +72,7 @@ AXIOM_DECL_RE = re.compile(
 # exists in source, so guide text cannot advertise phantom integration flags.
 DOCUMENTED_ENV_VAR_IMPLEMENTATIONS = {
     "ABCROWN_ARTIFACT_OUT": "scripts/verification/abcrown/export_leaf_artifact.py",
+    "TORCHLEAN_PROFILE": "TorchLean/NN/Profiler/Run.lean",
 }
 
 TORCHLEAN_SOURCE_LINK_RE = re.compile(
@@ -601,6 +602,50 @@ def _check_site_figures(path: pathlib.Path, text: str, findings: list[Finding]) 
             )
 
 
+# `Op.cost` (TorchLean/Tensor/Op/Work.lean) has one arm per constructor of `Op`
+# (TorchLean/Tensor/Op/Table.lean) and no wildcard, so that a new operator gets its own cost.
+OP_TABLE_PATH = "TorchLean/Tensor/Op/Table.lean"
+OP_WORK_PATH = "TorchLean/Tensor/Op/Work.lean"
+OP_CTOR_RE = re.compile(r"^  \| ([a-zA-Z][A-Za-z0-9_']*)\b", flags=re.MULTILINE)
+OP_COST_ARM_RE = re.compile(r"^  \| _, _, (\S+)", flags=re.MULTILINE)
+
+
+def _check_op_cost_arms(findings: list[Finding]) -> None:
+    """Fail unless the arms of `Op.cost` name exactly the constructors of `Op`, each once, and
+    none is a wildcard or a variable."""
+    table = REPO_ROOT / OP_TABLE_PATH
+    work = REPO_ROOT / OP_WORK_PATH
+    table_text = table.read_text(encoding="utf-8")
+    work_text = work.read_text(encoding="utf-8")
+    header = "inductive Op : List Port → List Port → Type where"
+    if header not in table_text or "def Op.cost " not in work_text:
+        findings.append(Finding("ERROR", work, None, None,
+                                f"cannot find `inductive Op` in {OP_TABLE_PATH} or `Op.cost`."))
+        return
+    start = table_text.index(header)
+    stop = table_text.find("\nnamespace Op\n", start)
+    ctors = OP_CTOR_RE.findall(table_text[start:stop if stop >= 0 else None])
+    start = work_text.index("def Op.cost ")
+    stop = work_text.find("\n\n", start)
+    stop = stop if stop >= 0 else len(work_text)
+    arms = OP_COST_ARM_RE.findall(work_text[start:stop])
+    names = []
+    for arm in arms:
+        if not re.fullmatch(r"\.[a-zA-Z][A-Za-z0-9_']*", arm):
+            line, _ = _line_col(work_text, start + work_text[start:stop].index(f"| _, _, {arm}"))
+            findings.append(Finding("ERROR", work, line, None,
+                                    f"`Op.cost` arm `{arm}` is not a constructor; give every "
+                                    "operator its own arm, without a wildcard."))
+        else:
+            names.append(arm[1:])
+    missing = [c for c in ctors if c not in names]
+    extra = sorted({n for n in names if n not in ctors or names.count(n) > 1})
+    if missing or extra:
+        findings.append(Finding("ERROR", work, None, None,
+                                f"`Op.cost` must have one arm per constructor of `Op`: missing "
+                                f"{missing}, unknown or repeated {extra}."))
+
+
 def lint_repo() -> list[Finding]:
     """Run TorchLean's repository hygiene checks and return all findings."""
     findings: list[Finding] = []
@@ -617,6 +662,7 @@ def lint_repo() -> list[Finding]:
         )
 
     _check_rule_paths(findings)
+    _check_op_cost_arms(findings)
 
     for path in _iter_generated_script_artifacts():
         findings.append(

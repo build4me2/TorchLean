@@ -225,19 +225,25 @@ operator is added there once:
    `decode_encode_<op>` lemma if its decoder reads back a checked value. A change that makes an
    existing record name another operator or other attributes, or fail to decode, must raise
    `Op.Wire.formatVersion`.
-6. If PyTorch has a function for it, add its row to the PyTorch exporter
+6. Give it its arm of `Op.cost` in `TorchLean/Tensor/Op/Work.lean`: its FLOPs and
+   transcendental evaluations at its attributes and shapes, by the conventions of that module's
+   docstring (a contraction counts 2 FLOPs per multiply-add as `torch.utils.flop_counter` does,
+   every other operator the operations of its formula per entry). The profiler shows them on the
+   operator's rows. The match has no wildcard, so a new constructor does not compile without its
+   arm, and the repository lint checks that the arms name exactly the constructors.
+7. If PyTorch has a function for it, add its row to the PyTorch exporter
    (`TorchLean/NN/PyTorch/Export/IR.lean`), which refuses an operator without one.
-7. If LibTorch has a kernel for it, add its CUDA entry to `LibTorch.OpKernel.ofOp`
+8. If LibTorch has a kernel for it, add its CUDA entry to `LibTorch.OpKernel.ofOp`
    (`TorchLean/NN/LibTorch/Kernel.lean`) with a contract in
    `TorchLean/NN/Backend/LibTorch.lean` and a test against the CPU tape (see the [native
    guide](../csrc/libtorch/README.md)). Add its reference contract to
    `Backend.Reference.contract?` so CPU planning offers a capsule.
-8. Register its routes with `#roundoff_coverage` in the matching module of
+9. Register its routes with `#roundoff_coverage` in the matching module of
    `TorchLean/Verify/Coverage/`.
-9. Model code reaches the operator through a method of the `Ops` interface
-   (`TorchLean/NN/Ops.lean`). Its eager instance records it
-   with `Session.apply`, and its recorder instance with `IR.record`.
-10. Check the arm's values and gradients against a reference, as `TorchLeanTest/OpTable.lean`
+10. Model code reaches the operator through a method of the `Ops` interface
+    (`TorchLean/NN/Ops.lean`). Its eager instance records it
+    with `Session.apply`, and its recorder instance with `IR.record`.
+11. Check the arm's values and gradients against a reference, as `TorchLeanTest/OpTable.lean`
     does for captured operators against torch autograd, and add its `@[op_cert]` certificates.
     Document each path that doesn't support it.
 

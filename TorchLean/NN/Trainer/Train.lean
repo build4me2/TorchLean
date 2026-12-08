@@ -8,6 +8,7 @@ module
 
 public import TorchLean.NN.Trainer.Memory
 public import TorchLean.NN.Trainer.Session
+public import TorchLean.NN.Profiler.Run
 
 /-!
 # Prediction and Training
@@ -22,6 +23,11 @@ loop opens the session itself with `trainer.open`. Two loops run on an open sess
 `Session.Samples.runSteps` cycles batches of a dataset bound to it (`Session.bind`) and hands the
 logged losses to an observer, and `Session.fullBatch` takes full-batch steps and returns the mean
 loss before and after them.
+
+Every loop here ends each iteration with `Profiler.step`, as a PyTorch loop calls `prof.step()`, so
+a `Profiler.run` around any of them records the steps its schedule selects. Their work outside the
+steps runs in profiler phases: `bind` (materializing the dataset), `eval` (mean losses, probes and
+evaluation callbacks), `checkpoint` and `log`.
 -/
 
 @[expose] public section
@@ -111,6 +117,7 @@ def Session.Samples.runSteps {σ τ : Shape} {target : autograd.Model.Target}
         samples.step batch
       memorySample? ←
         Memory.sample runtime watchEvery options.steps completedSteps memorySample?
+      Profiler.step
 
 /--
 Take `steps` optimizer steps on `samples`, each on all of them (`Samples.runSteps` of `samples`
@@ -251,13 +258,16 @@ def train {σ τ : Shape} {target : autograd.Model.Target}
     (probes : Array (Probe σ) := #[]) : IO (TrainedModel σ τ) := do
   IO.ofExcept trainOptions.validate
   let session ← trainer.open (scheduler := trainOptions.scheduler)
-  let samples ← session.bind data
+  let runtime := trainer.runtime.toConfig
+  let phase {β : Type} (name : String) (action : IO β) : IO β :=
+    Profiler.stage .phase name runtime.isCUDA action
+  let samples ← phase "bind" (session.bind data)
   if trainOptions.steps > 0 && samples.size == 0 then
     throw <| IO.userError
       "Trainer.train: no training samples; check the dataset and batch size (including drop_last)"
-  Session.loadCheckpoint session trainOptions.loadCheckpoint?
+  phase "checkpoint" (Session.loadCheckpoint session trainOptions.loadCheckpoint?)
   IO.println s!"dataset size = {samples.size}"
-  let measure (label : String) : IO Float := do
+  let measure (label : String) : IO Float := phase "eval" do
     if trainOptions.reportLoss then
       let loss ← samples.meanLoss
       IO.println s!"mean_loss({label} training) = {loss}"
@@ -265,13 +275,13 @@ def train {σ τ : Shape} {target : autograd.Model.Target}
     else
       pure (0.0 / 0.0)
   let before ← measure "before"
-  Session.printProbes session probes "predictions before training"
+  phase "eval" (Session.printProbes session probes "predictions before training")
   samples.runSteps trainOptions
   let after ← measure "after"
-  Session.printProbes session probes "predictions after training"
-  Session.saveCheckpoint session trainOptions.saveCheckpoint?
+  phase "eval" (Session.printProbes session probes "predictions after training")
+  phase "checkpoint" (Session.saveCheckpoint session trainOptions.saveCheckpoint?)
   let result ← session.finish { before, after }
-  writeExperimentLog (configEntries trainer) trainOptions
+  phase "log" <| writeExperimentLog (configEntries trainer) trainOptions
     ((Trainer.MetricHistory.single "loss").push 0 #[before] |>.push trainOptions.steps #[after])
   pure result
 
@@ -345,14 +355,16 @@ def trainStream {σ τ : Shape}
       runtime :=
         { trainer.runtime with toConfig := { options with seed := trainer.runtime.seed } } }
   let session ← configured.open (scheduler := trainOptions.scheduler)
-  Session.loadCheckpoint session trainOptions.loadCheckpoint?
-  let lossBefore ← session.loss evalSample
+  let runtime := configured.runtime.toConfig
+  let phase {β : Type} (name : String) (action : IO β) : IO β :=
+    Profiler.stage .phase name runtime.isCUDA action
+  phase "checkpoint" (Session.loadCheckpoint session trainOptions.loadCheckpoint?)
+  let lossBefore ← phase "eval" (session.loss evalSample)
   let mut curve := (Trainer.MetricHistory.single "loss").push 0 #[lossBefore]
-  onEval 0 "before training" session.predict
+  phase "eval" (onEval 0 "before training" session.predict)
   let mut currentLoss := lossBefore
   let steps := trainOptions.steps
   let every : Nat := if curveEvery = 0 then Nat.max 1 (steps / 50) else curveEvery
-  let runtime := configured.runtime.toConfig
   let watchEvery := Memory.cadence runtime steps trainOptions.cudaMemorySampleEvery
   let mut memorySample? ← Memory.sample runtime watchEvery steps 0 none
   for stepIndex in [0:steps] do
@@ -368,16 +380,17 @@ def trainStream {σ τ : Shape}
       session.step (batch := true) batch
     memorySample? ← Memory.sample runtime watchEvery steps completedSteps memorySample?
     if completedSteps < steps && Trainer.isReportStep every completedSteps then
-      currentLoss ← session.loss evalSample
+      currentLoss ← phase "eval" (session.loss evalSample)
       curve := curve.push completedSteps #[currentLoss]
-      onEval completedSteps s!"step {completedSteps}" session.predict
+      phase "eval" (onEval completedSteps s!"step {completedSteps}" session.predict)
+    Profiler.step
   if steps > 0 then
-    currentLoss ← session.loss evalSample
+    currentLoss ← phase "eval" (session.loss evalSample)
     curve := curve.push steps #[currentLoss]
-  onEval steps "after training" session.predict
-  Session.saveCheckpoint session trainOptions.saveCheckpoint?
+  phase "eval" (onEval steps "after training" session.predict)
+  phase "checkpoint" (Session.saveCheckpoint session trainOptions.saveCheckpoint?)
   let trained ← session.finish { before := lossBefore, after := currentLoss }
-  writeExperimentLog (configEntries configured) trainOptions curve
+  phase "log" (writeExperimentLog (configEntries configured) trainOptions curve)
   pure { trained := trained, curve := curve }
 
 /--
@@ -426,12 +439,15 @@ def trainAlternating {σ₁ τ₁ σ₂ τ₂ : Shape}
       "Trainer.trainAlternating: both trainers must use the same arithmetic and precision"
   let firstSession ← firstConfigured.open (scheduler := trainOptions.scheduler)
   let secondSession ← secondConfigured.open (scheduler := trainOptions.scheduler)
-  let lossBefore ← evalTotal firstSession.predict secondSession.predict
+  let runtime := firstConfigured.runtime.toConfig
+  let phase {β : Type} (name : String) (action : IO β) : IO β :=
+    Profiler.stage .phase name runtime.isCUDA action
+  let evaluate := phase "eval" (evalTotal firstSession.predict secondSession.predict)
+  let lossBefore ← evaluate
   let mut curve := (Trainer.MetricHistory.single "loss").push 0 #[lossBefore]
   let mut currentLoss := lossBefore
   let steps := trainOptions.steps
   let every := Nat.max 1 curveEvery
-  let runtime := firstConfigured.runtime.toConfig
   let watchEvery := Memory.cadence runtime steps trainOptions.cudaMemorySampleEvery
   let mut memorySample? ← Memory.sample runtime watchEvery steps 0 none
   for stepIndex in [0:steps] do
@@ -444,20 +460,21 @@ def trainAlternating {σ₁ τ₁ σ₂ τ₂ : Shape}
     let logDue :=
       completedSteps < steps && Trainer.isReportStep trainOptions.logEvery completedSteps
     if curveDue || logDue then
-      currentLoss ← evalTotal firstSession.predict secondSession.predict
+      currentLoss ← evaluate
       if curveDue then
         curve := curve.push completedSteps #[currentLoss]
       if logDue then
         IO.println s!"step {completedSteps}: loss={currentLoss}"
+    Profiler.step
   if steps > 0 then
-    currentLoss ← evalTotal firstSession.predict secondSession.predict
+    currentLoss ← evaluate
     curve := curve.push steps #[currentLoss]
     if Trainer.isReportStep trainOptions.logEvery steps then
       IO.println s!"step {steps}: loss={currentLoss}"
   let progress : Trainer.LossProgress Float := { before := lossBefore, after := currentLoss }
   let firstResult ← firstSession.finish progress
   let secondResult ← secondSession.finish progress
-  writeExperimentLog (configEntries firstConfigured "first." ++
+  phase "log" <| writeExperimentLog (configEntries firstConfigured "first." ++
     configEntries secondConfigured "second.") trainOptions curve
   pure { first := firstResult, second := secondResult, curve := curve }
 

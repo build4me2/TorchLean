@@ -122,12 +122,31 @@ target torchlean_tensor_cpu pkg : FilePath := do
   let libFile := pkg.buildDir / nameToStaticLib "torchlean_tensor_cpu"
   buildStaticLib libFile #[oJob]
 
-/-- Packed host tensor primitives loaded by Lean for `#eval` and documentation examples. -/
+/-- `csrc/cpu/profiler_thread.c`, the profiler's cached thread id and thread cell, compiled once
+with `-fPIC` for the static link and the elaborator's library. -/
+target torchlean_profiler_thread_object pkg : FilePath := do
+  let lean ← getLeanInstall
+  let srcJob ← inputFile (pkg.dir / "csrc/cpu/profiler_thread.c") false
+  let compilerJob ← nativeCompilerJob "cc"
+  compilerJob.bindM fun compiler =>
+    buildO (pkg.buildDir / "torchlean_profiler_thread.o") srcJob #["-I", lean.includeDir.toString]
+      #["-O3", "-fPIC"] compiler getLeanTrace
+
+/-- The profiler's per-thread state, linked into every executable that imports a module of
+`TorchLean.NN`, so that a program using only the profiler links nothing else of TorchLean's native
+code. -/
+target torchlean_profiler_thread pkg : FilePath := do
+  let oJob ← torchlean_profiler_thread_object.fetch
+  buildStaticLib (pkg.buildDir / nameToStaticLib "torchlean_profiler_thread") #[oJob]
+
+/-- Packed host tensor primitives and the profiler's per-thread state, loaded by Lean for `#eval`
+and documentation examples. -/
 target torchlean_tensor_cpu_shared pkg : Dynlib := do
   let oJob ← torchlean_tensor_cpu_object.fetch
+  let threadJob ← torchlean_profiler_thread_object.fetch
   let libName := "torchlean_tensor_cpu"
   let libFile := pkg.sharedLibDir / nameToSharedLib libName
-  buildLeanSharedLib libName libFile #[oJob] #[]
+  buildLeanSharedLib libName libFile #[oJob, threadJob] #[]
 
 /-- GPU ABI exports for builds without LibTorch, generated from the ABI list `abi.h`: the status
 query reports the backend as not linked, IO constructors return an error, readings are zero and pure
@@ -198,6 +217,7 @@ lean_lib TorchLean.CUDA where
 lean_lib TorchLean.NN where
   roots := #[]
   globs := #[.submodules `TorchLean.NN]
+  moreLinkObjs := #[torchlean_profiler_thread]
 
 /-- CROWN and IBP, certificates, and roundoff proofs. -/
 @[default_target]
@@ -238,14 +258,21 @@ lean_exe gpu_checks where
 lean_exe torchlean where
   root := `TorchLeanExamples.RunnerMain
 
+-- A program that imports only the profiler's modules of `TorchLean.NN` and records a capture on
+-- two threads, which `scripts/lake.sh test` runs to check that the profiler links without the
+-- rest of TorchLean's native code.
+lean_exe profiler_alone where
+  root := `TorchLeanTest.Profiler.Alone
+
 -- Native runner for `scripts/lake.sh test`, including tests that call backend externs. The capture
 -- tests and the bundled certificate checks run the `verify` executable, and the `chargpt` check
 -- the `torchlean` runner, so Lake builds them first. It also builds the two other executables of
--- the test library, so that the build-time checks of their roots run; the suite imports the other
--- test modules whose checks run at build time.
+-- the test library, so that the build-time checks of their roots run, and `profiler_alone`, which
+-- the profiler checks run; the suite imports the other test modules whose checks run at build
+-- time.
 lean_exe nn_tests_suite where
   root := `TorchLeanTest.Suite
-  needs := #[verify, torchlean, native_float32_parity, tree_tests]
+  needs := #[verify, torchlean, native_float32_parity, tree_tests, profiler_alone]
 
 -- Repository policy, layering and library checks: `scripts/lake.sh lint`. Lake builds the
 -- libraries first, because the library check imports them.

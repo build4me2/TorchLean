@@ -9,6 +9,7 @@ module
 public import TorchLean.NN.Session
 public import TorchLean.NN.TensorTransfer
 public import TorchLean.NN.LibTorch.Admission
+public import TorchLean.NN.Profiler.Capture
 
 /-!
 # Eager Session Lifecycle
@@ -172,9 +173,12 @@ Owned CUDA intermediates are released before the tape drops its references. A pa
 hold the current mirror or a value recorded at an earlier `use`, so its snapshot is left to Lean
 reference counting and stays valid in any other session that refers to it. Resetting the tape
 neither empties LibTorch's allocator cache nor changes optimizer history. On CUDA it selects the
-session's matrix-product kernel for the recording that follows (`Config.selectKernel`).
+session's matrix-product kernel for the recording that follows (`Config.selectKernel`). The
+profiler forgets the forward spans of the old tape's nodes (`Profiler.forget`), so that no backward
+span of the next recording links to a span of this one.
 -/
 def resetTape {α : Type} [Storage α] (s : Session α) : IO Unit := do
+  Profiler.forget
   if s.options.isCUDA then
     releaseCUDATapeValues s
   s.options.selectKernel

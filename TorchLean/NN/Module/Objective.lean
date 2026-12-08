@@ -10,6 +10,7 @@ public import TorchLean.NN.Init
 public import TorchLean.NN.Program
 public import TorchLean.NN.Optimizer
 public import TorchLean.NN.ScalarTrainer.Construction
+public import TorchLean.NN.Profiler.Capture
 
 /-!
 # Scalar Objectives
@@ -18,7 +19,8 @@ Executable scalar-objective definitions and their runtime state. An `nn.Objectiv
 `ScalarTrainer`, evaluates its loss and gradients (`ScalarTrainer.loss`, `ScalarTrainer.grad`),
 takes optimizer steps from a caller-held optimizer state, and reads or replaces its
 parameter-and-buffer state. An `nn.ObjectiveModule.BoundOptimizer` keeps one optimizer state with
-one module.
+one module. The host update of `nn.ObjectiveModule.step` runs in a profiler `update` phase
+(`Profiler.stage`).
 -/
 
 @[expose] public section
@@ -217,7 +219,8 @@ def step {α β : Type} [Storage α] [Storage β]
               -- The generic optimizer below reads host tensors. Synchronize any device-resident
               -- parameter updates before it does so.
               let _ ← m.getState
-              opt.step st (ScalarTrainer.state m) grads)
+              Profiler.stage .phase "update" m.runtime.isCUDA <|
+                opt.step st (ScalarTrainer.state m) grads)
             fun error => do restore; throw error
   | true =>
       exact do
@@ -236,7 +239,9 @@ def step {α β : Type} [Storage α] [Storage β]
                   (inputShapes := inputShapes) m xs dataInputs (value := true)
               -- See the no-loss fallback above: generic updates operate on current host values.
               let _ ← m.getState
-              pure (← opt.step st (ScalarTrainer.state m) grads, lossValue))
+              let st' ← Profiler.stage .phase "update" m.runtime.isCUDA <|
+                opt.step st (ScalarTrainer.state m) grads
+              pure (st', lossValue))
             fun error => do restore; throw error
 
 /-- Read the complete parameter-and-buffer state as a shape-indexed tensor pack. -/

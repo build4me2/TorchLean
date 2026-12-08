@@ -551,15 +551,17 @@ LIBRARY_ROOTS = (
 LAYER_RANKS = {library: rank for rank, library in enumerate(LIBRARY_ROOTS)}
 # The directories that hold the six libraries.
 SOURCE_DIRECTORIES = ("TorchLean", "TorchLeanExamples", "TorchLeanTest")
-# The files of the CPU core's `@[extern]` declarations, implemented in csrc/cpu/torchlean_tensor.c:
-# the tensor kernels, and the checkpoint writer's file sync.
+# The files of the CPU core's `@[extern]` declarations, implemented in the C files of csrc/cpu/: the
+# tensor kernels and the checkpoint writer's file sync in torchlean_tensor.c, and the profiler's
+# thread id and cell in profiler_thread.c.
 TENSOR_NATIVE_FILES = (
     "TorchLean/Tensor/Storage.lean",
     "TorchLean/Tensor/Native/Pointwise.lean",
     "TorchLean/Tensor/Native/Transpose.lean",
     "TorchLean/NN/Checkpoint/Format.lean",
+    "TorchLean/NN/Profiler/Capture.lean",
 )
-TENSOR_NATIVE_SOURCE = "csrc/cpu/torchlean_tensor.c"
+CPU_NATIVE_SOURCES = ("csrc/cpu/torchlean_tensor.c", "csrc/cpu/profiler_thread.c")
 CUDA_STUB_SOURCE = "csrc/libtorch/unavailable.c"
 CUDA_SOURCES = tuple(f"csrc/libtorch/{name}.cpp" for name in (
     "buffer", "controls", "kernels", "torchlean", "matmul", "losses", "conv_pool", "tree", "replay",
@@ -1225,7 +1227,7 @@ def layering_gate(root: pathlib.Path) -> tuple[list[Finding], list[str]]:
                                                 "directory, which Lake's globs compile"))
 
     # Rule 4: each extern set agrees with its C sources.
-    missing = [name for name in (TENSOR_NATIVE_SOURCE, CUDA_STUB_SOURCE, *CUDA_SOURCES)
+    missing = [name for name in (*CPU_NATIVE_SOURCES, CUDA_STUB_SOURCE, *CUDA_SOURCES)
                if not (root / name).is_file()]
     for name in missing:
         error(name, 1, f"native source `{name}` is missing")
@@ -1233,7 +1235,11 @@ def layering_gate(root: pathlib.Path) -> tuple[list[Finding], list[str]]:
         stub = c_exports(root / CUDA_STUB_SOURCE)
         libtorch = {symbol: export for name in CUDA_SOURCES
                     for symbol, export in c_exports(root / name).items()}
-        cpu = c_exports(root / TENSOR_NATIVE_SOURCE)
+        cpu, source_of = {}, {}
+        for name in CPU_NATIVE_SOURCES:
+            for symbol, export in c_exports(root / name).items():
+                cpu[symbol], source_of[symbol] = export, name
+        cpu_sources = " or ".join(CPU_NATIVE_SOURCES)
         for symbol in sorted(set(cuda) - set(stub)):
             error(cuda[symbol].path, cuda[symbol].line,
                   f"CUDA extern `{symbol}` has no export in {CUDA_STUB_SOURCE}")
@@ -1245,9 +1251,9 @@ def layering_gate(root: pathlib.Path) -> tuple[list[Finding], list[str]]:
         strong = {symbol for symbol, (weak, _) in cpu.items() if not weak}
         for symbol in sorted(set(tensor) - strong):
             error(tensor[symbol].path, tensor[symbol].line,
-                  f"CPU extern `{symbol}` has no LEAN_EXPORT in {TENSOR_NATIVE_SOURCE}")
+                  f"CPU extern `{symbol}` has no LEAN_EXPORT in {cpu_sources}")
         for symbol in sorted(strong - set(tensor)):
-            error(TENSOR_NATIVE_SOURCE, 1,
+            error(source_of[symbol], 1,
                   f"export `{symbol}` has no extern in the CPU native modules")
         boxed = {lean_symbol(LEAN_PACKAGE, ext.name, boxed=True): ext for ext in tensor.values()}
         for symbol, (weak, arity) in sorted(cpu.items()):
@@ -1255,11 +1261,11 @@ def layering_gate(root: pathlib.Path) -> tuple[list[Finding], list[str]]:
                 continue
             ext = boxed.get(symbol)
             if ext is None:
-                error(TENSOR_NATIVE_SOURCE, 1, f"weak wrapper `{symbol}` matches no extern "
-                                               f"declaration of the CPU native modules")
+                error(source_of[symbol], 1, f"weak wrapper `{symbol}` matches no extern "
+                                            f"declaration of the CPU native modules")
             elif ext.arity != arity:
-                error(TENSOR_NATIVE_SOURCE, 1, f"weak wrapper `{symbol}` takes {arity} "
-                                               f"parameters; `{ext.name}` has {ext.arity}")
+                error(source_of[symbol], 1, f"weak wrapper `{symbol}` takes {arity} "
+                                            f"parameters; `{ext.name}` has {ext.arity}")
 
     # Rule 5: a chain of imports from the library check reaches every module of the six libraries
     # but the roots of executables.

@@ -4,34 +4,32 @@ title: Tools
 
 # Tools
 
-Two projects are developed alongside TorchLean: LeanProfiler, a runtime profiler for compiled Lean
-programs, and TorchLean Verified Examples, a collection of longer experiments and proofs built on
-TorchLean.
+TorchLean ships a profiler for its own programs, and TorchLean Verified Examples, a collection of
+longer experiments and proofs built on TorchLean, is developed alongside it.
 
 <div class="tool-directory">
   <article class="tool-card">
     <p class="tool-kind">Profiling</p>
-    <h2>LeanProfiler</h2>
+    <h2>TorchLean profiler</h2>
     <p>
-      LeanProfiler records named <code>IO</code> actions in a compiled Lean program. A program
-      wraps the phases it wants to measure, such as loading data, a forward pass or a training
-      step, in spans, and each capture records their timing, nesting, threads, metadata and Lean
-      heartbeats. The trace opens in Perfetto. The JSON summary groups repeated spans with call
-      counts, inclusive and self time and percentiles. <code>leanprofiler compare</code> reads a
-      baseline and a candidate summary and flags the spans whose time rose by more than both
-      an absolute and a relative tolerance.
+      <code>TorchLean.Profiler</code> records every training step, phase, operator and backward
+      node of a run as a span, keyed by the operator and the shapes of its ports, on the CPU and on
+      CUDA. On a CUDA session the spans also carry device time from timed events on torch's
+      stream, the counts of native work and allocator deltas, and each operator span carries its
+      static cost in FLOPs and bytes. A capture is written as a trace that Perfetto opens and as a
+      JSON summary, and <code>torchlean profile compare</code> flags the rows of a candidate summary
+      whose increase over a baseline exceeds both an absolute and a relative limit.
     </p>
     <p>
-      The core package has no external dependencies and works with any compiled Lean program. A
-      separate TorchLean integration profiles TorchLean commands and an MLP training workload. On
-      an NVIDIA GPU it synchronizes the selected device before closing a span, so the measured
-      time includes queueing, device execution and synchronization. Timings of individual kernels
-      need a device profiler.
+      The durations are measurements; the way the profiler aggregates them is proved. Spans nest,
+      self times add up to the recorded time, rows conserve every additive column, shares sum to
+      exactly 100%, and a schedule saves exactly the steps it names. Any example runs under it with
+      <code>scripts/lake.sh exe torchlean --profile=DIR &lt;example&gt;</code>. Kernels inside one
+      ATen call and hardware counters still need Nsight Systems or Nsight Compute.
     </p>
-    <nav class="tool-links" aria-label="LeanProfiler links">
-      <a href="https://github.com/lean-dojo/LeanProfiler">Repository</a>
-      <a href="https://github.com/lean-dojo/LeanProfiler#getting-started">Getting started</a>
-      <a href="https://lean-dojo.github.io/LeanProfiler/">Guide</a>
+    <nav class="tool-links" aria-label="TorchLean profiler links">
+      <a href="{{ '/blueprint/GPU-Execution-and-Kernel-Generation/Profiling-TorchLean-Programs/' | relative_url }}">Guide</a>
+      <a href="https://github.com/lean-dojo/TorchLean/tree/main/TorchLean/NN/Profiler">Source</a>
     </nav>
   </article>
 

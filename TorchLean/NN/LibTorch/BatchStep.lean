@@ -9,6 +9,7 @@ module
 public import TorchLean.NN.ScalarTrainer
 public import TorchLean.NN.ScalarTrainer.Recording
 public import TorchLean.CUDA.LibTorch.Replay
+public import TorchLean.NN.Profiler.LibTorch
 
 /-!
 # The CUDA batch step
@@ -62,6 +63,16 @@ region (`LibTorch.Replay`): after the first step of a batch size they run as CUD
   drops, after each step, the replays used longest ago while those it keeps hold more device memory
   than that, but never the replay of the step just run. `Replays.stats` gives the counts and bytes
   of those it keeps.
+
+## Profiling
+
+`step` runs its parts in profiler phases (`Profiler.stage`): `upload`, `gradient` (each sample's
+`backward` inside it, after the trainer's `forward`), `update` and `readLoss`. A replay region is a
+span of kind `region` named `replay` inside `gradient`, carrying the process's graph launches and
+misses while it ran (`replayMeter`), and the spans inside it the tag `replay=inside`. The step's
+span gets the tag `replay` from the replay's counts (`replayState`): `recording`, `replayed`,
+`diverged`, or `eager` when the trainer keeps replays but none opened. The counts are read only
+while the thread records.
 
 ## Writing another step
 
@@ -189,7 +200,8 @@ def sampleGradient (session : Session α)
           some <$> LibTorch.force (Buffer.copy (Buffer.cast sampleLoss master))
         else pure none
       let lossScale := session.options.lossScale
-      let grads ← Session.paramGradsCUDA (α := α) session lossRef
+      let grads ← Profiler.stage .phase "backward" true <|
+        Session.paramGradsCUDA (α := α) session lossRef
         (scale := lossScale)
       let grads ← if session.options.computeDType?.isNone && lossScale == 1 then pure grads
         else LibTorch.force <| grads.map fun _ gradient =>
@@ -323,6 +335,27 @@ structure StepContext (α δ : Type) [TorchLean.Storage α] [TorchLean.Storage �
   /-- The trainer's replays, when its configuration asks for them (`Session.Config.replay`). -/
   replays? : Option Replays
 
+/-- The replay state of a training step for the profiler's `replay` tag, from its replay's counts
+`before` and `after` its region and whether the region's results stood: `diverged` when they did
+not or a replayed region went on eagerly, `recording` when the region recorded, `replayed` when it
+launched graphs, and `eager` when no region opened. -/
+def replayState (before after : LibTorch.Replay.Stats) (stands : Bool) : String :=
+  if !stands || before.divergences < after.divergences then "diverged"
+  else if before.records < after.records then "recording"
+  else if before.replays < after.replays then "replayed"
+  else "eager"
+
+/-- The profiler meter of a replay region: the graph launches, and the replayed regions whose
+guards did not come out as recorded, of every replay in the process while the region ran
+(`LibTorch.Replay.launches`, `LibTorch.Replay.misses`). -/
+def replayMeter : Profiler.Meter where
+  start := do
+    let launches ← LibTorch.Replay.launches
+    let misses ← LibTorch.Replay.misses
+    pure { read := do
+      return [(.replayLaunches, (← LibTorch.Replay.launches : Nat) - (launches : Int)),
+        (.replayMisses, (← LibTorch.Replay.misses : Nat) - (misses : Int))] }
+
 /--
 One batch step of the CUDA trainer on a nonempty batch, the trainer's default
 (`BatchStep.standard`). `context.check` runs first, then every parameter gets its device mirror.
@@ -349,7 +382,7 @@ def step (context : StepContext α δ paramShapes inputShapes dataInputShapes)
       context.check
       -- Before the region: a setting changed inside one stops its replay.
       session.options.selectKernel
-      uploadParameters context.parameters
+      Profiler.stage .phase "upload" true (uploadParameters context.parameters)
       let eager := batchGradient session (context.record session context.parameters) batch
         streamBase wantLoss
       let replay? ← match replays? with
@@ -357,15 +390,21 @@ def step (context : StepContext α δ paramShapes inputShapes dataInputShapes)
         | some replays =>
           if ← session.bufferUpdated.get then pure none
           else some <$> replays.get batch.size wantLoss
-      let mean ← match replay? with
-        | none => eager
+      let mean ← Profiler.stage .phase "gradient" true <| match replay? with
+        | none => do
+          if replays?.isSome then Profiler.annotate .step [(.replay, "eager")]
+          eager
         | some replay => do
           session.replayed.set true
+          let before ← if ← Profiler.recording then some <$> replay.stats else pure none
           let replayed ← tryCatch
-            (do
+            (Profiler.stage .region "replay" true (meter := replayMeter) do
               replay.begin
-              let mean ← eager
-              pure (if ← replay.finish then some mean else none))
+              let mean ← Profiler.within [(.replay, "inside")] eager
+              let stands ← replay.finish
+              if let some before := before then
+                Profiler.annotate .step [(.replay, replayState before (← replay.stats) stands)]
+              pure (if stands then some mean else none))
             fun e => do
               session.replayed.set false
               let stands ← replay.cancel
@@ -380,10 +419,10 @@ def step (context : StepContext α δ paramShapes inputShapes dataInputShapes)
             | some mean => pure mean
             | none => eager
       if let some replays := replays? then replays.fit
-      context.update mean.gradients
+      Profiler.stage .phase "update" true (context.update mean.gradients)
       match mean.loss with
       | none => pure none
-      | some total => some <$> context.readLoss total)
+      | some total => some <$> Profiler.stage .phase "readLoss" true (context.readLoss total))
     (do
       session.replayed.set false
       context.finish)

@@ -1219,6 +1219,7 @@ Tensor device_indices(const std::vector<int64_t>& values, const Tensor& like) {
       staged ? *staged : pinned_host(static_cast<int64_t>(values.size()), kLong);
   if (!values.empty())
     std::memcpy(host.mutable_data_ptr(), values.data(), values.size() * sizeof(int64_t));
+  profiler::counts.upload_bytes += values.size() * sizeof(int64_t);
   return aten<"to.dtype_layout">(host, options(like).dtype(kLong), true, true);
 }
 

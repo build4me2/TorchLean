@@ -9,6 +9,7 @@ module
 
 public import TorchLean.CUDA.LibTorch.Buffer
 public import TorchLean.NN.Tape
+public import TorchLean.NN.Profiler.LibTorch
 
 /-!
 # CUDA tape values
@@ -22,7 +23,8 @@ Notes:
   `Shape.size s` before shape-derived indexing or reverse-mode propagation.
 - Training uses `backwardSparse`, which keeps only the gradients the caller retains and releases
   every other activation gradient during the traversal. Its traversal is `Tape.Sweep.run`, the
-  one of `Tape.backwardDense`, over a store of device buffers (`sparseSweep`).
+  one of `Tape.backwardDense`, over a store of device buffers (`sparseSweep`), with each node's
+  pullback in a profiler span (`Tape.Sweep.around`).
 - Differentiable CUDA operations are the entries of `TorchLean.LibTorch.OpKernel.ofOp`
   (`TorchLean.NN.LibTorch.Kernel`).
 - `TorchLean.Tape.leaf` records a buffer without checking it: code that wraps an
@@ -362,6 +364,14 @@ before the node's pullback, so in decreasing id order. An error it throws stops 
 then releases what it holds. Each pullback runs with the device of its node's value selected for
 the thread, so a constant it makes is on the device of the buffers it is combined with, whatever
 device the caller selected.
+
+Each pullback, `visit` included, runs in a profiler span of kind `backward` named by the node's
+`Tape.Node.label` and linked to the node's forward span
+(`Profiler.backward` through `Tape.Sweep.around`), which takes device marks or times the node's
+native calls as the capture's `Profiler.DeviceTiming` asks (an `IO` pullback does its work when it
+runs, so inside the span); when no capture is in progress the span
+reads one reference and records nothing. `Tape.Sweep.run_around` says, of a state model of such
+spans, that they change no gradient.
 -/
 def backwardSparse (t : Tape SomeBuffer) (outId : Nat) (seed : SomeBuffer)
     (retain : Nat → Bool) (visit : Nat → IO Unit := fun _ => pure ()) : IO SparseGradMap := do
@@ -397,7 +407,8 @@ def backwardSparse (t : Tape SomeBuffer) (outId : Nat) (seed : SomeBuffer)
       ((Std.HashMap.emptyWithCapacity).insert outId seedOwned : SparseGradMap)
     Buffer.release seed.buffer
     try
-      (sparseSweep t gradsRef retain visit).run t t.nodes.size ()
+      ((sparseSweep t gradsRef retain visit).around fun id node pull =>
+        Profiler.backward id node.label (pull ()) (device := true)).run t t.nodes.size ()
       gradsRef.get
     catch e =>
       releaseSparseGrads (← gradsRef.get)

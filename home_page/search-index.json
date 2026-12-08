@@ -81,6 +81,12 @@ layout: null
     "text": "CUDA ROCm NVIDIA AMD GPU LibTorch ATen kernel generation NVRTC hipRTC numerical primitives Lean attention native runtime trust boundary memcheck device buffers"
   },
   {
+    "title": "Profiling",
+    "url": "{{ '/blueprint/GPU-Execution-and-Kernel-Generation/Profiling-TorchLean-Programs/' | relative_url }}",
+    "section": "Guide",
+    "text": "profiler profiling spans self time trace Perfetto summary profile compare schedule device time CUDA events FLOPs bytes overhead torch.profiler Nsight"
+  },
+  {
     "title": "Run Configuration",
     "url": "{{ '/blueprint/Machine-Learning-and-Training/Run-Configuration/' | relative_url }}",
     "section": "Guide",
@@ -168,7 +174,7 @@ layout: null
     "title": "Tools",
     "url": "{{ '/tools/' | relative_url }}",
     "section": "Tools",
-    "text": "LeanProfiler profiling performance trace Perfetto benchmark regression verified TorchLean examples batch invariance transformer checkpoint certificates"
+    "text": "TorchLean profiler profiling performance trace Perfetto summary profile compare regression verified TorchLean examples batch invariance transformer checkpoint certificates"
   },
   {
     "title": "Updates",

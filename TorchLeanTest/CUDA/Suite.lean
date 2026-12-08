@@ -41,6 +41,7 @@ public import TorchLeanTest.CUDA.PCA
 public import TorchLeanTest.CUDA.GMM
 public import TorchLeanTest.CUDA.Classifier
 public import TorchLeanTest.CUDA.Generated
+public import TorchLeanTest.CUDA.Profiler
 
 /-!
 # Suite
@@ -93,7 +94,8 @@ def parts : List (String × IO Unit) :=
   , ("CUDA.PCA.run", CUDA.PCA.run)
   , ("CUDA.GMM.run", CUDA.GMM.run)
   , ("CUDA.Classifier.run", CUDA.Classifier.run)
-  , ("Generated.run", Generated.run) ]
+  , ("Generated.run", Generated.run)
+  , ("CUDA.Profiler.run", CUDA.Profiler.run) ]
 
 /-- Runs `parts` in order, with the first replay of every capture checked against its calls run
 one by one (`LibTorch.Replay.setCheck`). The check is process-wide, so `run` turns it back to its

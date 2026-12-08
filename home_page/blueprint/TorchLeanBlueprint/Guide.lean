@@ -33,6 +33,7 @@ import TorchLeanBlueprint.Guide.Ch3_Backend.Floats
 import TorchLeanBlueprint.Guide.Ch3_Backend.FloatingPointLiterature
 import TorchLeanBlueprint.Guide.Ch3_Backend.GPUAndCUDA
 import TorchLeanBlueprint.Guide.Ch3_Backend.ExternalToolsAndFFI
+import TorchLeanBlueprint.Guide.Profiling
 import TorchLeanBlueprint.Guide.Ch4_Verification.Verification
 import TorchLeanBlueprint.Guide.Ch4_Verification.ProofSystems
 import TorchLeanBlueprint.Guide.Ch4_Verification.AutogradProofs
@@ -89,7 +90,8 @@ compiler or the hardware.
 
 The guide has fourteen chapters. Chapters 1 to 4 cover the library as an ML framework: tensors,
 models, training and automatic differentiation. Chapters 5 to 9 treat the semantics of operators,
-the intermediate representation and its importers, floating-point arithmetic and GPU execution.
+the intermediate representation and its importers, floating-point arithmetic, and GPU execution
+with its profiling.
 Chapters 10 and 11 develop verification and the mathematical foundations of machine learning, and
 chapters 12 to 14 cover software bugs, applications and related work. The Formalization Map at the
 end connects the main definitions and theorems to their Lean declarations.
@@ -309,13 +311,19 @@ specification; the GPU compiler, the driver and the hardware remain outside the 
 
 This chapter covers kernel generation and the relation between kernels and their specifications,
 custom tensor computations and their GPU variants, and the backend planner that decides where each
-operation runs, which operations a backend does not support, and how execution falls back.
+operation runs, which operations a backend does not support, and how execution falls back. The
+last page covers TorchLean's profiler. It records the steps, phases, operators and backward nodes
+of a run on the CPU or on CUDA as spans, with device time from timed events on torch's stream, the
+counts of native work and the static cost of each operator. The durations are measurements; the
+way the profiler aggregates them into rows, shares and schedules is proved.
 
 {include 2 TorchLeanBlueprint.Guide.Ch3_Backend.GPUAndCUDA}
 
 {include 2 TorchLeanBlueprint.Guide.Ch2_Frontend.CustomComputations}
 
 {include 2 TorchLeanBlueprint.Guide.Ch2_Frontend.BackendSelection}
+
+{include 2 TorchLeanBlueprint.Guide.Profiling}
 
 
 # Formal Verification and Certificates

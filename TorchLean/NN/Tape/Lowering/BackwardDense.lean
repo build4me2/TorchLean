@@ -660,9 +660,9 @@ theorem Tape.backwardDense_eq_run [Add α] {t : Tape (SomeTensor α)} {outId : N
           (by simpa using getNode?_lt_size hout)) := by
   have hlt : outId < t.nodes.size := getNode?_lt_size hout
   simp only [GradValue.shape_someTensor, GradValue.retag_someTensor, GradValue.check_someTensor,
-      Tape.backwardDense, hout, Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe,
-      MonadExceptOf.throw, dite_eq_left hseed, Array.size_replicate, dite_eq_left hlt,
-      SomeTensor.ofTensor_cast]
+      Tape.backwardDense, Tape.seedDense, hout, Bind.bind, Except.bind, Pure.pure, Except.pure,
+      throw, throwThe, MonadExceptOf.throw, dite_eq_left hseed, Array.size_replicate,
+      dite_eq_left hlt, SomeTensor.ofTensor_cast]
 
 /--
 **Executed backward pass = proved backward pass.** Over an `AddZeroClass` scalar, on a

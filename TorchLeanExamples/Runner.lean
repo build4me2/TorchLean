@@ -53,6 +53,8 @@ public import TorchLeanExamples.DeepDives.IRAxisOps
 public import TorchLeanExamples.DeepDives.Sequential
 public import TorchLeanExamples.DeepDives.TorchIRPyTorch
 public import TorchLeanExamples.Tree.Bench
+public import TorchLeanExamples.Profiler.Overhead
+public import TorchLeanExamples.Profiler.Train
 public import TorchLeanExamples.Reveal.Order
 public import TorchLeanExamples.Quickstart.Autograd
 public import TorchLeanExamples.Quickstart.CustomOps
@@ -286,6 +288,20 @@ def commandGroups : List CommandGroup :=
         , statusCommand "reveal_order" "reveal the order a kernel adds in from its outputs"
             TorchLeanExamples.Reveal.Order.main
         ] }
+  , { title := "Profiling"
+      commands :=
+        [ unitCommand "profile_train" "profile a training loop under a schedule"
+            TorchLeanExamples.Profiler.Train.main (offersDeviceChoice := true)
+        , unitCommand "profile_overhead" "measure the profiler's cost on a training step"
+            TorchLeanExamples.Profiler.Overhead.main (offersDeviceChoice := true)
+        , statusCommand "profile" "compare two profiler summaries: profile compare BASE CAND"
+            fun args => do
+              match ← TorchLean.Profiler.route args with
+              | some code => pure code
+              | none =>
+                IO.eprintln TorchLean.Profiler.Options.usage
+                pure 2
+        ] }
   ]
 
 /-- Usage lines for one group: a blank separator, the heading, then one line per example. -/
@@ -321,6 +337,8 @@ def usage : String :=
     , "      arithmetic availability depends on the example; check its --help"
     , "  --seed N"
     , "  --show-backend"
+    , "  --profile[=DIR]                  profile the example into DIR (default profile), as"
+    , "      DIR/trace-N.json and DIR/summary-N.json; TORCHLEAN_PROFILE=DIR does the same"
     , ""
     , "Verification commands live under `scripts/lake.sh exe verify -- list`."
     , "Use `scripts/lake.sh exe torchlean <example> --help` for command-specific flags."
@@ -434,15 +452,31 @@ def runCommand (cmd : String) (args : List String) : IO UInt32 := do
       IO.eprintln usage
       pure 1
 
+/-- Run `action` under the profiler when `config?` asks for it, print the table of each saved
+capture and say where the files went. -/
+def profiled (config? : Option TorchLean.Profiler.Config) (action : IO UInt32) : IO UInt32 := do
+  let some config := config? | action
+  let (code, reports) ← TorchLean.Profiler.run config action
+  for report in reports do
+    IO.println report.table
+  if let some dir := config.output?.orElse fun _ => config.summary? then
+    IO.println s!"profile: {reports.size} captures written to {dir}"
+  pure code
+
 /-- Entry point of the `torchlean` executable.
 
 The runner answers `--help` before the command name and a leading `--list` itself, and it drops
-`--choose` wherever it appears. All other arguments go to the example: runtime flags written
-before the command name come first, then the example's own arguments. -/
+`--choose` and `--profile[=DIR]` wherever they appear. With `--profile`, or with
+`TORCHLEAN_PROFILE=DIR` or `TORCHLEAN_PROFILE_SUMMARY=DIR` set, the example runs under
+`TorchLean.Profiler.run`, configured by the other `TORCHLEAN_PROFILE_*` variables
+(`Profiler.Config.fromEnv`). All other arguments
+go to the example: runtime flags written before the command name come first, then the example's
+own arguments. -/
 def main (args : List String) : IO UInt32 := do
   let args := CLI.dropDashDash args
   let choose := args.contains "--choose" && !CLI.isHelpRequested args
   let args := args.filter (· != "--choose")
+  let (profileDir, args) := TorchLean.Profiler.takeFlag args
   match args with
   | .nil =>
       IO.eprintln TorchLeanExamples.Runner.usage
@@ -468,6 +502,15 @@ def main (args : List String) : IO UInt32 := do
             IO.println TorchLeanExamples.Runner.usage
             pure 0
           else
-            runCommand cmd (pref ++ commandArgs)
+            -- `profile compare` reads profiles; it is never profiled itself.
+            let config? ←
+              if cmd == "profile" then pure none
+              else do
+                -- The flag's directory wins over `TORCHLEAN_PROFILE`; the other variables stay.
+                let env ← TorchLean.Profiler.Config.fromEnv
+                match TorchLean.Profiler.Config.ofDir? profileDir with
+                | some flag => pure (some { env.getD flag with output? := flag.output? })
+                | none => pure env
+            profiled config? (runCommand cmd (pref ++ commandArgs))
 
 end TorchLeanExamples.Runner

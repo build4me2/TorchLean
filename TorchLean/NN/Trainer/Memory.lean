@@ -9,13 +9,15 @@ module
 public import TorchLean.CUDA.LibTorch.Buffer
 public import TorchLean.CUDA.LibTorch.Controls
 public import TorchLean.NN.Session.Config
+public import TorchLean.NN.Profiler.Capture
 
 /-!
 # Training Memory Monitoring
 
 CUDA allocator sampling and drift warnings shared by the TorchLean training loops. `cadence` picks
 how often to sample, and `sample` reads the allocator, prints its statistics and warns when the
-estimated headroom is on course to run out before the last step.
+estimated headroom is on course to run out before the last step. Each sample is also a reading
+on the profiler's counter track of the calling thread (`Profiler.count`) while it records.
 
 The statistics are those of LibTorch's CUDA allocator (`LibTorch.MemoryStats`), so this part of the
 trainers' device front end imports the LibTorch buffer and control modules.
@@ -66,6 +68,9 @@ def sample (options : Session.Config)
   else
     let stats ← LibTorch.MemoryStats.read
     IO.println s!"  cuda_mem step={done}: {stats.format}"
+    Profiler.count [(.allocatedBytes, stats.allocatedBytes.toNat),
+      (.reservedBytes, stats.reservedBytes.toNat),
+      (.peakAllocatedBytes, stats.peakAllocatedBytes.toNat)]
     let allocated := stats.allocatedBytes.toNat
     let unusedReserved := stats.reservedBytes.toNat - allocated
     let fraction ← LibTorch.getPerProcessMemoryFraction

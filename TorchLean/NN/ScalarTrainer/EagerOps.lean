@@ -9,12 +9,21 @@ module
 public import TorchLean.NN.Batch
 public import TorchLean.NN.Ops
 public import TorchLean.NN.Session.Apply
+public import TorchLean.NN.Profiler.LibTorch
 
 /-!
 # Eager Operations
 
 Run an `Ops` program on the tape of an eager session. The instance lives here so evaluation and
 recording can use it without importing trainer construction.
+
+Every operator it records, `detach` and the random operators included, runs inside a profiler
+operator span (`Profiler.op`) keyed by its wire tag, tagged with the session's device, dtype,
+backend and mixed-precision format (`Session.profilerTags`), naming the tape node of its first
+value output, and carrying the operator's static cost (`Op.work`) with the bytes of its ports at
+the width of the session's scalar (`Session.profilerScalarBytes`). On a CUDA session the span
+measures device time as the capture's `Profiler.DeviceTiming` asks. The tags and the cost are
+built only while the calling thread records into a capture.
 -/
 
 @[expose] public section
@@ -22,6 +31,32 @@ recording can use it without importing trainer construction.
 namespace TorchLean
 
 open TorchLean.Tensor
+
+/-- The tags of the operator spans of session `s` (`Profiler.op`): its device, the native dtype of
+its scalar (`host` for a scalar without one), its backend profile, and the compute format of mixed
+precision when it has one. -/
+def Session.profilerTags {α : Type} [Storage α] [TensorTransfer α] (s : Session α) :
+    Profiler.Tags :=
+  [(.device, s.options.device.cliName),
+    (.dtype, ((TensorTransfer.dtype? (α := α)).map LibTorch.DType.name).getD "host"),
+    (.backend, s.options.backend.profile.name)] ++
+    (s.options.mixed.map fun p => [(Profiler.Dim.precision, p.cliName)]).getD []
+
+/-- The bytes of one scalar of a session over `α` in profiler counters (`Profiler.workTail`): those
+of its native dtype (`LibTorch.DType.bytes`), and `0`, not known, for a scalar without one or an
+encoded dtype. -/
+def Session.profilerScalarBytes (α : Type) [Storage α] [TensorTransfer α] : Nat :=
+  ((TensorTransfer.dtype? (α := α)).map LibTorch.DType.bytes).getD 0
+
+/-- The tape node of the first value output among `outs`, if there is one. -/
+def Port.Outs.firstNode {α : Type} : (ps : List Port) → Port.Outs (TensorRef α) ps → Option Nat
+  | [], () => none
+  | ⟨.value, _⟩ :: _, (x, _) => some x.id
+  | ⟨.frozen, _⟩ :: ps, (_, xs) => firstNode ps xs
+  | ⟨.detached, _⟩ :: ps, (_, xs) => firstNode ps xs
+  | ⟨.index _, _⟩ :: ps, (_, xs) => firstNode ps xs
+  | ⟨.bool, _⟩ :: ps, (_, xs) => firstNode ps xs
+  | ⟨.integer _ _, _⟩ :: ps, (_, xs) => firstNode ps xs
 
 /--
 Monad used for the eager `Ops` instance: read an `Session α` and execute in `IO`.
@@ -121,16 +156,26 @@ instance instOpsSessionM {α : Type} [Storage α] [Context α] [TensorTransfer �
     match ins, outs, op, args with
     | _, _, .detach (s := s), (x, ()) => do
       letI := supported.caps
-      return (← Session.detach (α := α) sess (sh := s) x
-        (name := some (Op.encode ⟨_, _, Op.detach (s := s)⟩).tag), ())
-    | ins, _, op, args => do
-        let args ← Session.Args.ofPorts sess ins args
+      let tag := (Op.encode ⟨_, _, Op.detach (s := s)⟩).tag
+      Profiler.op tag [.detached s] [.value s] (fun _ => sess.profilerTags)
+        (fun _ => (Op.detach (s := s)).work)
+        (do return (← Session.detach (α := α) sess (sh := s) x (name := some tag), ()))
+        (fun (y, ()) => some y.id) (device := sess.options.isCUDA)
+        (scalarBytes := Session.profilerScalarBytes α)
+    | ins, outs, op, args => do
         letI := supported.caps
-        sess.apply (Op.encode ⟨ins, _, op⟩).tag op args
-  applyRandom := fun {ins _} op seed args sess => do
-    let args ← Session.Args.ofPorts sess ins args
+        let tag := (Op.encode ⟨ins, _, op⟩).tag
+        Profiler.op tag ins outs (fun _ => sess.profilerTags) (fun _ => op.work)
+          (do sess.apply tag op (← Session.Args.ofPorts sess ins args))
+          (Port.Outs.firstNode outs) (device := sess.options.isCUDA)
+          (scalarBytes := Session.profilerScalarBytes α)
+  applyRandom := fun {ins s} op seed args sess => do
     letI : Op.Capabilities α := Op.Need.Supplied.empty.caps
-    return (← sess.applyRandom (Op.encode ⟨ins, _, op.at 0⟩).tag op.at seed args).1
+    let tag := (Op.encode ⟨ins, _, op.at 0⟩).tag
+    Profiler.op tag ins [.value s] (fun _ => sess.profilerTags) (fun _ => (op.at 0).work)
+      (do return (← sess.applyRandom tag op.at seed (← Session.Args.ofPorts sess ins args)).1)
+      (fun y => some y.id) (device := sess.options.isCUDA)
+      (scalarBytes := Session.profilerScalarBytes α)
   atomic := fun act sess => Session.atomic sess (act sess)
   const := fun {s} t => fun sess => Session.const (α := α) sess (sh := s) t
 
