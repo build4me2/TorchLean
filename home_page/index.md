@@ -12,18 +12,6 @@ description: "Tensor programming, machine learning and scientific computing in L
       This includes everything from tensor algebra and automatic differentiation to numerical
       analysis, model verification and GPU execution.
     </p>
-    <p>
-      TorchLean builds on Mathlib and
-      <a href="https://lean-dojo.github.io/FloatLib/">FloatLib</a>. Specifications are stated
-      over Mathlib's real numbers, so a backward pass can be proved to be the adjoint of Mathlib's
-      Fréchet derivative and a learning-theory definition can use its measure theory. FloatLib
-      supplies the floating-point semantics: IEEE binary formats, executable arithmetic, rounding
-      theory and the <code>roundoff</code> tactic for error bounds. A tensor function is written
-      once, generic in its scalar type, so the same definition runs at <code>Float32</code> or a
-      FloatLib format and is reasoned about over ℝ. TorchLean is an ordinary Lake package for
-      Lean 4.36, so other Lean projects can depend on it, and its interactive widgets are built
-      with ProofWidgets.
-    </p>
   </div>
 
   <figure class="home-overview">
@@ -34,29 +22,6 @@ description: "Tensor programming, machine learning and scientific computing in L
       controls muted playsinline preload="metadata"></video>
     <figcaption>Figure 1. Features of TorchLean.</figcaption>
   </figure>
-
-</section>
-
-<section class="home-ir" markdown="1">
-
-## A common IR for machine learning
-
-Researchers don't need to rewrite their models in Lean to reason about them. TorchLean has one typed
-intermediate representation for ML computations, and we bring computations from existing
-frameworks into it: PyTorch programs through torch.export or FX (with ATen's backward operators),
-JAX programs as Jaxprs, and StableHLO modules, as text or bytecode, which JAX, TensorFlow and
-PyTorch (through torch_xla) all write. An imported computation is type-checked, runs on
-TorchLean's backends, can be compared bit for bit with the framework's own outputs, and is a Lean
-object that theorems about graphs and programs apply to. We think of this as framework-independent
-formal reasoning about ML computations.
-
-Each importer covers a stated fragment of its framework, and an operation it can't map is refused
-by name rather than dropped. A comparison with the framework covers the inputs it ran on; a
-statement about every input is a theorem proved in Lean about the imported program. Try
-[checking a captured computation]({{ '/examples/verify/' | relative_url }}),
-[importing StableHLO]({{ '/examples/jaxpr/#importing-stablehlo' | relative_url }}), or read the
-[IR chapter]({{ '/blueprint/Intermediate-Representations-and-Compilers/' | relative_url }}) of the
-guide.
 
 </section>
 
@@ -102,11 +67,17 @@ guide.
   with every reduction set to the left fold (`IR.Graph.eval_withLeftFold_real`). See
   [operator semantics]({{ '/blueprint/Mathematical-Semantics-of-ML-Operators/' | relative_url }})
   and the [IR]({{ '/blueprint/Intermediate-Representations-and-Compilers/' | relative_url }}).
-- **Framework Interoperability** `@torchlean.compile` on a PyTorch module or a PyTorch or JAX
-  function lowers the graph the framework captures into the IR and checks its types, while PyTorch
-  or JAX still executes it and computes its gradients. The static fragment of an ONNX model and
-  PyTorch state dicts can be read too, and `PyTorch.emit` writes an IR graph back out as a PyTorch
-  module, which our tests run in PyTorch against TorchLean's evaluation. See
+- **Framework Interoperability** Models don't have to be rewritten in Lean. Computations from
+  PyTorch (torch.export or FX, with ATen's backward operators), JAX (Jaxprs) and StableHLO modules,
+  as text or bytecode, which JAX, TensorFlow and PyTorch through torch_xla all write, come into the
+  same IR. An imported computation is type-checked, runs on TorchLean's backends, can be compared bit
+  for bit with the framework's own outputs, and is a Lean object that the theorems about graphs and
+  programs apply to. `@torchlean.compile` on a PyTorch module or a PyTorch or JAX function checks
+  the captured graph while PyTorch or JAX still executes it, and `PyTorch.emit` writes an IR graph
+  back out as a PyTorch module. Each importer covers a stated fragment of its framework and refuses
+  an operation it can't map by name. See
+  [checking a captured computation]({{ '/examples/verify/' | relative_url }}),
+  [importing StableHLO]({{ '/examples/jaxpr/#importing-stablehlo' | relative_url }}) and
   [PyTorch, JAX and StableHLO]({{ '/blueprint/PyTorch-JAX-and-StableHLO/' | relative_url }}).
 - **Numerical Analysis** Through [FloatLib](https://lean-dojo.github.io/FloatLib/), the scalar
   type can be any IEEE binary format, with executable arithmetic and proofs about rounding. For a
@@ -177,9 +148,8 @@ problem in verified machine learning, and it raises the questions we're most int
 We have also found bugs across major libraries such as NVIDIA's, PyTorch, AWS, tinygrad, JAX and
 Python itself.
 
-The [guide]({{ '/blueprint/' | relative_url }}) covers the library chapter by chapter, and the
-[formalization map]({{ '/blueprint/Formalization-Map/' | relative_url }}) connects the definitions
-to their proofs. If you'd rather start by running something, try the
-[examples]({{ '/examples/' | relative_url }}).
+I also write longer experiments and proofs with TorchLean on my blog,
+[TorchLean Verified Examples](https://robertboy18.github.io/TorchLean-Verified-Examples/), if you
+want to try more :)
 
 </section>

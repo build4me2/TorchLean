@@ -192,6 +192,7 @@ INPUTS
   select_bundler
   (cd home_page && rm -rf _site && "${BUNDLE_CMD[@]}" exec jekyll build --config "$jekyll_config")
   python3 scripts/docs/polish_docgen.py --importgraph home_page/_site/importgraph/index.html
+  python3 scripts/docs/polish_docgen.py --site-links home_page/_site/docs
   mkdir -p home_page/_site/blueprint
   cp -r _out/blueprint/html-multi/. home_page/_site/blueprint/
   local jekyll_content_pages=0

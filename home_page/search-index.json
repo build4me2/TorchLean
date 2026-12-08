@@ -171,12 +171,6 @@ layout: null
     "text": "theorem proof statement dependency graph declarations verification numerics autograd backend models Blueprint"
   },
   {
-    "title": "Tools",
-    "url": "{{ '/tools/' | relative_url }}",
-    "section": "Tools",
-    "text": "TorchLean profiler profiling performance trace Perfetto summary profile compare regression verified TorchLean examples batch invariance transformer checkpoint certificates"
-  },
-  {
     "title": "Updates",
     "url": "{{ '/updates/' | relative_url }}",
     "section": "News",

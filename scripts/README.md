@@ -269,7 +269,6 @@ saves a run's results there, and the `timings` step renders the section from the
 | Guide and formalization map | `home_page/blueprint/TorchLeanBlueprint/{Guide,FormalizationMap}/` |
 | API reference | `TorchLean/**/*.lean` and `TorchLeanExamples/**/*.lean` module and declaration docstrings |
 | Graphs and import explorer | `home_page/graphs/index.md`, `checks/dependency_audit.py` |
-| Companion projects | `home_page/tools/index.md` (link to each project's own documentation) |
 | Performance and updates | `home_page/performance/index.md`, `home_page/updates/index.md` |
 | GPUs and trust boundaries | `home_page/cuda/index.md`, `docs/TRUST_BOUNDARIES.md` |
 
